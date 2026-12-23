@@ -213,3 +213,58 @@ with DAG(dag_id="mapped_one_failed_probe", **DEFAULTS) as one_failed_dag:
         second(first(number))
 
     group.expand(number=[1, 2, 3])
+
+# Per-index setup and teardown: setup index 0 fails, so only work[0] and teardown[0] fail;
+# work[1], work[2] and their teardowns run.
+with DAG(dag_id="mapped_setup_probe", **DEFAULTS) as setup_probe_dag:
+
+    @task_group
+    def group(number):
+        @task
+        def setup_task(number):
+            if number == 1:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        @task
+        def work(number):
+            return number
+
+        @task
+        def after_work(number):
+            return number
+
+        @task
+        def teardown_task(number):
+            return number
+
+        setup = setup_task(number).as_setup()
+        first = work(number)
+        second = after_work(first)
+        setup >> first
+        second >> teardown_task(number).as_teardown(setups=setup)
+
+    group.expand(number=[1, 2, 3])
+
+# Summary instance after a branch: a skipped outside upstream next to an expanded in-group one.
+with DAG(dag_id="mapped_summary_probe", **DEFAULTS) as summary_probe_dag:
+
+    @task
+    def outside():
+        raise AirflowSkipException("outside skips")
+
+    skipped = outside()
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            return number
+
+        @task(trigger_rule="none_failed_min_one_success")
+        def second(number, extra):
+            return number + extra
+
+        second(first(number), skipped)
+
+    group.expand(number=[1, 2, 3])

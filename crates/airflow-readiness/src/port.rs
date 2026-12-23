@@ -407,6 +407,11 @@ pub struct TiState<'a> {
     /// that are not direct upstreams. The reference fails the dependency (and
     /// writes nothing) after the direct relatives pass.
     pub teardown_scope_pending: bool,
+    /// The summary instance of a task in a mapped task group, for
+    /// `ALL_DONE_MIN_ONE_SUCCESS`/`NONE_FAILED_MIN_ONE_SUCCESS` once an in-group
+    /// upstream has expanded: the expanded instances decide and the trigger rule
+    /// is not evaluated (`trigger_rule_dep.py:460-472`).
+    pub trigger_rule_deferred: bool,
     /// The previous run, already selected the way the reference would (the
     /// scheduled-only previous run when the Dag has catchup, the previous
     /// non-manual run otherwise; `None` when the task has no relevant past).
@@ -434,6 +439,7 @@ impl<'a> TiState<'a> {
             upstream_setups: &[],
             indirect_setups: false,
             teardown_scope_pending: false,
+            trigger_rule_deferred: false,
             previous_run: None,
             ignore_first_depends_on_past: false,
             skip: SkipDecision::NotSkipped,
@@ -525,7 +531,11 @@ pub fn is_ready(ti: &TiState<'_>, upstream: &[(String, Option<&str>)]) -> Ready 
 
     // The reference runs every dependency, so a state write from the trigger
     // rule lands even when `PrevDagrunDep` also fails.
-    let verdict = evaluate_with_setups(ti.trigger_rule, &states, &setups);
+    let verdict = if ti.trigger_rule_deferred {
+        Verdict::Ready
+    } else {
+        evaluate_with_setups(ti.trigger_rule, &states, &setups)
+    };
     match verdict {
         Verdict::UpstreamFailed => return Ready::UpstreamFailed,
         Verdict::Skipped => return Ready::Skipped,
