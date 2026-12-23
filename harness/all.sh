@@ -443,6 +443,7 @@ step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
 step "scheduler/reschedule" reschedule_ab
+step "scheduler/asset-runs" sh harness/scheduler/asset-runs.sh
 step "triggerer/deadline-callback" sh scripts/deadline_trigger_probe.sh
 step "scheduler/executor-callback" sh scripts/executor_trigger_probe.sh
 step "canary/all-native" all_native
