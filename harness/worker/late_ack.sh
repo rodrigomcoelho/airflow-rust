@@ -222,8 +222,8 @@ redis_cli RPUSH default "$frame" >/dev/null
 wait_unacked_empty
 [ "$(grep -c duplicate "$SIDE_EFFECT" || true)" = "$count" ] || { echo "a failed TI ran from a late duplicate" >&2; exit 1; }
 
-# 4. SIGTERM with a message arriving: the just-popped message is put back (a restore, not an
-# ack), so it runs exactly once after the restart and unacked ends empty.
+# 4. SIGTERM with a message arriving: the popped message is put back (a restore, not an ack), so
+# it runs exactly once after the restart and unacked ends empty.
 stop_worker
 before=$(grep -c kill "$SIDE_EFFECT" || true)
 submit late_ack_kill shutdown_late 2026-11-23T00:00:00Z
@@ -233,20 +233,42 @@ for _ in $(seq 1 60); do
 done
 frame=$(redis_cli LPOP default)
 [ -n "$frame" ] || { echo "no published message to hold" >&2; exit 1; }
+tag=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["properties"]["delivery_tag"])' "$frame")
+# Redelivered flags of the held message if it is back in the queue (one line, or none).
+held_states() {
+  local index=0 length
+  length=$(redis_cli LLEN default)
+  while [ "$index" -lt "$length" ]; do
+    redis_cli LINDEX default "$index" | python3 -c 'import json,sys
+m = json.load(sys.stdin)
+if m["properties"]["delivery_tag"] == sys.argv[1]:
+    print(m["headers"].get("redelivered", False))' "$tag"
+    index=$((index + 1))
+  done
+}
 restored=false
 for attempt in 1 2 3; do
-  start_worker
-  # An idle slot is blocked in BRPOP: pushing the held frame right after the signal makes it pop
-  # the message while shutting down, the path that must restore instead of ack. If it had just
-  # timed out (1 s BRPOP), the frame is simply still queued and the attempt repeats.
+  # A long running task keeps the worker alive after the signal, so the idle slot is still
+  # blocked in BRPOP when the held frame is pushed: it pops the message while shutting down,
+  # the path that must restore instead of ack. The push is right after the signal; if the
+  # BRPOP had just timed out (1 s) the frame stays queued and the attempt repeats.
+  start_worker 30 2
+  submit late_ack_kill "shutdown_slow_$attempt" "2026-11-2$((attempt + 3))T00:00:00Z"
+  for _ in $(seq 1 120); do
+    [ "$(psql_q "select state from task_instance where dag_id='late_ack_kill' and run_id='shutdown_slow_$attempt'")" = "running" ] && break
+    sleep 0.5
+  done
+  [ "$(psql_q "select state from task_instance where dag_id='late_ack_kill' and run_id='shutdown_slow_$attempt'")" = "running" ] || { echo "the slow task did not start" >&2; exit 1; }
   kill -TERM "$LAST_WORKER_PID"
   redis_cli RPUSH default "$frame" >/dev/null
   wait "$LAST_WORKER_PID" 2>/dev/null || true
-  [ "$(redis_cli HLEN unacked)" = "0" ] || { echo "the shutdown left unacked entries" >&2; exit 1; }
-  [ "$(redis_cli LLEN default)" = "1" ] || { echo "the message popped during the shutdown was lost" >&2; exit 1; }
-  redelivered=$(redis_cli LINDEX default 0 | python3 -c 'import json,sys; print(json.load(sys.stdin)["headers"].get("redelivered", False))')
-  if [ "$redelivered" = "True" ]; then restored=true; break; fi
-  frame=$(redis_cli LPOP default)
+  states=$(held_states)
+  if [ "$(echo "$states" | grep -c "^True$")" -ge 1 ]; then
+    restored=true
+    break
+  fi
+  [ -n "$states" ] || { echo "the message popped during the shutdown was lost" >&2; exit 1; }
+  redis_cli LREM default 1 "$frame" >/dev/null
 done
 [ "$restored" = true ] || { echo "the shutdown pop was never exercised" >&2; exit 1; }
 start_worker
