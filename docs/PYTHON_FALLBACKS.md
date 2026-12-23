@@ -1113,7 +1113,7 @@ until its blocking conditions in this phase have landed.
 | `DagRun.update_state` com folhas efetivas, deadlock e `dagrun_timeout` | Rust (`crates/airflow-scheduler/src/{schedule,state}.rs`) |
 | `PrevDagrunDep` / `NotPreviouslySkippedDep` / setup constraint / teardown scope | Rust, uma query por run para os estados do run anterior e para os XComs de skip |
 | `start_from_trigger` | Rust parcial: a task fica no worker e um aviso é gravado; ver `docs/FUNCTIONAL_GAPS_SCHEDULER.md#start_from_trigger` |
-| `fail_fast` / `max_consecutive_failed_dag_runs` | pendente (PR3) |
+| `fail_fast` / `max_consecutive_failed_dag_runs` | `max_consecutive` em Rust (pausa o Dag depois de N runs falhos); `fail_fast` pendente (PR3) |
 | Expansão de mapped tasks, `_revise_map_indexes_if_mapped` | pendente (SC2+); instâncias já expandidas são lidas |
 | `_set_exceeds_max_active_runs` no timeout | pendente; o run falha e as TIs não terminadas viram `skipped` |
 
