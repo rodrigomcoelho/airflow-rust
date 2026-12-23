@@ -1623,6 +1623,9 @@ impl DagProcessor {
                     "bundle_name": bundle_name,
                     "serializer": serializer,
                     "timeout": timeout,
+                    // The child's own watchdog must sit past the per-file timeout so a file
+                    // that times out is reported, not a worker killed at the same instant.
+                    "guard": timeout + 30.0,
                 }),
             )
         };
