@@ -214,3 +214,46 @@ pub async fn sync_tags(
     .await?;
     Ok(())
 }
+
+/// `sync_tags` for every Dag of one file: two statements instead of two per Dag.
+pub async fn sync_tags_many(
+    tx: &mut Transaction<'_, Postgres>,
+    rows: &[(String, Vec<String>)],
+) -> Result<(), WriteError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let dag_ids: Vec<&str> = rows.iter().map(|(dag_id, _)| dag_id.as_str()).collect();
+    let mut kept_dags: Vec<&str> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    for (dag_id, tags) in rows {
+        for tag in tags {
+            kept_dags.push(dag_id);
+            names.push(tag);
+        }
+    }
+    sqlx::query(
+        r#"
+        delete from dag_tag t
+         where t.dag_id = any($1)
+           and not exists (
+             select 1 from unnest($2::varchar[], $3::varchar[]) as keep(dag_id, name)
+              where keep.dag_id = t.dag_id and keep.name = t.name)
+        "#,
+    )
+    .bind(&dag_ids)
+    .bind(&kept_dags)
+    .bind(&names)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "insert into dag_tag (name, dag_id) \
+         select v.name, v.dag_id from unnest($1::varchar[], $2::varchar[]) as v(name, dag_id) \
+         on conflict do nothing",
+    )
+    .bind(&names)
+    .bind(&kept_dags)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
