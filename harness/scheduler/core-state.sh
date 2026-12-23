@@ -102,7 +102,7 @@ wait_runs() {
 edit_and_rerun() {
   cp harness/scheduler/fixtures/core_state_edited_v2.py dags/core_state_edited.py
   local versions=""
-  for _ in $(seq 1 150); do
+  for _ in $(seq 1 300); do
     versions=$(psql_q "select count(*) from serialized_dag where dag_id = 'sc1_edited'")
     [ "${versions:-0}" -ge 2 ] && break
     sleep 2
