@@ -32,35 +32,29 @@ runs:
 
         # The run-level artifact list also holds the copies an earlier attempt uploaded, so take
         # only the ones this attempt produced. A rerun of the failed test jobs alone has no build
-        # job of its own and reuses the previous attempt's artifacts instead.
+        # job of its own and reuses the previous attempt's artifacts instead. A rerun of one build
+        # job keeps the other artifact: decide per artifact, or the kept one is never accepted and
+        # the caller times out waiting for it.
         started=$(gh api "$api" -q .run_started_at)
-        rebuilding=$(gh api "$api/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-          -q '.jobs[] | select(.name | startswith("Build the")) | .started_at' \
-          | awk -v since="$started" '$1 >= since' | wc -l)
-        since=""
-        [ "$rebuilding" -eq 0 ] || since="$started"
+        jobs=$(gh api "$api/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+          -q '.jobs[] | "\(.name)|\(.started_at)"')
+        # shellcheck source=artifacts.sh
+        source "$GITHUB_ACTION_PATH/artifacts.sh"
 
         # The download endpoint serves a just-uploaded artifact only a moment after it is listed.
-        pick_id() {
-          awk -F'|' -v name="$1" -v since="$since" \
-            '($3 == name) && (since == "" || $2 >= since) { print $1 }' <<< "$artifacts" \
-            | sort -n | tail -1
-        }
-
         missing=1
         for _ in $(seq 1 270); do
           artifacts=$(gh api "$api/artifacts?per_page=100" -q \
             '.artifacts[] | select(.expired == false) | "\(.id)|\(.created_at)|\(.name)"')
-          missing=0
-          for name in $need; do [ -n "$(pick_id "$name")" ] || missing=1; done
-          [ "$missing" = 1 ] || break
+          missing=$(missing $need)
+          [ -n "$missing" ] || break
           failed=$(gh api "$api/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             -q '.jobs[] | select(.name | startswith("Build the"))
               | select(.conclusion == "failure" or .conclusion == "cancelled") | .name')
           [ -z "$failed" ] || { echo "::error::a build job did not finish: $failed"; exit 1; }
           sleep 10
         done
-        [ "$missing" = 0 ] || { echo "::error::timed out waiting for $need"; exit 1; }
+        [ -z "$missing" ] || { echo "::error::timed out waiting for${missing}"; exit 1; }
 
         download() {
           local name=$1 dest=$2 id zip try

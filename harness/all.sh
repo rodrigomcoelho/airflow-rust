@@ -423,6 +423,7 @@ step "worker/queues" sh harness/worker/queues.sh
 step "worker/late_ack" sh harness/worker/late_ack.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
+step "scheduler/core-state" sh harness/scheduler/core-state.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab

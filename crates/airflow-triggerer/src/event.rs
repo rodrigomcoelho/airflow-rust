@@ -1,6 +1,6 @@
-//! Triggerer child protocol: event records, task-end classification and `CallbackTrigger` input.
+//! Trigger runner protocol: event records, task-end classification and `CallbackTrigger` input.
 //!
-//! The child only emits raw event payloads (already in the SDK serde envelope) with the yielded
+//! The runner emits raw event payloads (already in the SDK serde envelope) with the yielded
 //! class MRO and, for a task-end event, its state. Classification and state mapping live here.
 
 use serde_json::Value;
@@ -21,10 +21,25 @@ pub struct CallbackError {
     pub traceback: String,
 }
 
+/// One record written by `scripts/triggerer_runner.py`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Frame {
-    Event(EventPayload),
-    Callback(Result<Value, CallbackError>),
+pub enum RunnerFrame {
+    Heartbeat,
+    Event {
+        id: i32,
+        payload: EventPayload,
+    },
+    Callback {
+        id: i32,
+        result: Result<Value, CallbackError>,
+    },
+    Failed {
+        id: i32,
+        traceback: Option<String>,
+    },
+    Finished {
+        id: i32,
+    },
 }
 
 fn qualnames(value: &Value) -> Option<Vec<String>> {
@@ -49,35 +64,53 @@ impl CallbackError {
     }
 }
 
-/// Parse one record line written by `scripts/triggerer_child.py`.
-pub fn parse_frame(line: &str) -> Option<Frame> {
+/// Parse one record line written by `scripts/triggerer_runner.py`.
+pub fn parse_runner_frame(line: &str) -> Option<RunnerFrame> {
     let value: Value = serde_json::from_str(line).ok()?;
-    if let Some(event) = value.get("event") {
-        let mro = qualnames(event.get("mro")?)?;
-        if mro.iter().any(|name| name == BASE_TASK_END_EVENT) {
-            let state = event
-                .get("state")
+    let id = || {
+        value
+            .get("id")
+            .and_then(Value::as_i64)
+            .and_then(|id| i32::try_from(id).ok())
+    };
+    match value.get("type")?.as_str()? {
+        "heartbeat" => Some(RunnerFrame::Heartbeat),
+        "event" => {
+            let mro = qualnames(value.get("mro")?)?;
+            let payload = if mro.iter().any(|name| name == BASE_TASK_END_EVENT) {
+                EventPayload::TaskEnd {
+                    state: value
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("failed")
+                        .to_string(),
+                }
+            } else {
+                EventPayload::Payload(value.get("payload").cloned().unwrap_or(Value::Null))
+            };
+            Some(RunnerFrame::Event { id: id()?, payload })
+        }
+        "callback" => {
+            let result = if value.get("ok").and_then(Value::as_bool)? {
+                Ok(value.get("result").cloned().unwrap_or(Value::Null))
+            } else {
+                Err(CallbackError::from_value(value.get("error")?)?)
+            };
+            Some(RunnerFrame::Callback { id: id()?, result })
+        }
+        "failed" => Some(RunnerFrame::Failed {
+            id: id()?,
+            traceback: value
+                .get("traceback")
                 .and_then(Value::as_str)
-                .unwrap_or("failed")
-                .to_string();
-            return Some(Frame::Event(EventPayload::TaskEnd { state }));
-        }
-        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
-        return Some(Frame::Event(EventPayload::Payload(payload)));
+                .map(str::to_string),
+        }),
+        "finished" => Some(RunnerFrame::Finished { id: id()? }),
+        _ => None,
     }
-    if let Some(callback) = value.get("callback") {
-        if callback.get("ok").and_then(Value::as_bool)? {
-            let result = callback.get("result").cloned().unwrap_or(Value::Null);
-            return Some(Frame::Callback(Ok(result)));
-        }
-        return Some(Frame::Callback(Err(CallbackError::from_value(
-            callback.get("error")?,
-        )?)));
-    }
-    None
 }
 
-/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:679-770`): a valid
+/// `handle_event_submit` for a `BaseTaskEndEvent` (`models/trigger.py:711-770`): a valid
 /// `TaskInstanceState` value ends the deferred tasks directly; anything else falls back to failed.
 pub fn task_end_state(raw: &str) -> &str {
     match raw {
@@ -107,7 +140,7 @@ pub fn callback_failure_body(error: &CallbackError) -> String {
     format!("{}: {}", callback_failure_message(error), error.traceback)
 }
 
-/// Build the child command for a stored `CallbackTrigger` row (the Rust side of the wrapper
+/// Build the runner command for a stored `CallbackTrigger` row (the Rust side of the wrapper
 /// constructor in `triggers/callback.py:62-73`).
 pub fn callback_command(kwargs: &Value) -> Result<Value, String> {
     let map = kwargs
@@ -135,6 +168,7 @@ pub fn callback_command(kwargs: &Value) -> Result<Value, String> {
         ));
     }
     Ok(serde_json::json!({
+        "type": "create",
         "mode": "callback",
         "callback_path": callback_path,
         "kwargs": callback_kwargs,
@@ -146,12 +180,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn event(mro: &[&str], payload: Value, state: Option<&str>) -> String {
-        let mut record = json!({"mro": mro, "payload": payload});
+    fn event(id: i32, mro: &[&str], payload: Value, state: Option<&str>) -> String {
+        let mut record = json!({"type": "event", "id": id, "mro": mro, "payload": payload});
         if let Some(state) = state {
             record["state"] = json!(state);
         }
-        json!({"event": record}).to_string()
+        record.to_string()
     }
 
     #[test]
@@ -162,6 +196,7 @@ mod tests {
             "__data__": {"timestamp": 1767225600.0, "tz": null}
         }});
         let line = event(
+            7,
             &[
                 "airflow.triggers.base.TriggerEvent",
                 "pydantic.main.BaseModel",
@@ -171,8 +206,11 @@ mod tests {
             None,
         );
         assert_eq!(
-            parse_frame(&line),
-            Some(Frame::Event(EventPayload::Payload(payload)))
+            parse_runner_frame(&line),
+            Some(RunnerFrame::Event {
+                id: 7,
+                payload: EventPayload::Payload(payload)
+            })
         );
     }
 
@@ -196,25 +234,30 @@ mod tests {
                 "skipped",
             ),
         ] {
-            let line = event(&classes, json!(state), Some(state));
+            let line = event(1, &classes, json!(state), Some(state));
             assert_eq!(
-                parse_frame(&line),
-                Some(Frame::Event(EventPayload::TaskEnd {
-                    state: state.to_string()
-                }))
+                parse_runner_frame(&line),
+                Some(RunnerFrame::Event {
+                    id: 1,
+                    payload: EventPayload::TaskEnd {
+                        state: state.to_string()
+                    }
+                })
             );
         }
         // A plain TriggerEvent whose payload mentions the state key is still a regular event.
         let line = event(
+            1,
             &["airflow.triggers.base.TriggerEvent", "object"],
             json!({"task_instance_state": "success"}),
             Some("success"),
         );
         assert_eq!(
-            parse_frame(&line),
-            Some(Frame::Event(EventPayload::Payload(
-                json!({"task_instance_state": "success"})
-            )))
+            parse_runner_frame(&line),
+            Some(RunnerFrame::Event {
+                id: 1,
+                payload: EventPayload::Payload(json!({"task_instance_state": "success"}))
+            })
         );
     }
 
@@ -229,23 +272,56 @@ mod tests {
     }
 
     #[test]
-    fn callback_result_and_error_frames_are_parsed() {
-        let ok = json!({"callback": {"ok": true, "result": {"return_value": 1}}}).to_string();
+    fn runner_lifecycle_frames_are_parsed() {
         assert_eq!(
-            parse_frame(&ok),
-            Some(Frame::Callback(Ok(json!({"return_value": 1}))))
+            parse_runner_frame(r#"{"type":"heartbeat"}"#),
+            Some(RunnerFrame::Heartbeat)
         );
-        let error = json!({"callback": {
-            "ok": false,
-            "error": {
-                "mro": ["builtins.ValueError", "builtins.Exception", "builtins.BaseException", "builtins.object"],
-                "message": "boom",
-                "traceback": "['Traceback (most recent call last):\\n', 'ValueError: boom\\n']",
-            }
+        assert_eq!(
+            parse_runner_frame(r#"{"type":"finished","id":3}"#),
+            Some(RunnerFrame::Finished { id: 3 })
+        );
+        assert_eq!(
+            parse_runner_frame(r#"{"type":"failed","id":4,"traceback":"boom"}"#),
+            Some(RunnerFrame::Failed {
+                id: 4,
+                traceback: Some("boom".to_string())
+            })
+        );
+        assert_eq!(
+            parse_runner_frame(r#"{"type":"failed","id":4}"#),
+            Some(RunnerFrame::Failed {
+                id: 4,
+                traceback: None
+            })
+        );
+        assert_eq!(parse_runner_frame(r#"{"type":"unknown","id":4}"#), None);
+        assert_eq!(parse_runner_frame("not json"), None);
+    }
+
+    #[test]
+    fn callback_result_and_error_frames_are_parsed() {
+        let ok = json!({"type": "callback", "id": 2, "ok": true, "result": {"return_value": 1}})
+            .to_string();
+        assert_eq!(
+            parse_runner_frame(&ok),
+            Some(RunnerFrame::Callback {
+                id: 2,
+                result: Ok(json!({"return_value": 1}))
+            })
+        );
+        let error = json!({"type": "callback", "id": 2, "ok": false, "error": {
+            "mro": ["builtins.ValueError", "builtins.Exception", "builtins.BaseException", "builtins.object"],
+            "message": "boom",
+            "traceback": "['Traceback (most recent call last):\\n', 'ValueError: boom\\n']",
         }})
         .to_string();
-        match parse_frame(&error) {
-            Some(Frame::Callback(Err(error))) => {
+        match parse_runner_frame(&error) {
+            Some(RunnerFrame::Callback {
+                id,
+                result: Err(error),
+            }) => {
+                assert_eq!(id, 2);
                 assert_eq!(error.message, "boom");
                 assert_eq!(
                     callback_failure_body(&error),
@@ -291,21 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn active_child_keeps_only_the_serde_payload_shim() {
-        let script = include_str!("../../../scripts/triggerer_child.py");
-        for forbidden in [
-            "from airflow.triggers",
-            "import airflow.triggers",
-            "from airflow._shared",
-            "from airflow.models",
-        ] {
-            assert!(!script.contains(forbidden), "{forbidden}");
-        }
-        assert!(script.contains("airflow.sdk.serde"));
-        assert!(script.contains("BaseSerialization"));
-    }
-
-    #[test]
     fn callback_command_extracts_path_and_kwargs_and_rejects_bad_shapes() {
         let kwargs = json!({
             "callback_path": "scripts.deadline_callback_probe.notify",
@@ -314,6 +375,7 @@ mod tests {
         assert_eq!(
             callback_command(&kwargs).unwrap(),
             json!({
+                "type": "create",
                 "mode": "callback",
                 "callback_path": "scripts.deadline_callback_probe.notify",
                 "kwargs": {"context": {"deadline": {"id": "d"}}}
