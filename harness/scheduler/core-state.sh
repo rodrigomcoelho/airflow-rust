@@ -49,8 +49,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cp harness/scheduler/fixtures/core_state.py dags/core_state.py
-cp harness/scheduler/fixtures/core_state_edited.py dags/core_state_edited.py
+# The first version of the corpus, installed at the start of each side: the edited side must
+# not leak into the next one.
+install_corpus() {
+  cp harness/scheduler/fixtures/core_state.py dags/core_state.py
+  cp harness/scheduler/fixtures/core_state_edited.py dags/core_state_edited.py
+}
 
 wait_parsed() {
   local seen=""
@@ -143,6 +147,7 @@ wait_worker() {
 }
 
 run_reference() {
+  install_corpus
   # A Rust scheduler or worker left by an aborted run must not share this side.
   kill_own "target/debug/airflow-worker"
   kill_own "target/debug/airflow-scheduler"
@@ -158,6 +163,7 @@ run_reference() {
 }
 
 run_rust() {
+  install_corpus
   sh scripts/db-reset.sh >/dev/null
   wait_parsed "$EXPECTED_DAGS"
   pause_others
