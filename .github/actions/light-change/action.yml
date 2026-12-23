@@ -1,0 +1,28 @@
+name: Light change
+description: >-
+  Tell whether a pull request needs the heavy jobs again. It does not when, apart from
+  documentation and harness scripts, its head equals the base or a head on which this workflow
+  already passed. Needs a checkout and `actions: read`.
+inputs:
+  workflow:
+    description: File name of the calling workflow
+    required: true
+outputs:
+  light:
+    description: "true when the heavy jobs can be skipped"
+    value: ${{ steps.light.outputs.light }}
+runs:
+  using: composite
+  steps:
+    - id: light
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WORKFLOW: ${{ inputs.workflow }}
+        BRANCH: ${{ github.event.pull_request.head.ref }}
+      run: |
+        light=false
+        if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          light=$(bash "$GITHUB_ACTION_PATH/light.sh") || light=false
+        fi
+        echo "light=$light" | tee -a "$GITHUB_OUTPUT"
