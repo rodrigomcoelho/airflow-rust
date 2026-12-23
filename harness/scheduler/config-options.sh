@@ -142,14 +142,18 @@ AIRFLOW__SCHEDULER__TASK_QUEUED_TIMEOUT=123 \
   sh scripts/run-rust-scheduler.sh > /tmp/config-options-scheduler.log 2>&1 &
 RUST_PIDS+=("$!")
 sleep 2
-submit cfg_run_rust 2026-11-19T00:00:00Z
+# Two runs of one Dag cannot share a logical date, and the template renders it: the original
+# run is removed so the native run takes the same date and both sides compare equal.
+psql_q "delete from task_instance where dag_id = 'config_options' and run_id = 'cfg_run_original'" >/dev/null
+psql_q "delete from dag_run where dag_id = 'config_options' and run_id = 'cfg_run_original'" >/dev/null
+submit cfg_run_rust 2026-11-18T00:00:00Z
 capture cfg_run_rust /tmp/config-options-scheduler.log > "$WORK/rust.txt"
 without_logical_date cfg_run_rust_null /tmp/config-options-scheduler.log >> "$WORK/rust.txt"
 
 echo "original:"; cat "$WORK/original.txt"
 echo "rust:"; cat "$WORK/rust.txt"
 diff -u "$WORK/original.txt" "$WORK/rust.txt"
-grep -qx "log_path=config_options/2026-11-19T00:00:00+00:00/1.log" "$WORK/rust.txt"
+grep -qx "log_path=config_options/2026-11-18T00:00:00+00:00/1.log" "$WORK/rust.txt"
 grep -qx "log_path=config_options/2026-11-17T00:00:00+00:00/1.log" "$WORK/rust.txt"
 grep -qx "token_lifetime=123" "$WORK/rust.txt"
 grep -qx "queue=$QUEUE" "$WORK/rust.txt"
