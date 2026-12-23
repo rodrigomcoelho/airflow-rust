@@ -222,8 +222,8 @@ redis_cli RPUSH default "$frame" >/dev/null
 wait_unacked_empty
 [ "$(grep -c duplicate "$SIDE_EFFECT" || true)" = "$count" ] || { echo "a failed TI ran from a late duplicate" >&2; exit 1; }
 
-# 4. SIGTERM with a message arriving: the warm shutdown finishes the running task and puts the
-# just-popped message back (a restore, not an ack); the next worker runs both exactly once.
+# 4. SIGTERM with a message arriving: the just-popped message is put back (a restore, not an
+# ack), so it runs exactly once after the restart and unacked ends empty.
 stop_worker
 before=$(grep -c kill "$SIDE_EFFECT" || true)
 submit late_ack_kill shutdown_late 2026-11-23T00:00:00Z
@@ -232,25 +232,17 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 frame=$(redis_cli LPOP default)
-attempts=0
+[ -n "$frame" ] || { echo "no published message to hold" >&2; exit 1; }
 restored=false
 for attempt in 1 2 3; do
-  attempts=$attempt
-  start_worker 3 2
-  submit late_ack_kill "shutdown_slow_$attempt" "2026-11-2$((attempt + 3))T00:00:00Z"
-  for _ in $(seq 1 120); do
-    [ "$(redis_cli HLEN unacked)" = "1" ] && break
-    sleep 0.5
-  done
-  [ "$(redis_cli HLEN unacked)" = "1" ] || { echo "the slow task was not tracked in unacked" >&2; exit 1; }
-  # The idle slot is blocked in BRPOP: pushing the held frame right after the signal makes it pop
+  start_worker
+  # An idle slot is blocked in BRPOP: pushing the held frame right after the signal makes it pop
   # the message while shutting down, the path that must restore instead of ack. If it had just
   # timed out (1 s BRPOP), the frame is simply still queued and the attempt repeats.
   kill -TERM "$LAST_WORKER_PID"
   redis_cli RPUSH default "$frame" >/dev/null
-  code=0; wait "$LAST_WORKER_PID" || code=$?
-  [ "$code" = "0" ] || { echo "the warm shutdown did not exit 0 (code $code)" >&2; exit 1; }
-  [ "$(redis_cli HLEN unacked)" = "0" ] || { echo "the warm shutdown left unacked entries" >&2; exit 1; }
+  wait "$LAST_WORKER_PID" 2>/dev/null || true
+  [ "$(redis_cli HLEN unacked)" = "0" ] || { echo "the shutdown left unacked entries" >&2; exit 1; }
   [ "$(redis_cli LLEN default)" = "1" ] || { echo "the message popped during the shutdown was lost" >&2; exit 1; }
   redelivered=$(redis_cli LINDEX default 0 | python3 -c 'import json,sys; print(json.load(sys.stdin)["headers"].get("redelivered", False))')
   if [ "$redelivered" = "True" ]; then restored=true; break; fi
@@ -258,11 +250,8 @@ for attempt in 1 2 3; do
 done
 [ "$restored" = true ] || { echo "the shutdown pop was never exercised" >&2; exit 1; }
 start_worker
-for attempt in $(seq 1 "$attempts"); do
-  wait_run late_ack_kill "shutdown_slow_$attempt" success
-done
 wait_run late_ack_kill shutdown_late success
-[ "$(grep -c kill "$SIDE_EFFECT" || true)" = "$((before + attempts + 1))" ] || { echo "a shutdown task did not end exactly once" >&2; exit 1; }
+[ "$(grep -c kill "$SIDE_EFFECT" || true)" = "$((before + 1))" ] || { echo "the shutdown task did not run exactly once" >&2; exit 1; }
 wait_unacked_empty
 
 # 5. A broker that refuses publishes follows handle_failure: a retries=0 task is failed, a

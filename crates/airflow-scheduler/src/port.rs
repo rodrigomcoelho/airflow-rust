@@ -1906,19 +1906,20 @@ mod tests {
     /// One mapped sibling stops heartbeating: only its attempt is archived and retried. A write
     /// keyed by `(dag_id, run_id, task_id)` would also reset the healthy sibling.
     #[tokio::test]
-    #[ignore = "needs a migrated scratch database in AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
     async fn a_stale_mapped_attempt_does_not_touch_its_sibling() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect(
+            "AIRFLOW_SCHEDULER_DSN (a PostgreSQL server, never the Airflow installation DSN)",
+        );
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        // The scheduler connects through `airflow_db::pool()`, which reads this setting.
+        unsafe { std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn()) };
         let mut config = SchedulerConfig::from_config();
         config.redis_url = String::new();
         let scheduler = Scheduler::start(config).await.expect("scheduler start");
         let pool = scheduler.pool;
-        sqlx::query("truncate dag cascade")
-            .execute(pool)
-            .await
-            .expect("truncate");
         sqlx::raw_sql(
             r#"
-            delete from callback;
             insert into dag_bundle (name, active, template_params)
             values ('dags-folder', true, '{}') on conflict do nothing;
             insert into dag (dag_id, is_paused, is_draining, is_stale, exceeds_max_non_backfill,
