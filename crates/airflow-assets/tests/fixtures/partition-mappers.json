@@ -565,6 +565,108 @@
       "mapper": {
         "__type": "airflow.partition_mappers.temporal.StartOfDayMapper",
         "__var": {
+          "timezone": 19800,
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%d"
+        }
+      },
+      "key": "2024-03-13T10:42:15",
+      "expect": "ok",
+      "downstream": [
+        "2024-03-13"
+      ],
+      "downstream_key": "2024-03-13",
+      "partition_date": "2024-03-13T00:00:00+05:30"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfHourMapper",
+        "__var": {
+          "timezone": 19800,
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%dT%H"
+        }
+      },
+      "key": "2024-03-13T10:42:15",
+      "expect": "ok",
+      "downstream": [
+        "2024-03-13T10"
+      ],
+      "downstream_key": "2024-03-13T10",
+      "partition_date": "2024-03-13T10:00:00+05:30"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfDayMapper",
+        "__var": {
+          "timezone": -18000,
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%d"
+        }
+      },
+      "key": "2024-03-13T10:42:15",
+      "expect": "ok",
+      "downstream": [
+        "2024-03-13"
+      ],
+      "downstream_key": "2024-03-13",
+      "partition_date": "2024-03-13T00:00:00-05:00"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfHourMapper",
+        "__var": {
+          "timezone": -18000,
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%dT%H"
+        }
+      },
+      "key": "2024-03-13T10:42:15",
+      "expect": "ok",
+      "downstream": [
+        "2024-03-13T10"
+      ],
+      "downstream_key": "2024-03-13T10",
+      "partition_date": "2024-03-13T10:00:00-05:00"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfDayMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%d"
+        }
+      },
+      "key": "2024-03-13T10:42:15",
+      "expect": "ok",
+      "downstream": [
+        "2024-03-13"
+      ],
+      "downstream_key": "2024-03-13",
+      "partition_date": "2024-03-13T00:00:00+00:00"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfHourMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%dT%H"
+        }
+      },
+      "key": "2024-03-13T10:42:15",
+      "expect": "ok",
+      "downstream": [
+        "2024-03-13T10"
+      ],
+      "downstream_key": "2024-03-13T10",
+      "partition_date": "2024-03-13T10:00:00+00:00"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfDayMapper",
+        "__var": {
           "timezone": "UTC",
           "input_format": "%Y-%m-%dT%H:%M:%S",
           "output_format": "%Y-%m-%d"
@@ -1317,10 +1419,10 @@
       "key": "anything",
       "expect": "ok",
       "downstream": [
-        "us",
-        "eu"
+        "eu",
+        "us"
       ],
-      "downstream_key": "us",
+      "downstream_key": "eu",
       "window": {
         "__type": "airflow.partition_mappers.window.SegmentWindow",
         "__var": {

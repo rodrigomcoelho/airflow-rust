@@ -96,6 +96,13 @@ def main():
     for key in ("2021-01-01T00:00:00", "2026-01-01T12:00:00", "2024-12-30T00:00:00"):
         record(cases, temporal(StartOfWeekMapper, timezone="UTC"), key)
 
+    # Fixed-offset timezones serialize as their offset in seconds.
+    import pendulum
+
+    for offset in (19800, -18000, 0):
+        record(cases, StartOfDayMapper(timezone=pendulum.FixedTimezone(offset)), "2024-03-13T10:42:15")
+        record(cases, StartOfHourMapper(timezone=pendulum.FixedTimezone(offset)), "2024-03-13T10:42:15")
+
     # Bad keys.
     record(cases, temporal(StartOfDayMapper, timezone="UTC"), "not-a-date")
     record(

@@ -359,7 +359,7 @@ fn child_mappers(body: &Value) -> MapperResult<Vec<PartitionMapper>> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TemporalMapper {
     pub unit: TemporalUnit,
-    pub timezone: Tz,
+    pub timezone: MapperTimezone,
     pub input_format: String,
     pub output_format: String,
 }
@@ -398,12 +398,7 @@ impl TemporalMapper {
             "StartOfYearMapper" => TemporalUnit::Year,
             other => return error(format!("unsupported partition mapper {other}")),
         };
-        let timezone: Tz = body
-            .get("timezone")
-            .and_then(Value::as_str)
-            .unwrap_or("UTC")
-            .parse()
-            .map_err(|_| MapperError(format!("unknown timezone {:?}", body.get("timezone"))))?;
+        let timezone = MapperTimezone::parse(body.get("timezone"))?;
         Ok(Self {
             unit,
             timezone,
@@ -431,7 +426,7 @@ impl TemporalMapper {
                 ));
             }
         };
-        let aware = localize(self.timezone, naive);
+        let aware = localize(&self.timezone, naive);
         self.format(self.normalize(aware.naive_local()))
     }
 
@@ -543,7 +538,7 @@ impl TemporalMapper {
     /// `to_partition_date`: the period anchor, localized in the mapper's timezone.
     pub fn to_partition_date(&self, downstream_key: &str) -> MapperResult<Option<DateTime<Utc>>> {
         let anchor = self.normalize(self.decode_downstream(downstream_key)?);
-        Ok(Some(localize(self.timezone, anchor).with_timezone(&Utc)))
+        Ok(Some(localize(&self.timezone, anchor).with_timezone(&Utc)))
     }
 
     /// `encode_upstream`: format a decoded member as an upstream key in the mapper's timezone.
@@ -551,30 +546,68 @@ impl TemporalMapper {
     /// `make_aware` runs first (3.4.1), so a naive member that falls in a DST gap or fold is
     /// resolved before `strftime`.
     pub fn encode_upstream(&self, decoded: NaiveDateTime) -> MapperResult<String> {
-        let aware = localize(self.timezone, decoded);
+        let aware = localize(&self.timezone, decoded);
         render(aware.naive_local(), &self.input_format)
     }
 }
 
-fn localize(timezone: Tz, naive: NaiveDateTime) -> DateTime<Tz> {
-    match timezone.from_local_datetime(&naive) {
+/// A mapper timezone: an IANA name (or UTC) or a fixed offset in seconds, the two
+/// shapes `encode_timezone` writes (`serialization/encoders.py:133-155`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MapperTimezone {
+    Named(Tz),
+    Fixed(chrono::FixedOffset),
+}
+
+impl MapperTimezone {
+    fn parse(value: Option<&Value>) -> MapperResult<Self> {
+        match value {
+            None => Ok(Self::Named(Tz::UTC)),
+            Some(Value::String(name)) => name
+                .parse::<Tz>()
+                .map(Self::Named)
+                .map_err(|_| MapperError(format!("unknown timezone {name:?}"))),
+            Some(Value::Number(number)) => {
+                let seconds = number
+                    .as_i64()
+                    .ok_or_else(|| MapperError(format!("unknown timezone offset {number}")))?;
+                let seconds = i32::try_from(seconds)
+                    .ok()
+                    .and_then(chrono::FixedOffset::east_opt)
+                    .ok_or_else(|| MapperError(format!("unknown timezone offset {seconds}")))?;
+                Ok(Self::Fixed(seconds))
+            }
+            Some(other) => error(format!("unknown timezone {other}")),
+        }
+    }
+}
+
+fn localize(timezone: &MapperTimezone, naive: NaiveDateTime) -> DateTime<chrono::FixedOffset> {
+    let tz = match timezone {
+        MapperTimezone::Fixed(offset) => {
+            return offset.from_local_datetime(&naive).unwrap();
+        }
+        MapperTimezone::Named(tz) => *tz,
+    };
+    match tz.from_local_datetime(&naive) {
         LocalResult::Single(value) => value,
         // pendulum's default (POST_TRANSITION) takes the later offset on a fold.
         LocalResult::Ambiguous(_, latest) => latest,
         // A skipped wall time is read with the pre-gap offset, which lands after the gap.
         LocalResult::None => {
-            let before = timezone
+            let before = tz
                 .from_local_datetime(&(naive - Duration::hours(2)))
                 .single()
                 .map(|value| *value.offset())
-                .unwrap_or_else(|| *timezone.from_utc_datetime(&naive).offset());
+                .unwrap_or_else(|| *tz.from_utc_datetime(&naive).offset());
             before
                 .fix()
                 .from_local_datetime(&naive)
                 .unwrap()
-                .with_timezone(&timezone)
+                .with_timezone(&tz)
         }
     }
+    .fixed_offset()
 }
 
 /// The fields a format directive asks for while parsing a key.
