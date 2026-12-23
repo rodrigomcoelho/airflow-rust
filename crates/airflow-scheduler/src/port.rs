@@ -915,7 +915,8 @@ impl Scheduler {
             .ok_or_else(|| SchedulerError::Database(sqlx::Error::PoolClosed))?;
         let (result_source, result_line) = crate::executor_events::ResultSource::from_config();
         println!("{result_line}");
-        let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
+        let hostname =
+            airflow_config::hostname::get_hostname().unwrap_or_else(|| "localhost".to_string());
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         let executor = airflow_config::get("core", "executor")
             .filter(|value| !value.is_empty())

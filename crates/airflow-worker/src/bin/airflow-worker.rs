@@ -371,9 +371,9 @@ fn main() {
     let node = std::env::var("RUST_WORKER_NODENAME").unwrap_or_else(|_| {
         format!(
             "celery@{}",
-            std::env::var("HOSTNAME")
-                .or_else(|_| std::env::var("HOST"))
-                .unwrap_or_else(|_| "localhost".to_string())
+            airflow_config::hostname::get_hostname()
+                .or_else(|| std::env::var("HOST").ok())
+                .unwrap_or_else(|| "localhost".to_string())
         )
     });
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {

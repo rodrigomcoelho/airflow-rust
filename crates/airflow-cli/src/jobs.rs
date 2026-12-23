@@ -1,7 +1,5 @@
 //! `airflow jobs check` (edge flags included), matching Airflow 3.4.1.
 
-use std::process::Command;
-
 use sqlx::Row;
 use sqlx::types::chrono::{DateTime, Utc};
 
@@ -34,51 +32,6 @@ fn take_value(args: &[String], index: &mut usize) -> Option<String> {
 
 fn is_flag(arg: &str) -> bool {
     arg != "-" && arg.starts_with('-') && !arg[1..].starts_with(|c: char| c.is_ascii_digit())
-}
-
-fn hostname_command(flag: Option<&str>) -> Option<String> {
-    let mut command = Command::new("hostname");
-    if let Some(flag) = flag {
-        command.arg(flag);
-    }
-    let output = command.output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let trimmed = text.trim().to_string();
-    (!trimmed.is_empty()).then_some(trimmed)
-}
-
-/// `socket.gethostname()` without spawning a binary the packaged image does not ship.
-fn hostname_short() -> Option<String> {
-    for path in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    if let Some(name) = hostname_command(None) {
-        return Some(name);
-    }
-    std::env::var("HOSTNAME")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-/// `airflow.utils.net.get_hostname()` for the default callables.
-fn local_hostname() -> Option<String> {
-    match airflow_config::get("core", "hostname_callable").as_deref() {
-        None | Some("airflow.utils.net.getfqdn") => {
-            let short = hostname_short()?;
-            Some(hostname_command(Some("-f")).unwrap_or(short))
-        }
-        Some("socket.gethostname") => hostname_short(),
-        _ => None,
-    }
 }
 
 async fn check(args: &[String]) -> Option<i32> {
@@ -148,7 +101,7 @@ async fn check(args: &[String]) -> Option<i32> {
         return Some(1);
     }
     if local {
-        match local_hostname() {
+        match airflow_config::hostname::get_hostname() {
             Some(value) => hostname = Some(value),
             None => return None,
         }
@@ -237,15 +190,4 @@ fn threshold(section: &str, key: &str) -> f64 {
     airflow_config::get(section, key)
         .and_then(|value| value.parse::<f64>().ok())
         .unwrap_or(30.0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn local_hostname_reads_the_machine_name() {
-        let name = hostname_short().expect("hostname");
-        assert!(!name.is_empty());
-    }
 }

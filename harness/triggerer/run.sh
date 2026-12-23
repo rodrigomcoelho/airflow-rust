@@ -27,6 +27,8 @@ if [ "$MODE" = "--rust" ]; then
     TRIGGER_FIXTURE_DIR="$PWD/logs/trigger_fixture" \
     PYTHONPATH="$PWD/dags" \
     AIRFLOW__TRIGGERER__RUNNER_HEALTH_CHECK_THRESHOLD=4 \
+    AIRFLOW__CORE__HOSTNAME_CALLABLE=socket.gethostname \
+    HOSTNAME=host.docker.internal \
     sh scripts/run-rust-triggerer.sh > /tmp/triggerer-native.log 2>&1 &
   TRIGGERER_PID=$!
   for _ in $(seq 1 30); do

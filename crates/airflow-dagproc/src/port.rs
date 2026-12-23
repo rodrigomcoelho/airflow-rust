@@ -1470,7 +1470,8 @@ impl DagProcessor {
         )
         .execute(pool)
         .await?;
-        let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
+        let hostname =
+            airflow_config::hostname::get_hostname().unwrap_or_else(|| "localhost".to_string());
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         let job_id: i32 = sqlx::query_scalar(
             r#"

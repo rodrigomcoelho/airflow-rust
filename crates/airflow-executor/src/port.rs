@@ -298,7 +298,8 @@ fn escape_single_quotes(value: &str) -> String {
 }
 
 fn origin() -> String {
-    let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
+    let hostname =
+        airflow_config::hostname::get_hostname().unwrap_or_else(|| "localhost".to_string());
     format!("gen{}@{}", std::process::id(), hostname)
 }
 
