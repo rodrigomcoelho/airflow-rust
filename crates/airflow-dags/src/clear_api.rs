@@ -1381,7 +1381,7 @@ async fn ensure_original_region(
     crate::dags_write::ensure_original_region(tx, dag_id, run_id, node_id).await
 }
 
-async fn archive_ti(
+pub(crate) async fn archive_ti(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
     reason: &str,
@@ -1446,7 +1446,7 @@ async fn archive_ti(
 
 /// `prepare_db_for_next_try` + the subsequent clear refresh, writing the successor directly.
 #[allow(clippy::too_many_arguments)]
-async fn insert_successor(
+pub(crate) async fn insert_successor(
     tx: &mut Transaction<'_, Postgres>,
     old_id: &str,
     now: DateTime<Utc>,

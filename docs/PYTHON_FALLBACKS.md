@@ -1120,6 +1120,8 @@ until its blocking conditions in this phase have landed.
 | `PrevDagrunDep` / `NotPreviouslySkippedDep` / setup constraint / teardown scope | Rust, uma query por run para os estados do run anterior e para os XComs de skip |
 | `start_from_trigger` | Rust parcial: a task fica no worker e um aviso é gravado; ver `docs/FUNCTIONAL_GAPS_SCHEDULER.md#start_from_trigger` |
 | `fail_fast` / `max_consecutive_failed_dag_runs` | `max_consecutive` em Rust (pausa o Dag depois de N runs falhos); `fail_fast` pendente (PR3) |
+| `DagRun.verify_integrity` após mudança de versão (move TIs não terminadas, restaura `removed`, cria tasks novas) | Rust (`crates/airflow-dags/src/verify_integrity.rs`, `crates/airflow-scheduler/src/dag_changed.rs`); mapped fica para o SC2 (#277) |
+| Run preso à própria versão do Dag (`bundle_version`/`created_dag_version_id`) | Rust: `get_dag_for_run` resolve `created_dag_version_id`; run preso não roda a verificação de integridade |
 | Expansão de mapped tasks, `_revise_map_indexes_if_mapped` | pendente (SC2+); instâncias já expandidas são lidas |
 | `_set_exceeds_max_active_runs` no timeout | pendente; o run falha e as TIs não terminadas viram `skipped` |
 
