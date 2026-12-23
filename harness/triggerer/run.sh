@@ -21,6 +21,10 @@ trap cleanup EXIT
 sh scripts/db-reset.sh >/dev/null
 if [ "$MODE" = "--rust" ]; then
   $COMPOSE stop airflow-triggerer >/dev/null
+  # hostname_callable is looked up like 3.4.1 does: the Airflow config folder and the
+  # plugins folder are importable. The fixture returns the name the API container reaches.
+  mkdir -p "$HOME_DIR/config"
+  cp harness/triggerer/fixtures/harness_hostname.py "$HOME_DIR/config/"
   AIRFLOW_HOME="$HOME_DIR" \
     AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
     RUST_TRIGGERER_PYTHON="$PWD/.venv/bin/python" \
@@ -29,6 +33,7 @@ if [ "$MODE" = "--rust" ]; then
     TRIGGER_FIXTURE_DIR="$PWD/logs/trigger_fixture" \
     PYTHONPATH="$PWD/dags" \
     AIRFLOW__TRIGGERER__RUNNER_HEALTH_CHECK_THRESHOLD=4 \
+    AIRFLOW__CORE__HOSTNAME_CALLABLE=harness_hostname.get_hostname \
     sh scripts/run-rust-triggerer.sh > /tmp/triggerer-native.log 2>&1 &
   TRIGGERER_PID=$!
   export TRIGGERER_LOG_BASE="$HOME_DIR/logs"

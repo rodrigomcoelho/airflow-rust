@@ -7,6 +7,6 @@ pub mod port;
 pub mod result_backend;
 
 pub use port::{
-    BundleInfo, CeleryStatus, PublishError, TiRef, TokenError, Workload, WorkloadType, frame, poll,
-    publish, token,
+    BundleInfo, CeleryStatus, PublishError, TerminalStatus, TiRef, TokenError, Workload,
+    WorkloadType, frame, poll, poll_many, publish, token,
 };

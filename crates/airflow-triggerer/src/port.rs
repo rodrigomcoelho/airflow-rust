@@ -348,7 +348,7 @@ impl Triggerer {
                 )));
             }
         }
-        let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
+        let hostname = airflow_config::hostname::get_hostname().map_err(TriggererError::Config)?;
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         // A previous triggerer whose heartbeat stopped is failed, as `Trigger.assign_unassigned`
         // treats it as dead and reassigns its triggers.
@@ -1059,7 +1059,7 @@ impl Triggerer {
                     }
                 };
                 let command = if item.classpath == event::CALLBACK_TRIGGER_CLASSPATH {
-                    match event::callback_command(kwargs) {
+                    match event::callback_command(item.id, kwargs) {
                         Ok(command) => {
                             running_callbacks.push(item.id);
                             command

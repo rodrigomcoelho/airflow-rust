@@ -53,15 +53,17 @@ async fn load_ti_rows(
     .await?)
 }
 
-/// Per-task attempt states and the same rows keyed by `(task_id, region)`.
+/// Per-task attempt states (with their region index, sorted) and the same rows keyed by
+/// `(task_id, region)`.
 type GroupedTis = (
-    HashMap<String, Vec<Option<String>>>,
+    HashMap<String, Vec<(i32, Option<String>)>>,
     HashMap<(String, i32), TiRow>,
 );
 
-/// Group a run's TI rows by task (for the upstream aggregation) and by `(task_id, region)`.
+/// Group a run's TI rows by task (for the upstream aggregation, with the region index) and by
+/// `(task_id, region)`. The rows come ordered by `(task_id, region_index)`.
 fn grouped_rows(rows: &[sqlx::postgres::PgRow], facts: &crate::state::DagFacts) -> GroupedTis {
-    let mut by_task: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    let mut by_task: HashMap<String, Vec<(i32, Option<String>)>> = HashMap::new();
     let mut ids: HashMap<(String, i32), TiRow> = HashMap::new();
     for row in rows {
         let task_id: String = row.get("task_id");
@@ -73,13 +75,200 @@ fn grouped_rows(rows: &[sqlx::postgres::PgRow], facts: &crate::state::DagFacts) 
         by_task
             .entry(task_id.clone())
             .or_default()
-            .push(state.clone());
+            .push((region, state.clone()));
         ids.insert(
             (task_id, region),
             (row.get("id"), state, row.get("retry_at")),
         );
     }
     (by_task, ids)
+}
+
+/// One TI's selected rows of a relative task: the `(task_id, state)` pairs the trigger rule sees,
+/// how many tasks have at least one selected row, and whether any needs expansion (the
+/// reference's `task_id_counts is not None`).
+struct Selection<'a> {
+    states: Vec<(String, Option<&'a str>)>,
+    tasks_with_rows: usize,
+    expansion: bool,
+}
+
+fn fast_triggered(task: Option<&TaskFacts>) -> bool {
+    task.is_some_and(|task| {
+        matches!(
+            task.trigger_rule,
+            airflow_readiness::TriggerRule::OneSuccess
+                | airflow_readiness::TriggerRule::OneFailed
+                | airflow_readiness::TriggerRule::OneDone
+        )
+    })
+}
+
+/// The relevant map indexes of `parent` for the instance `task_id`/`map_index`, `None` when
+/// every instance is relevant (`_get_relevant_upstream_map_indexes`).
+fn relevance_for(
+    facts: &crate::state::DagFacts,
+    task_id: &str,
+    parent: &str,
+    map_index: i32,
+    mapped_pass: Option<&crate::mapped::MappedPass>,
+) -> Option<crate::mapped::RelevantIndexes> {
+    let task = facts.mapped.get(task_id)?;
+    let pass = mapped_pass?;
+    crate::mapped::upstream_relevant_indexes(
+        task,
+        facts.mapped.get(parent),
+        facts.tasks.get(parent).is_some_and(|task| task.is_mapped),
+        fast_triggered(facts.tasks.get(task_id)),
+        parent,
+        pass.ti_count(task_id),
+        map_index,
+        pass,
+    )
+}
+
+/// The rows of one task a relevant-index set selects: the unexpanded rows (index < 0) always,
+/// plus the matching indexes. The rows are sorted by index; `None` selects all of them.
+fn selected_rows<'a>(
+    states: &'a [(i32, Option<String>)],
+    relevant: Option<&crate::mapped::RelevantIndexes>,
+) -> impl Iterator<Item = &'a (i32, Option<String>)> {
+    use crate::mapped::RelevantIndexes;
+    let unexpanded = states.partition_point(|(index, _)| *index < 0);
+    let (start, end) = match relevant {
+        None => (unexpanded, states.len()),
+        Some(RelevantIndexes::One(one)) => (
+            states.partition_point(|(index, _)| i64::from(*index) < *one),
+            states.partition_point(|(index, _)| i64::from(*index) <= *one),
+        ),
+        Some(RelevantIndexes::Range { start, end }) => (
+            states.partition_point(|(index, _)| i64::from(*index) < *start),
+            states.partition_point(|(index, _)| i64::from(*index) < *end),
+        ),
+    };
+    let start = start.max(unexpanded);
+    let end = end.max(start);
+    states[..unexpanded].iter().chain(states[start..end].iter())
+}
+
+/// The setup rows one TI depends on, `_evaluate_setup_constraint` (`trigger_rule_dep.py:313-397`):
+/// each setup ancestor with only its relevant rows.
+fn selected_setup_rows(
+    facts: &crate::state::DagFacts,
+    by_task: &HashMap<String, Vec<(i32, Option<String>)>>,
+    task_id: &str,
+    map_index: i32,
+    mapped_pass: Option<&crate::mapped::MappedPass>,
+) -> HashMap<String, Vec<(i32, Option<String>)>> {
+    let direct = facts
+        .upstream
+        .get(task_id)
+        .map(|upstream| &upstream[..])
+        .unwrap_or(&[]);
+    facts
+        .setup_ancestors
+        .get(task_id)
+        .into_iter()
+        .flatten()
+        // `indirect_setups`: a direct setup is judged by the trigger rule instead; with
+        // ALL_SUCCESS both ways give the same result.
+        .filter(|setup| !direct.contains(setup))
+        .map(|setup| {
+            let rows = by_task.get(setup).map(|rows| &rows[..]).unwrap_or(&[]);
+            let relevant = relevance_for(facts, task_id, setup, map_index, mapped_pass);
+            (
+                setup.clone(),
+                selected_rows(rows, relevant.as_ref()).cloned().collect(),
+            )
+        })
+        .collect()
+}
+
+/// Whether the teardown still waits for a task between it and its setup,
+/// `_evaluate_teardown_scope` (`trigger_rule_dep.py:720-770`): the finished relevant rows are
+/// compared with the selected rows (one per in-scope task when nothing needs expansion).
+fn teardown_pending(
+    facts: &crate::state::DagFacts,
+    by_task: &HashMap<String, Vec<(i32, Option<String>)>>,
+    task_id: &str,
+    map_index: i32,
+    mapped_pass: Option<&crate::mapped::MappedPass>,
+) -> bool {
+    for in_scope in facts.teardown_scope(task_id) {
+        let rows = by_task.get(&in_scope).map(|rows| &rows[..]).unwrap_or(&[]);
+        let relevant = relevance_for(facts, task_id, &in_scope, map_index, mapped_pass);
+        let selected: Vec<_> = selected_rows(rows, relevant.as_ref()).collect();
+        let expected = if facts.mapped.contains_key(&in_scope) {
+            selected.len()
+        } else {
+            1
+        };
+        let done = selected
+            .iter()
+            .filter(|(_, state)| is_finished(state.as_deref()))
+            .count();
+        if done < expected {
+            return true;
+        }
+    }
+    false
+}
+
+/// The summary instance of a task in a mapped task group lets the expanded instances decide for
+/// these two rules (`trigger_rule_dep.py:460-472`).
+fn trigger_rule_deferred(
+    facts: &crate::state::DagFacts,
+    task_id: &str,
+    map_index: i32,
+    selection: &Selection<'_>,
+) -> bool {
+    map_index < 0
+        && facts.tasks.get(task_id).is_some_and(|task| {
+            matches!(
+                task.trigger_rule,
+                airflow_readiness::TriggerRule::AllDoneMinOneSuccess
+                    | airflow_readiness::TriggerRule::NoneFailedMinOneSuccess
+            )
+        })
+        && selection.expansion
+        && selection.tasks_with_rows < facts.upstream.get(task_id).map_or(0, Vec::len)
+        && facts
+            .mapped
+            .get(task_id)
+            .is_some_and(|facts| !facts.groups.is_empty())
+}
+
+/// The rows of `parent` one TI depends on, for the trigger rule, the setup constraint and the
+/// teardown scope (`trigger_rule_dep._iter_upstream_conditions`).
+fn upstream_selection<'a>(
+    facts: &crate::state::DagFacts,
+    by_task: &'a HashMap<String, Vec<(i32, Option<String>)>>,
+    task_id: &str,
+    map_index: i32,
+    mapped_pass: Option<&crate::mapped::MappedPass>,
+) -> Selection<'a> {
+    let mut selection = Selection {
+        states: Vec::new(),
+        tasks_with_rows: 0,
+        expansion: false,
+    };
+    for parent in facts.upstream.get(task_id).into_iter().flatten() {
+        selection.expansion |= facts.mapped.contains_key(parent);
+        let Some(states) = by_task.get(parent).filter(|states| !states.is_empty()) else {
+            selection.states.push((parent.clone(), None));
+            continue;
+        };
+        let relevant = relevance_for(facts, task_id, parent, map_index, mapped_pass);
+        let mut any = false;
+        for (_, state) in selected_rows(states, relevant.as_ref()) {
+            any = true;
+            selection.states.push((parent.clone(), state.as_deref()));
+        }
+        if any {
+            selection.tasks_with_rows += 1;
+        }
+    }
+    selection
 }
 
 /// The previous run's logical date and its task states (one entry per task and attempt).
@@ -676,6 +865,14 @@ impl Scheduler {
         })
         .collect();
 
+        // The map-index math of the trigger rules: the lengths are resolved once for the whole
+        // pass, only when a task can be inside a mapped task group.
+        let mapped_pass = if facts.mapped.values().any(|facts| !facts.groups.is_empty()) {
+            Some(crate::mapped::MappedPass::load(tx, dag_id, run_id, facts).await?)
+        } else {
+            None
+        };
+
         let now = Utc::now();
         for ((task_id, region), (id, old_state, retry_at)) in &ids {
             let Some(task) = facts.tasks.get(task_id) else {
@@ -716,7 +913,9 @@ impl Scheduler {
             // teardowns. A skipped setup skips the task; a failed one fails it upstream.
             let (direct_setups, _) = facts.setup_context(task_id);
             if scheduleable && !retry_pending && !task.is_teardown {
-                let action = match facts.setup_verdict(task_id, &by_task) {
+                let setup_rows =
+                    selected_setup_rows(facts, &by_task, task_id, *region, mapped_pass.as_ref());
+                let action = match facts.setup_verdict(&setup_rows) {
                     state::SetupVerdict::UpstreamFailed => Some(ReadyAction::UpstreamFailed),
                     state::SetupVerdict::Skipped => Some(ReadyAction::Skipped),
                     state::SetupVerdict::Wait => continue,
@@ -746,7 +945,7 @@ impl Scheduler {
                     .get(parent)
                     .into_iter()
                     .flatten()
-                    .all(|state| is_finished(state.as_deref()));
+                    .all(|(_, state)| is_finished(state.as_deref()));
                 if !can_skip || !finished {
                     continue;
                 }
@@ -766,13 +965,7 @@ impl Scheduler {
 
             // Teardown scope: the indirect in-scope tasks of its setup must finish first.
             let teardown_pending =
-                facts
-                    .teardown_scope(task_id)
-                    .iter()
-                    .any(|in_scope| match by_task.get(in_scope) {
-                        Some(states) => states.iter().any(|state| !is_finished(state.as_deref())),
-                        None => true,
-                    });
+                teardown_pending(facts, &by_task, task_id, *region, mapped_pass.as_ref());
 
             let downstream_state: Option<String> = if task.wait_for_downstream {
                 previous.as_ref().and_then(|(_, states)| {
@@ -815,22 +1008,10 @@ impl Scheduler {
                 None
             };
 
-            let upstream: Vec<(String, Option<&str>)> = facts
-                .upstream
-                .get(task_id)
-                .into_iter()
-                .flatten()
-                .flat_map(|parent| {
-                    let states = by_task.get(parent);
-                    match states {
-                        Some(states) if !states.is_empty() => states
-                            .iter()
-                            .map(|state| (parent.clone(), state.as_deref()))
-                            .collect::<Vec<_>>(),
-                        _ => vec![(parent.clone(), None)],
-                    }
-                })
-                .collect();
+            let selection =
+                upstream_selection(facts, &by_task, task_id, *region, mapped_pass.as_ref());
+            let trigger_rule_deferred = trigger_rule_deferred(facts, task_id, *region, &selection);
+            let upstream = selection.states;
             let upstream_setups: Vec<&str> = direct_setups.iter().map(String::as_str).collect();
             let ti = airflow_readiness::TiState {
                 state: old_state.as_deref(),
@@ -842,6 +1023,7 @@ impl Scheduler {
                 upstream_setups: &upstream_setups,
                 indirect_setups: false,
                 teardown_scope_pending: teardown_pending,
+                trigger_rule_deferred,
                 previous_run: previous_run.as_ref(),
                 ignore_first_depends_on_past: task.ignore_first_depends_on_past,
                 skip: skip_decision,
@@ -915,7 +1097,7 @@ impl Scheduler {
         outcome.runnable = outcome.runnable || outcome.changed || !outcome.ready.is_empty();
         for (task_id, states) in &by_task {
             let task = &facts.tasks[task_id];
-            for state in states {
+            for (_, state) in states {
                 if is_finished(state.as_deref()) {
                     continue;
                 }
@@ -931,6 +1113,7 @@ impl Scheduler {
             .leaves
             .iter()
             .flat_map(|task| by_task.get(task).into_iter().flatten())
+            .map(|(_, state)| state)
             .filter(|state| state.as_deref() != Some("removed"))
             .cloned()
             .collect();
@@ -1291,6 +1474,317 @@ async fn write_ready(
 mod tests {
     use super::*;
 
+    fn mapped_group(id: &str) -> crate::mapped::MappedFacts {
+        crate::mapped::MappedFacts {
+            groups: vec![airflow_dags::task_settings::MappedGroup {
+                group_id: id.to_string(),
+                input: json!({"type": "list-of-dicts", "value": [1, 2, 3]}),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn pass(group: usize, instances: &[(&str, usize)]) -> crate::mapped::MappedPass {
+        crate::mapped::MappedPass::with_counts(
+            HashMap::from([("g".to_string(), Some(group))]),
+            instances
+                .iter()
+                .map(|(task, count)| (task.to_string(), Some(*count)))
+                .collect(),
+        )
+    }
+
+    /// A Dag `a -> b -> c` where `a` and `b` are in the mapped group `g`; `d` is a mapped
+    /// operator outside it.
+    fn mapped_dag() -> crate::state::DagFacts {
+        let task = |task_id: &str| TaskFacts::from_effective(task_id, &json!({}), None).unwrap();
+        let mut facts = crate::state::DagFacts::default();
+        for task_id in ["a", "b", "c", "d"] {
+            facts.tasks.insert(task_id.to_string(), task(task_id));
+        }
+        facts.tasks.get_mut("d").unwrap().is_mapped = true;
+        facts
+            .upstream
+            .insert("b".to_string(), vec!["a".to_string()]);
+        facts
+            .upstream
+            .insert("c".to_string(), vec!["a".to_string()]);
+        facts
+            .upstream
+            .insert("d".to_string(), vec!["a".to_string()]);
+        facts.mapped.insert("a".to_string(), mapped_group("g"));
+        facts.mapped.insert("b".to_string(), mapped_group("g"));
+        facts.mapped.insert("d".to_string(), Default::default());
+        facts
+    }
+
+    fn group_states() -> HashMap<String, Vec<(i32, Option<String>)>> {
+        HashMap::from([(
+            "a".to_string(),
+            vec![
+                (-1, None),
+                (0, Some("failed".to_string())),
+                (1, Some("success".to_string())),
+                (2, Some("success".to_string())),
+            ],
+        )])
+    }
+
+    #[test]
+    fn a_failed_index_only_fails_the_dependent_instances() {
+        let facts = mapped_dag();
+        let states = group_states();
+        let pass = pass(3, &[("a", 3), ("b", 3)]);
+        // b[1] depends on a[1] alone: a[0]'s failure does not reach it.
+        // The unexpanded upstream row is always kept next to the matching index.
+        assert_eq!(
+            upstream_selection(&facts, &states, "b", 1, Some(&pass)).states,
+            vec![("a".to_string(), None), ("a".to_string(), Some("success"))]
+        );
+        assert_eq!(
+            upstream_selection(&facts, &states, "b", 0, Some(&pass)).states,
+            vec![("a".to_string(), None), ("a".to_string(), Some("failed"))]
+        );
+        // The placeholder of an all_success task only waits for the upstream placeholder.
+        assert_eq!(
+            upstream_selection(&facts, &states, "b", -1, Some(&pass)).states,
+            vec![("a".to_string(), None)]
+        );
+        // A fast trigger rule (one_failed) of the placeholder depends on every instance.
+        let mut facts = facts;
+        facts.tasks.get_mut("b").unwrap().trigger_rule = airflow_readiness::TriggerRule::OneFailed;
+        assert_eq!(
+            upstream_selection(&facts, &states, "b", -1, Some(&pass))
+                .states
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn tasks_outside_the_group_keep_every_upstream_instance() {
+        let facts = mapped_dag();
+        let states = group_states();
+        let pass = pass(3, &[("a", 3), ("b", 3)]);
+        // A plain downstream task sees every upstream row.
+        assert_eq!(
+            upstream_selection(&facts, &states, "c", 0, Some(&pass))
+                .states
+                .len(),
+            4
+        );
+        // A mapped task whose own expansion is not in the group: no common mapped group.
+        assert_eq!(
+            upstream_selection(&facts, &states, "d", 1, Some(&pass))
+                .states
+                .len(),
+            4
+        );
+    }
+
+    fn rows(states: &[(i32, Option<&str>)]) -> Vec<(i32, Option<String>)> {
+        states
+            .iter()
+            .map(|(index, state)| (*index, state.map(str::to_string)))
+            .collect()
+    }
+
+    #[test]
+    fn the_setup_constraint_follows_the_index_of_the_group() {
+        let task = |task_id: &str| TaskFacts::from_effective(task_id, &json!({}), None).unwrap();
+        let mut facts = crate::state::DagFacts::default();
+        for task_id in ["setup", "middle", "work"] {
+            facts.tasks.insert(task_id.to_string(), task(task_id));
+        }
+        facts.tasks.get_mut("setup").unwrap().is_setup = true;
+        // The setup is an indirect ancestor: middle is the direct upstream of work.
+        facts
+            .upstream
+            .insert("middle".to_string(), vec!["setup".to_string()]);
+        facts
+            .upstream
+            .insert("work".to_string(), vec!["middle".to_string()]);
+        facts
+            .setup_ancestors
+            .insert("work".to_string(), vec!["setup".to_string()]);
+        facts.mapped.insert("setup".to_string(), mapped_group("g"));
+        facts.mapped.insert("work".to_string(), mapped_group("g"));
+        let pass = pass(3, &[("setup", 3), ("work", 3)]);
+        let by_task = HashMap::from([(
+            "setup".to_string(),
+            rows(&[
+                (0, Some("failed")),
+                (1, Some("success")),
+                (2, Some("success")),
+            ]),
+        )]);
+
+        // work[1] only sees setup[1]: setup[0]'s failure does not reach it.
+        let selected = selected_setup_rows(&facts, &by_task, "work", 1, Some(&pass));
+        assert_eq!(facts.setup_verdict(&selected), state::SetupVerdict::Pass);
+        // Without the selection every row was walked and work[1] failed upstream.
+        let every_row = HashMap::from([("setup".to_string(), by_task["setup"].clone())]);
+        assert_eq!(
+            facts.setup_verdict(&every_row),
+            state::SetupVerdict::UpstreamFailed
+        );
+        let selected = selected_setup_rows(&facts, &by_task, "work", 0, Some(&pass));
+        assert_eq!(
+            facts.setup_verdict(&selected),
+            state::SetupVerdict::UpstreamFailed
+        );
+
+        // A mapped setup with no relevant row contributes nothing (the placeholder must not
+        // hang)...
+        let empty = HashMap::from([("setup".to_string(), Vec::new())]);
+        assert_eq!(facts.setup_verdict(&empty), state::SetupVerdict::Pass);
+        // ...but an unmapped one without a row is still one expected upstream.
+        facts.mapped.remove("setup");
+        assert_eq!(facts.setup_verdict(&empty), state::SetupVerdict::Wait);
+
+        // A direct setup is left to the trigger rule.
+        facts.mapped.insert("setup".to_string(), mapped_group("g"));
+        facts
+            .upstream
+            .insert("work".to_string(), vec!["setup".to_string()]);
+        assert!(selected_setup_rows(&facts, &by_task, "work", 1, Some(&pass)).is_empty());
+    }
+
+    #[test]
+    fn the_summary_instance_defers_to_the_expanded_instances() {
+        let mut facts = mapped_dag();
+        facts.tasks.get_mut("b").unwrap().trigger_rule =
+            airflow_readiness::TriggerRule::NoneFailedMinOneSuccess;
+        let pass = pass(3, &[("a", 3), ("b", 3)]);
+        // a is expanded: the summary instance of b selects none of its rows.
+        let expanded = HashMap::from([(
+            "a".to_string(),
+            rows(&[
+                (0, Some("success")),
+                (1, Some("success")),
+                (2, Some("success")),
+            ]),
+        )]);
+        let selection = upstream_selection(&facts, &expanded, "b", -1, Some(&pass));
+        assert!(selection.expansion);
+        assert_eq!(selection.tasks_with_rows, 0);
+        assert!(trigger_rule_deferred(&facts, "b", -1, &selection));
+
+        let ti = airflow_readiness::TiState::new(
+            None,
+            airflow_readiness::TriggerRule::NoneFailedMinOneSuccess,
+            Utc::now(),
+        );
+        // An outside upstream that was skipped would skip the summary instance...
+        let upstream = vec![("a".to_string(), Some("skipped"))];
+        assert_eq!(
+            airflow_readiness::is_ready(&ti, &upstream),
+            airflow_readiness::Ready::Skipped
+        );
+        // ...but the expanded instances decide instead.
+        let deferred = airflow_readiness::TiState {
+            trigger_rule_deferred: true,
+            ..ti.clone()
+        };
+        assert_eq!(
+            airflow_readiness::is_ready(&deferred, &upstream),
+            airflow_readiness::Ready::Ready
+        );
+
+        // Before a expands (its placeholder row is there) the summary instance is evaluated.
+        let placeholder = group_states();
+        let selection = upstream_selection(&facts, &placeholder, "b", -1, Some(&pass));
+        assert!(!trigger_rule_deferred(&facts, "b", -1, &selection));
+    }
+
+    #[test]
+    fn the_teardown_scope_counts_only_the_relevant_rows() {
+        let task = |task_id: &str| TaskFacts::from_effective(task_id, &json!({}), None).unwrap();
+        let mut facts = crate::state::DagFacts::default();
+        for task_id in ["s", "w", "x", "td"] {
+            facts.tasks.insert(task_id.to_string(), task(task_id));
+        }
+        facts.tasks.get_mut("s").unwrap().is_setup = true;
+        facts.tasks.get_mut("td").unwrap().is_teardown = true;
+        // s -> w -> x -> td and s -> x, s -> td: w is between the setup and the teardown
+        // without being a direct upstream of the teardown.
+        facts
+            .upstream
+            .insert("w".to_string(), vec!["s".to_string()]);
+        facts
+            .upstream
+            .insert("x".to_string(), vec!["w".to_string(), "s".to_string()]);
+        facts
+            .upstream
+            .insert("td".to_string(), vec!["x".to_string(), "s".to_string()]);
+        facts.tasks.get_mut("td").unwrap().upstream = vec!["x".to_string(), "s".to_string()];
+        facts.setup_scope.insert(
+            "s".to_string(),
+            HashSet::from(["w".to_string(), "x".to_string(), "td".to_string()]),
+        );
+        facts.mapped.insert("w".to_string(), mapped_group("g"));
+        facts.mapped.insert("td".to_string(), mapped_group("g"));
+        let pass = pass(3, &[("w", 3), ("td", 3)]);
+        let by_task = HashMap::from([(
+            "w".to_string(),
+            rows(&[
+                (0, Some("running")),
+                (1, Some("success")),
+                (2, Some("success")),
+            ]),
+        )]);
+
+        // teardown[1] only waits for w[1], not for the still running w[0].
+        assert!(!teardown_pending(&facts, &by_task, "td", 1, Some(&pass)));
+        assert!(teardown_pending(&facts, &by_task, "td", 0, Some(&pass)));
+        // Without the selection every row is walked and teardown[1] waits for w[0].
+        assert!(teardown_pending(&facts, &by_task, "td", 1, None));
+    }
+
+    /// The old shape scanned every upstream row for every instance (5000 x 5000); the pass
+    /// must stay linear in the group size.
+    #[test]
+    fn a_five_thousand_instance_group_stays_linear() {
+        let facts = mapped_dag();
+        let states: Vec<(i32, Option<String>)> = (0..5000)
+            .map(|index| (index, Some("success".to_string())))
+            .collect();
+        let by_task = HashMap::from([("a".to_string(), states)]);
+        let pass = pass(5000, &[("a", 5000), ("b", 5000)]);
+
+        // The minimum of a few runs keeps a loaded runner from turning the ratio around.
+        let mut per_index = std::time::Duration::MAX;
+        let mut full_scan = std::time::Duration::MAX;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            for index in 0..5000 {
+                assert_eq!(
+                    upstream_selection(&facts, &by_task, "b", index, Some(&pass))
+                        .states
+                        .len(),
+                    1
+                );
+            }
+            per_index = per_index.min(start.elapsed());
+
+            let start = std::time::Instant::now();
+            for index in 0..5000 {
+                let selected: Vec<_> = by_task["a"]
+                    .iter()
+                    .filter(|(row, _)| *row == index)
+                    .map(|(_, state)| ("a", state.as_deref()))
+                    .collect();
+                assert_eq!(selected.len(), 1);
+            }
+            full_scan = full_scan.min(start.elapsed());
+        }
+        println!("5000 instances: per-index pass {per_index:?}, full scan {full_scan:?}");
+        assert!(
+            per_index * 3 < full_scan,
+            "the pass must not scan every upstream row per instance: {per_index:?} vs {full_scan:?}"
+        );
+    }
+
     #[test]
     fn finished_states_match_the_reference() {
         for state in ["success", "failed", "skipped", "upstream_failed", "removed"] {
@@ -1500,11 +1994,16 @@ mod tests {
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),
             last_orphanage: Mutex::new(None),
+            last_executor_events: Mutex::new(None),
+            executor_events_down: Mutex::new(None),
+            result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: Mutex::new(HashSet::new()),
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            warned_pool_lines: Mutex::new(HashSet::new()),
+            last_pool_warning: Mutex::new(None),
         };
         let first = scheduler
             .dag_facts(&mut tx, "d", None)
@@ -1672,11 +2171,16 @@ mod tests {
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),
             last_orphanage: Mutex::new(None),
+            last_executor_events: Mutex::new(None),
+            executor_events_down: Mutex::new(None),
+            result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: Mutex::new(HashSet::new()),
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            warned_pool_lines: Mutex::new(HashSet::new()),
+            last_pool_warning: Mutex::new(None),
         };
         let facts = scheduler
             .dag_facts(&mut tx, "d", None)

@@ -883,7 +883,22 @@ async def main():
             except json.JSONDecodeError:
                 print(f"ignoring malformed command: {line!r}", file=sys.stderr, flush=True)
                 continue
-            await runner.handle(command)
+            try:
+                await runner.handle(command)
+            except Exception:
+                # One bad command fails at most its own trigger, never the shared runner:
+                # every trigger of this triggerer would stop with it.
+                traceback.print_exc()
+                trigger_id = command.get("id")
+                if trigger_id is not None and trigger_id not in runner.triggers:
+                    emit(
+                        {
+                            "type": "failed",
+                            "id": trigger_id,
+                            "traceback": traceback.format_exc(),
+                        }
+                    )
+                    emit({"type": "finished", "id": trigger_id})
     finally:
         heartbeat.cancel()
         if watchdog is not None:

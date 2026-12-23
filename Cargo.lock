@@ -159,6 +159,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "getrandom 0.4.4",
+ "libc",
  "rustls",
  "serde_json",
 ]
@@ -378,6 +379,7 @@ dependencies = [
  "airflow-config",
  "airflow-dags",
  "airflow-db",
+ "airflow-execution",
  "airflow-executor",
  "airflow-fernet",
  "airflow-readiness",
