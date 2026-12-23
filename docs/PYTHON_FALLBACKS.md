@@ -5,6 +5,9 @@ runtime, split into **(U) user code that must stay Python** and **(I) Airflow in
 move to Rust**, followed by a scale-first plan of small independent ports.
 
 - Base: `origin/main` at `66fcd88e` (v0.2.0). Behaviour target: Apache Airflow 3.4.1.
+- Rechecked 2026-12-23 against `origin/main` `ed21b1f7`: the proxy counts in §0/§2.1 are current and
+  the configured-secrets child (§1.7a) is new since the first audit. Detailed line references that
+  are not restated below still come from `66fcd88e`.
 - Product boundary: end users keep writing Dags in Python unchanged. Inside the stack, Python is
   allowed to run **only user code**: the top-level import of a Dag file, operator
   `execute()`/callbacks, trigger `run()`, and user plugins/providers. Every Airflow-internal
@@ -28,27 +31,26 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Triggerer runner (`triggerer_runner.py`) | One long-lived runner per triggerer, many triggers per asyncio loop | **Yes, one interpreter per runner for many deferred triggers** | U trigger class/`run()`/`cleanup()`/`on_kill()`/callback; decrypt/event protocol/task-end/timeout/cancel reasons/assignment moved to Rust; minimal serde payload shim I |
 | Metadata child (`metadata_child.py`) | One snapshot process at API-server startup, plus a short-lived hook child per connection test | **Yes** (one startup snapshot; hook child only for connection tests) | U plugin/provider code and hooks; DTO/validation/masking/pagination/cache moved to Rust (F2) |
 | Extra-links child (`extra_links_child.py`) | A fresh links child only when a visible plugin link exists (or a custom `[core] xcom_backend` routes operator XCom links through it) | **Yes** when plugin links are requested; default operator XCom links are native (0 child spawns per request; plugin registry comes from the F2 startup snapshot) | U plugin `get_link` methods; TI/scope/version/task resolution, XCom link read/rendering, team lookup/filtering, sort/null/count/JSON moved to Rust (F3) |
+| Secrets backend child (`secrets_child.py`) | Only when `[secrets] backend` is configured and a connection or variable lookup asks for it; one warm child serves the Execution API | **No** in the default deployment; one warm child with a configured backend | U the backend class itself (provider/user code); protocol, timeouts, recycle and error mapping are Rust |
 | Scheduler executor callback child (`executor_callback_child.py`) | One fresh process per pending executor callback | **Yes per callback** | U callback/DAG-file module; outer envelope/context/timeout (C1), path/loader framing/signature predicates/result adaptation/error formatting (C2) moved to Rust; serde kwargs decode I |
 | Init config seed | Native `airflow config list` in `airflow-init` (moved to Rust in F1) | **Yes, one-shot** | moved to Rust |
 | `airflow` CLI fallback | Any invocation outside the native command shapes (§1.9) | **No** for default compose commands; runs the image Python CLI in the packaged image (P0) | Mixed U/I; see §1.9 |
 | `flower` profile | Optional profile only | No | External monitoring tool |
 
-Counts on current `origin/main`:
+Counts on current `origin/main` (`ed21b1f7`):
 
-- **`original::proxy`: 284 occurrences** in `crates/`: **103 route-table method fallbacks**
-  (`.fallback(original::proxy)`) across 104 registered routes (only `/ui/api/{*path}` has no
-  fallback) plus **181 explicit call sites** — 168 in `units/mod.rs`, 6 in `units/airflow_ui.rs`,
-  5 in `units/system.rs`, 1 in `units/simple_auth.rs`, 1 in `units/teams.rs`.
-- Of the 181 explicit sites, **122 are written directly under `if sent_to_original(...)` guards**
-  (14 of those OR the kill switch with a live condition); **46** are other condition-driven sites in
-  `units/mod.rs`; **13** are condition-driven sites in the other files.
-- **1 router catch-all** `.fallback(route_113)` (`units/mod.rs:988`) feeds `page_or_proxy`
-  (`airflow_ui.rs:463-535`), whose final fallback is the proxy at `airflow_ui.rs:534`.
-- **36 `UI_API_PATTERNS`** (`airflow_ui.rs:153-190`) still funnel into the single `route_60` proxy
-  at `units/mod.rs:1871` (legacy `/ui/<pattern>` and React-mode paths; in the default `rust` UI
+- **`original::proxy`: 305 occurrences** in `crates/`: **108 route-table method fallbacks**
+  (`.fallback(original::proxy)`) across 111 registered routes (only `/ui/api/{*path}` has no
+  fallback) plus **197 explicit call sites** - 163 in `units/mod.rs`, 21 in `units/fab_login.rs`,
+  5 in `units/airflow_ui.rs`, 5 in `units/system.rs`, 1 in `units/simple_auth.rs`, 1 in
+  `units/teams.rs`, 1 in `units/airflow_fab.rs`.
+- **1 router catch-all** `.fallback(route_113)` (`units/mod.rs:1108`) feeds `page_or_proxy`
+  (`airflow_ui.rs:460-535`), whose final fallback is the proxy at `airflow_ui.rs:531`.
+- **36 `UI_API_PATTERNS`** (`airflow_ui.rs:146-188`) still funnel into the single `route_60` proxy
+  at `units/mod.rs:761,1949` (legacy `/ui/<pattern>` and React-mode paths; in the default `rust` UI
   mode the React BFF traffic is gone and `/ui/api/*` is native).
 - **CLI**: native guards in `crates/airflow-api-server/src/bin/airflow.rs` plus the admin families
-  in `crates/airflow-cli` (§1.9); one fallback edge at `airflow.rs:428-441`, which runs the image
+  in `crates/airflow-cli` (§1.9); one fallback edge at `airflow.rs:287-318`, which runs the image
   Python CLI when the host script is absent (P0).
 - **Default deployment proxy hits**: the fallback api-server process always; FAB `/auth/*` security
   pages (login/logout/static moved in F5); SimpleAuth-only `/auth/token*` routes under FAB; restricted-reader
@@ -620,6 +622,30 @@ the scheduler loop invokes both deadline and executor callback processing at
   user-kwargs boundary) and the legacy-row `BaseSerialization` fallback, raw `inspect.signature`
   collection in the child, and cold import per callback.
 
+### 1.7a Secrets backend child — `scripts/secrets_child.py`
+
+**Spawn and frequency.** `crates/airflow-execution/src/secrets_child.rs` embeds the script
+(`include_str!`) and starts it lazily as `python -c <script>` (command from
+`RUST_EXECUTION_SECRETS_CHILD`, default `python3`) only when `[secrets] backend` is configured and
+a connection or variable lookup needs the backend. One warm child serves requests concurrently
+(request-numbered JSON lines; the backend call runs in the child's thread pool); a dead child is
+replaced once, a child that times out three times in a row is retired, and recycling drains
+in-flight requests. Timeouts, recycle and concurrency come from `RUST_EXECUTION_SECRETS_*`
+variables with the defaults (15 s per request, 60 s spawn, 10 000 requests, 32 concurrent).
+
+**What it does.** `scripts/secrets_child.py` imports the configured `[secrets] backend` class and
+calls `get_conn`/`get_variable`/`get_variable_keys` for the Execution API's
+`GET /connections/{id}`, `GET/PUT/DELETE /variables` and `GET /variables/keys`. `backend_kwargs`
+and `backend_kwarg__*` are resolved through Airflow's own configuration inside the child.
+
+**(U) User code.** The backend class and anything it imports (a provider or the deployment's own
+secrets code).
+
+**(I) Airflow internals.** Lookup order (configured backend, environment, metastore) and team
+resolution are Rust (`airflow-execution/src/secrets.rs`); the child protocol, timeout, recycle,
+error-class mapping (a backend exception falls through, an authoritative deny stops, a child
+failure is a 500) and the fd/stdout hygiene are Rust. The child never returns a secret in an error.
+
 ### 1.8 Init/config seed, worker healthcheck and optional profiles
 
 **F1 moved (2026-12-21).** The init seed no longer runs Python. `docker-compose.yaml:197` runs
@@ -769,25 +795,23 @@ confused with the product boundary:
 Reproduce with:
 
 ```sh
-grep -rn 'original::proxy' crates | wc -l                    # 284
-grep -rn '\.fallback(original::proxy)' crates | wc -l        # 103
-sed -n '648,988p' crates/airflow-api-server/src/units/mod.rs | grep -c '\.route('  # 104 route entries
+grep -rn 'original::proxy' crates | wc -l                    # 305
+grep -rn '\.fallback(original::proxy)' crates | wc -l        # 108
+sed -n '747,1107p' crates/airflow-api-server/src/units/mod.rs | grep -c '\.route('  # 111 route entries
 ```
 
-- **284 total** = **103 route-table method fallbacks** + **181 explicit call sites**.
-- Route table: `crates/airflow-api-server/src/units/mod.rs:648-988` registers 104 routes; 103
-  have `.fallback(original::proxy)`; the exception is `/ui/api/{*path}` (`route_111`). Line 988
+- **305 total** = **108 route-table method fallbacks** + **197 explicit call sites**.
+- Route table: `crates/airflow-api-server/src/units/mod.rs:747-1107` registers 111 routes; 108
+  have `.fallback(original::proxy)`; the exception is `/ui/api/{*path}` (`route_111`). Line 1108
   also has the router catch-all `.fallback(route_113)` -> `airflow_ui::page_or_proxy`; its final
-  proxy is `airflow_ui.rs:534`.
-- Explicit sites: 168 in `mod.rs`, 6 in `airflow_ui.rs`, 5 in `system.rs`, 1 in `simple_auth.rs`,
-  1 in `teams.rs`. In `mod.rs`, 122 are written directly under `if sent_to_original(...)` guards
-  (some OR-combined with a real condition), 46 are other condition-driven sites; outside `mod.rs`
-  all 13 are condition-driven.
-- `UI_API_PATTERNS` has 36 patterns (`airflow_ui.rs:153-190`), all served by the one `route_60`
-  proxy (`mod.rs:1871`) when reached, plus the 103 route-table fallbacks. The commonly quoted
+  proxy is `airflow_ui.rs:531`.
+- Explicit sites: 163 in `mod.rs`, 21 in `fab_login.rs`, 5 in `airflow_ui.rs`, 5 in `system.rs`,
+  1 in `simple_auth.rs`, 1 in `teams.rs`, 1 in `airflow_fab.rs`.
+- `UI_API_PATTERNS` has 36 patterns (`airflow_ui.rs:146-188`), all served by the one `route_60`
+  proxy (`mod.rs:761`) when reached, plus the 108 route-table fallbacks. The commonly quoted
   additive numbers mix call sites and patterns; they are not independent proxy functions.
 - CLI: native guards in `airflow.rs` plus the admin families in `crates/airflow-cli` (§1.9); 1
-  fallback edge at `airflow.rs:428-441` reached by every other invocation.
+  fallback edge at `airflow.rs:287-318` reached by every other invocation.
 
 ### 2.2 Explicit conditions and route families
 
@@ -908,6 +932,8 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 | Triggerer runner (`triggerer_runner.py`) | Trigger class import/instantiation, `trigger.run()` and event production, `cleanup()`/`on_kill()` overrides, user callback callable | Trigger kwargs decrypt + event protocol/task-end classification/state mapping + `CallbackTrigger` mechanics + timeout/cancel-reason/health-check lifecycle (moved to Rust in T1/T2/T3); runner keeps SDK serde payload inflation/encoding and legacy fallback as minimal shim |
 | Metadata child (`metadata_child.py`) | Installed plugin/provider metadata and code, provider hook metadata, `Connection.test_connection()` hook, custom secrets backend provider hook | **Moved in F2:** config assembly/masking/DTOs, plugin/provider/import-error validation/filtering/pagination/JSON, connection-test validation/config gate/stored-transient logic, snapshot cache; only one startup snapshot child and per-connection-test hook child remain |
 | Extra-links child (`extra_links_child.py`) | Plugin `get_link`/`get_extra_links` methods (and user plugin/provider imports); operator link values are serialized to XCom (`_link_<Class>`) by task execution | Moved to Rust in F3: JSON/error framing, DBDagBag/DB session load, TI query/scope/task resolution, XCom operator-link read/render, team lookup/filter, sort/null/count, per-request spawn (plugin registry from the F2 snapshot; child only for visible plugin links or custom `[core] xcom_backend`) |
+| Secrets backend child (`secrets_child.py`, §1.7a) | The configured `[secrets] backend` class and what it imports | Child protocol/timeout/recycle/error mapping in Rust (`secrets_child.rs`); lookup order and team resolution in `secrets.rs` |
+| Backfill timetable child (`backfill_timetable_child.py`) | Custom/plugin timetable methods used to generate backfill runs | Built-in timetables in Rust (`airflow-timetable`); the bounded spawn/timeout protocol in `airflow-ops/src/backfill_create.rs`; the child runs only when `RUST_API_BACKFILL_CHILD` is set |
 | Executor callback child (`executor_callback_child.py`) | Callback callable body/import and Dag-file callback module; user kwargs objects needed by the callback | JSON protocol, outer ExtendedJSON decode/context framing/timeout (moved to Rust in C1), path/module resolution/`unusual_prefix_` loader framing/signature predicates/callable-result adaptation/error formatting (moved to Rust in C2), serde kwargs/legacy BaseSerialization decode, raw signature reporting, DB/process plumbing |
 | Init seed / healthcheck | None | Config seed file generation (`config list`); worker pidbox healthcheck (moved to Rust in C3) |
 | `airflow` CLI fallback | Commands that execute/import user code (`dags test`, `tasks test`, `dags reserialize`, `plugins/providers` listing) | All admin/service commands, argument parsing/help/errors, CLI fallback script wiring (and the packaged-image 127 bug) |
