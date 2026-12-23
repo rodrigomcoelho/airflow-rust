@@ -1069,11 +1069,9 @@ mod tests {
         let mut failures: Vec<String> = Vec::new();
 
         let mut expected_ok = 0;
-        let mut ok_seen = 0;
         for case in fixture["cases"].as_array().unwrap() {
             let type_name = case["mapper"]["__type"].as_str().unwrap_or_default();
             let key = case["key"].as_str().unwrap_or_default();
-            let expect_ok = case["expect"].as_str() == Some("ok");
             let mapper = match PartitionMapper::parse(&case["mapper"]) {
                 Ok(mapper) => mapper,
                 Err(err) => {
@@ -1085,12 +1083,10 @@ mod tests {
             if case.get("downstream").is_some() {
                 expected_ok += 1;
             }
-            if case.get("downstream_error").is_some() {
-                if mapper.to_downstream(key).is_ok() {
-                    failures.push(format!(
-                        "{type_name} {key:?}: 3.4.1 errors, the port does not"
-                    ));
-                }
+            if case.get("downstream_error").is_some() && mapper.to_downstream(key).is_ok() {
+                failures.push(format!(
+                    "{type_name} {key:?}: 3.4.1 errors, the port does not"
+                ));
             }
             match (mapper.to_downstream(key), case.get("downstream")) {
                 (Ok(got), Some(expected)) => {
