@@ -12,14 +12,19 @@ Pinned reference: Airflow 3.4.1. Port: `crates/airflow-db/src/upgrade.rs` (walk,
 `airflow db migrate` on a stamped database calls `upgradedb` -> `_run_upgradedb`:
 
 - acquires the session advisory lock `pg_advisory_lock(1)` (`DBLocks.MIGRATIONS`) on a dedicated
-  connection, with `lock_timeout = 1800` s;
+  connection, after setting `lock_timeout` (the reference passes the bare number `1800`, which
+  the GUC reads as 1.8 s, so a second concurrent migrate usually fails with a lock timeout;
+  the port waits 1800 s instead, same lock and order, and both concurrent migrates finish);
 - runs the core Alembic chain from the stamped revision to `heads` with
   `transaction_per_migration=True`, so each revision (DDL + data + the `alembic_version`
   write) is one transaction;
 - when core reached head, runs the FAB provider manager on its own chain
   (`alembic_version_fab`, base `6709f7a774b9`, head `20f2f9e27083` in FAB 3.12.0); on a
   pre-3.x database the version table is missing while the `ab_*` tables exist, so it stamps
-  the base revision and upgrades from there;
+  the base revision and upgrades from there; a database used only without FAB
+  (SimpleAuthManager) has no `ab_*` tables at all, and the manager then creates them from the
+  ORM and stamps head. The port replays that from `assets/fab_schema.sql` (generated from the
+  golden dump by `scripts/gen-fab-schema.py`, one group per table);
 - `add_default_pool_if_not_exists` (committed) and `synchronize_log_template` (never flushed
   before `_single_connection_pool` disposes the engine, so it does not persist in the upgrade
   path; the port matches that).
@@ -132,7 +137,7 @@ FAB provider revisions (`airflow/providers/fab/migrations/versions/`):
 
 | revision | file | why flagged | PostgreSQL verdict | action |
 |---|---|---|---|---|
-| `6709f7a774b9` | `0000_1_4_0_create_ab_tables_if_missing.py` | get_bind, catalog inspect | base: only runs when no `ab_*` table exists (the reference would create them from the ORM); the port refuses that state | - |
+| `6709f7a774b9` | `0000_1_4_0_create_ab_tables_if_missing.py` | get_bind, catalog inspect | base: when no `ab_*` table exists the reference creates them from the ORM and stamps head instead of running this revision; the port replays that from the golden FAB schema | - |
 | `02ca36b0235b` | `0001_3_5_0_fix_fab_db_inconsistencies.py` | get_bind, catalog inspect | depends on catalog: index and FK names are resolved from the catalog | hand port |
 | `20f2f9e27083` | `0002_3_12_0_add_token_generation_to_ab_user.py` | batch alter | same | hand port |
 
@@ -159,17 +164,23 @@ ends with the runtime's version-row write.
 - `1d6611b6ab7c` (0109): backfills `callback.bundle_name` from the ExtendedJSON request data.
 - `b2f1a9c7d4e0` (0128): stages the per-event expansion, clears and repopulates
   `asset_dag_run_queue`; offline drops the queued events.
+- `e7c2a91bd540` (0142): validates the legacy source foreign keys (name, target, columns,
+  ON DELETE/UPDATE, `convalidated`) before the generated SQL runs; the migration trusts them to
+  prove attempt ownership. Offline skips the guard.
 
 ## Known limits
 
-- A compressed `serialized_dag` row with DeadlineAlert definitions gets its alerts extracted
-  but its document is not rewritten (the reference recompresses a Python-formatted
-  `json.dumps`); the startup sweep decompresses such rows instead.
-- `upgrade/pickle.rs` does not decode reduce-built objects (`OrderedDict`, `datetime`, ...);
-  those rows stay NULL like the reference's `datetime`/`Decimal` rows, but an `OrderedDict`
-  would convert in the reference.
-- The 0142 online catalog validation (source schema guard) is not ported; offline also skips
-  it. The emitted SQL is identical.
+- A compressed `serialized_dag` row with DeadlineAlert definitions is rewritten uncompressed
+  (`data` set, `data_compressed` cleared) instead of recompressed: the reference recompresses a
+  Python-formatted `json.dumps`, and the startup sweep would decompress the row anyway.
+- `upgrade/pickle.rs` decodes `OrderedDict` and `defaultdict` of plain containers; other
+  reduce-built objects (`datetime`, `Decimal`, sets, ...) stay NULL, like the reference's
+  `json.dumps` rejects. NUL characters are stripped from every string and key (`_json_safe`),
+  and unconvertible `dag_run.conf` rows are listed by id before the column is dropped.
+- `db check-migrations` requires both heads, FAB included: measured on a core-at-head database
+  without `ab_*` tables, the reference exits 1 after its timeout, so a database without FAB
+  fails there too. After a `db migrate` the FAB tables always exist (the FAB manager creates
+  them when they are missing), so this only affects databases migrated before.
 - A database that has Airflow tables but no `alembic_version` row is refused with a clear
   message: the reference creates the missing tables from the ORM and stamps head, which cannot
   be reproduced from the golden schema dump. An empty database still takes the create path.

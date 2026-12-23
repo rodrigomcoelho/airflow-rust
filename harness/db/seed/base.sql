@@ -77,7 +77,25 @@ values
    null, null, null, 'queued', null, false, decode('80057d942e', 'hex'),
    '2024-01-31 12:00:00+00', '2024-02-01 12:00:00+00', null, 'hash-b', 1, null),
   (4, 'example_b', '2024-02-02 12:00:00+00', 'manual__2024-02-02T12', 'manual',
-   null, null, null, 'failed', null, true, null, null, null, null, 'hash-b', 1, null);
+   null, null, null, 'failed', null, true, null, null, null, null, 'hash-b', 1, null),
+  -- conf shapes the 3.0 migration must convert, keep or drop exactly like the reference:
+  -- NUL characters in strings and keys, an OrderedDict, a datetime (json.dumps rejects it)
+  -- and an unreadable pickle.
+  (5, 'example_a', '2024-02-03 00:00:00+00', 'conf_nul', 'manual',
+   null, null, null, 'success', null, true,
+   decode('8004953b000000000000007d94288c066e6573746564947d948c046c697374945d94288c03610062944b0147400400000000000065738c046b006579948c047600616c94752e', 'hex'),
+   null, null, null, 'hash-a', 1, null),
+  (6, 'example_a', '2024-02-04 00:00:00+00', 'conf_ordered', 'manual',
+   null, null, null, 'success', null, true,
+   decode('8004953a000000000000008c0b636f6c6c656374696f6e73948c0b4f72646572656444696374949394295294288c0161944b018c0162947d948c0163945d944b026173752e', 'hex'),
+   null, null, null, 'hash-a', 1, null),
+  (7, 'example_a', '2024-02-05 00:00:00+00', 'conf_datetime', 'manual',
+   null, null, null, 'success', null, true,
+   decode('80049534000000000000007d948c047768656e948c086461746574696d65948c086461746574696d65949394430a07e801010000000000009485945294732e', 'hex'),
+   null, null, null, 'hash-a', 1, null),
+  (8, 'example_a', '2024-02-06 00:00:00+00', 'conf_garbage', 'manual',
+   null, null, null, 'success', null, true, decode('8005ff', 'hex'),
+   null, null, null, 'hash-a', 1, null);
 insert into dag_run_note (dag_run_id, created_at, updated_at, user_id, content)
 values (1, '2024-02-01 00:06:00+00', '2024-02-01 00:06:00+00', 1, 'run one looked fine'),
        (2, '2024-02-02 00:06:00+00', '2024-02-02 00:06:00+00', 2, 'still running');

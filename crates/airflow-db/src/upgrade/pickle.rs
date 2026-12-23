@@ -31,6 +31,8 @@ pub fn loads(bytes: &[u8]) -> Result<Value, PickleError> {
 
 enum Item {
     Value(Value),
+    /// A pickled global, kept so `REDUCE` can recognise the few plain containers it builds.
+    Global(String),
     Mark,
 }
 
@@ -230,6 +232,27 @@ impl Decoder<'_> {
                     };
                     self.push(value.clone());
                 }
+                b'c' => {
+                    let module = self.line()?;
+                    let name = self.line()?;
+                    self.stack.push(Item::Global(format!("{module}.{name}")));
+                }
+                b'\x93' => {
+                    let name = self.pop_string()?;
+                    let module = self.pop_string()?;
+                    self.stack.push(Item::Global(format!("{module}.{name}")));
+                }
+                b'R' => {
+                    let args = self.pop_value()?;
+                    let callable = self.stack.pop();
+                    let Some(Item::Global(callable)) = callable else {
+                        return Err(PickleError::Unsupported);
+                    };
+                    let Value::Array(args) = args else {
+                        return Err(PickleError::Unsupported);
+                    };
+                    self.push(reduce(&callable, args)?);
+                }
                 b'\x80' => {
                     self.byte()?;
                 }
@@ -245,6 +268,13 @@ impl Decoder<'_> {
         self.stack.push(Item::Value(value));
     }
 
+    fn pop_string(&mut self) -> Result<String, PickleError> {
+        match self.pop_value()? {
+            Value::String(text) => Ok(text),
+            _ => Err(PickleError::Invalid),
+        }
+    }
+
     fn pop_value(&mut self) -> Result<Value, PickleError> {
         match self.stack.pop() {
             Some(Item::Value(value)) => Ok(value),
@@ -258,7 +288,7 @@ impl Decoder<'_> {
             match self.stack.pop() {
                 Some(Item::Value(value)) => items.push(value),
                 Some(Item::Mark) => break,
-                None => return Err(PickleError::Invalid),
+                Some(Item::Global(_)) | None => return Err(PickleError::Invalid),
             }
         }
         items.reverse();
@@ -271,7 +301,12 @@ impl Decoder<'_> {
         }
         let mut items = Vec::with_capacity(count);
         for _ in 0..count {
-            items.push(self.pop_value()?);
+            items.push(match self.stack.pop() {
+                Some(Item::Value(value)) => value,
+                // `REDUCE` arguments may hold a callable: (builtins.list,) for defaultdict.
+                Some(Item::Global(name)) => global_marker(&name),
+                _ => return Err(PickleError::Invalid),
+            });
         }
         items.reverse();
         self.push(Value::Array(items));
@@ -281,7 +316,7 @@ impl Decoder<'_> {
     fn memoize(&mut self, index: usize) {
         let value = self.stack.last().and_then(|item| match item {
             Item::Value(value) => Some(value.clone()),
-            Item::Mark => None,
+            Item::Global(_) | Item::Mark => None,
         });
         if self.memo.len() <= index {
             self.memo.resize(index + 1, None);
@@ -469,6 +504,55 @@ fn pairs(items: Vec<Value>) -> Result<Map<String, Value>, PickleError> {
 }
 
 /// `json.dumps` accepts str keys, and converts int/float/bool/None keys to strings.
+/// `REDUCE` for the plain containers `json.dumps` accepts: OrderedDict and defaultdict become
+/// their dict content; dict/list/tuple rebuild the same value. Everything else is unsupported.
+fn reduce(callable: &str, args: Vec<Value>) -> Result<Value, PickleError> {
+    match callable {
+        "collections.OrderedDict" | "builtins.dict" => match args.as_slice() {
+            [] => Ok(Value::Object(Map::new())),
+            [Value::Object(map)] => Ok(Value::Object(map.clone())),
+            [Value::Array(pairs)] => {
+                let mut out = Map::new();
+                for pair in pairs {
+                    let Value::Array(pair) = pair else {
+                        return Err(PickleError::Unsupported);
+                    };
+                    let [key, value] = pair.as_slice() else {
+                        return Err(PickleError::Unsupported);
+                    };
+                    out.insert(object_key(key.clone())?, value.clone());
+                }
+                Ok(Value::Object(out))
+            }
+            _ => Err(PickleError::Unsupported),
+        },
+        "collections.defaultdict" => match args.as_slice() {
+            // The factory only affects missing keys, which JSON cannot hold.
+            [factory] if global_name(factory).is_some() => Ok(Value::Object(Map::new())),
+            [_, Value::Object(map)] => Ok(Value::Object(map.clone())),
+            _ => Err(PickleError::Unsupported),
+        },
+        "builtins.list" | "builtins.tuple" => match args.as_slice() {
+            [] => Ok(Value::Array(Vec::new())),
+            [Value::Array(items)] => Ok(Value::Array(items.clone())),
+            _ => Err(PickleError::Unsupported),
+        },
+        _ => Err(PickleError::Unsupported),
+    }
+}
+
+/// A callable that reached `REDUCE` arguments, carried through the JSON stack.
+fn global_marker(name: &str) -> Value {
+    Value::Object(Map::from_iter([(
+        "__rust_pickle_global__".to_string(),
+        Value::String(name.to_string()),
+    )]))
+}
+
+fn global_name(value: &Value) -> Option<&str> {
+    value.as_object()?.get("__rust_pickle_global__")?.as_str()
+}
+
 fn object_key(value: Value) -> Result<String, PickleError> {
     match value {
         Value::String(text) => Ok(text),
@@ -514,6 +598,32 @@ mod tests {
                 "80049534000000000000007d948c047768656e948c086461746574696d65948c086461746574696d65949394430a07e801010000000000009485945294732e"
             )),
             Err(PickleError::Unsupported)
+        );
+    }
+
+    #[test]
+    fn decodes_plain_container_reduces() {
+        // pickle.dumps(OrderedDict([("a", 1), ("b", [2])]))
+        assert_eq!(
+            loads(&hex("80049533000000000000008c0b636f6c6c656374696f6e73948c0b4f72646572656444696374949394295294288c0161944b018c0162945d944b0261752e")).unwrap(),
+            serde_json::json!({"a": 1, "b": [2]})
+        );
+        // pickle.dumps(defaultdict(list, {"x": 1}))
+        assert_eq!(
+            loads(&hex("8004953e000000000000008c0b636f6c6c656374696f6e73948c0b64656661756c74646963749493948c086275696c74696e73948c046c697374949394859452948c0178944b01732e")).unwrap(),
+            serde_json::json!({"x": 1})
+        );
+    }
+
+    #[test]
+    fn keeps_nul_characters_for_the_caller_to_strip() {
+        // pickle.dumps({"a\x00b": "c\x00d", "n": ["e\x00f"]})
+        assert_eq!(
+            loads(&hex(
+                "8004951e000000000000007d94288c03610062948c03630064948c016e945d948c036500669461752e"
+            ))
+            .unwrap(),
+            serde_json::json!({"a\u{0}b": "c\u{0}d", "n": ["e\u{0}f"]})
         );
     }
 

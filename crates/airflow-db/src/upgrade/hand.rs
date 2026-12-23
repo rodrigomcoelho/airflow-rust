@@ -13,7 +13,7 @@ use std::io::Read;
 use chrono::{DateTime, Utc};
 use flate2::read::ZlibDecoder;
 use serde_json::Value;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Acquire, Postgres, Row, Transaction};
 
 use super::MigrateError;
 use super::pickle;
@@ -40,6 +40,8 @@ pub enum HandPort {
     CallbackBundleName,
     /// b2f1a9c7d4e0: offline drops the queued asset events instead of rebuilding them.
     AdrqAssetEvent,
+    /// e7c2a91bd540: offline skips the source-schema guard the migration relies on.
+    UnifyTaskAttemptOwnership,
 }
 
 /// Revisions whose generated SQL is replaced by a hand port.
@@ -53,6 +55,7 @@ pub const HAND_PORTED: &[&str] = &[
     "8812eb67b63c",
     "1d6611b6ab7c",
     "b2f1a9c7d4e0",
+    "e7c2a91bd540",
 ];
 
 pub fn hand_port(revision: &str) -> Option<HandPort> {
@@ -69,6 +72,7 @@ pub fn hand_port(revision: &str) -> Option<HandPort> {
         "8812eb67b63c" => Some(HandPort::DeadlineInterval),
         "1d6611b6ab7c" => Some(HandPort::CallbackBundleName),
         "b2f1a9c7d4e0" => Some(HandPort::AdrqAssetEvent),
+        "e7c2a91bd540" => Some(HandPort::UnifyTaskAttemptOwnership),
         _ => None,
     }
 }
@@ -85,6 +89,9 @@ impl HandPort {
             HandPort::DeadlineInterval => deadline_interval(tx).await,
             HandPort::CallbackBundleName => callback_bundle_name(tx, generated).await,
             HandPort::AdrqAssetEvent => adrq_asset_event(tx, generated).await,
+            HandPort::UnifyTaskAttemptOwnership => {
+                unify_task_attempt_ownership(tx, generated).await
+            }
         }
     }
 }
@@ -101,9 +108,13 @@ fn splice(
 }
 
 fn marker_missing(marker: &str) -> MigrateError {
-    MigrateError::Database(sqlx::Error::Protocol(format!(
+    protocol(format!(
         "hand port marker not found in the generated SQL: {marker:?}"
-    )))
+    ))
+}
+
+fn protocol(message: impl Into<String>) -> MigrateError {
+    MigrateError::Database(sqlx::Error::Protocol(message.into()))
 }
 
 /// `[database] migration_batch_size`, the batch the reference uses for row rewrites.
@@ -195,29 +206,98 @@ async fn dag_run_conf(tx: &mut Tx<'_>, generated: &'static str) -> Result<(), Mi
         }
         let mut ids: Vec<i32> = Vec::new();
         let mut documents: Vec<String> = Vec::new();
+        let mut failed: Vec<i32> = Vec::new();
         for row in rows {
             last_id = row.try_get("id")?;
             let conf: Option<Vec<u8>> = row.get("conf");
             let Some(conf) = conf else { continue };
-            if let Ok(value) = pickle::loads(&conf) {
-                ids.push(last_id);
-                documents.push(value.to_string());
+            // A value the reference's json.dumps would reject stays NULL.
+            match pickle::loads(&conf) {
+                Ok(value) => {
+                    ids.push(last_id);
+                    documents.push(json_safe(value).to_string());
+                }
+                Err(_) => failed.push(last_id),
             }
         }
         if !ids.is_empty() {
-            sqlx::query(
-                "update dag_run set conf_json = v.document::jsonb \
-                 from (select unnest($1::int[]) as id, unnest($2::text[]) as document) v \
-                 where dag_run.id = v.id",
-            )
-            .bind(&ids)
-            .bind(&documents)
-            .execute(&mut **tx)
-            .await?;
+            write_confs(tx, &ids, &documents, &mut failed).await?;
+        }
+        if !failed.is_empty() {
+            failed.sort_unstable();
+            println!(
+                "could not convert dag run conf for {} records (dag_run ids: {}). batch ends at {}",
+                failed.len(),
+                failed
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                last_id
+            );
         }
     }
     raw(tx, "ALTER TABLE dag_run DROP COLUMN conf;").await?;
     raw(tx, post).await
+}
+
+/// `_json_safe`: strip embedded NUL characters from every string and mapping key, because
+/// PostgreSQL JSONB cannot store them and the cast would abort the whole migration.
+fn json_safe(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(text.replace('\0', "")),
+        Value::Array(items) => Value::Array(items.into_iter().map(json_safe).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (key.replace('\0', ""), json_safe(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// One `UPDATE ... FROM (VALUES)` per batch. A document the database rejects (or a duplicate
+/// id) must not abort the migration: retry the batch row by row under savepoints, like the
+/// reference's per-row try/except.
+async fn write_confs(
+    tx: &mut Tx<'_>,
+    ids: &[i32],
+    documents: &[String],
+    failed: &mut Vec<i32>,
+) -> Result<(), MigrateError> {
+    let mut savepoint = tx.begin().await?;
+    let result = sqlx::query(
+        "update dag_run set conf_json = v.document::jsonb \
+         from (select unnest($1::int[]) as id, unnest($2::text[]) as document) v \
+         where dag_run.id = v.id",
+    )
+    .bind(ids)
+    .bind(documents)
+    .execute(&mut *savepoint)
+    .await;
+    match result {
+        Ok(_) => {
+            savepoint.commit().await?;
+            return Ok(());
+        }
+        Err(_) => savepoint.rollback().await?,
+    }
+    for (id, document) in ids.iter().zip(documents) {
+        let mut row = tx.begin().await?;
+        match sqlx::query("update dag_run set conf_json = $1::jsonb where id = $2")
+            .bind(document)
+            .bind(id)
+            .execute(&mut *row)
+            .await
+        {
+            Ok(_) => row.commit().await?,
+            Err(_) => {
+                row.rollback().await?;
+                failed.push(*id);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 7645189f3479 (`0060_3_0_0_add_try_id_to_ti_and_tih`): the reference mints one UUID7 per
@@ -535,9 +615,10 @@ async fn migrate_deadline_alerts(tx: &mut Tx<'_>) -> Result<(), MigrateError> {
     let batch_size = migration_batch_size();
     let mut last_id = "00000000-0000-0000-0000-000000000000".to_string();
     loop {
-        let rows = sqlx::query(
+        // Ids first: a batch of whole serialized documents can be gigabytes.
+        let ids: Vec<String> = sqlx::query_scalar(
             r#"
-            select id::text as id, dag_id, data::text as data, data_compressed, created_at
+            select id::text
             from serialized_dag
             where id > $1::uuid
               and (
@@ -557,115 +638,226 @@ async fn migrate_deadline_alerts(tx: &mut Tx<'_>) -> Result<(), MigrateError> {
         .bind(batch_size)
         .fetch_all(&mut **tx)
         .await?;
-        if rows.is_empty() {
+        if ids.is_empty() {
             break;
         }
-        for row in rows {
-            last_id = row.get("id");
-            let dag_id: String = row.get("dag_id");
-            let data: Option<String> = row.get("data");
-            let compressed: Option<Vec<u8>> = row.get("data_compressed");
-            let created_at: Option<DateTime<Utc>> = row.get("created_at");
-            let document: Value = match (&data, &compressed) {
-                (Some(text), _) => match serde_json::from_str(text) {
-                    Ok(document) => document,
-                    Err(err) => {
-                        eprintln!("airflow: serialized Dag {dag_id}: {err}");
-                        continue;
-                    }
-                },
-                (None, Some(blob)) => match zlib_json(blob) {
-                    Ok(document) => document,
-                    Err(err) => {
-                        eprintln!("airflow: serialized Dag {dag_id}: {err}");
-                        continue;
-                    }
-                },
-                (None, None) => continue,
-            };
-            let alerts = match document.get("dag").and_then(|dag| dag.get("deadline")) {
-                Some(Value::Array(items)) => items.clone(),
-                Some(value) => vec![value.clone()],
-                None => continue,
-            };
-            let mut migrated: Vec<String> = Vec::new();
-            for alert in alerts {
-                if !alert.is_object() {
-                    continue;
-                }
-                let alert_data = alert.get("__var").unwrap_or(&alert);
-                let (Some(reference), Some(callback), Some(interval)) = (
-                    alert_data.get("reference"),
-                    alert_data.get("callback"),
-                    alert_data.get("interval").and_then(interval_seconds),
-                ) else {
-                    continue;
-                };
-                let reference = airflow_daghash::python_json(&airflow_daghash::sorted(reference));
-                let callback = airflow_daghash::python_json(&airflow_daghash::sorted(callback));
-                let alert_id: String =
-                    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select {UUID7_SQL}::text")))
-                        .fetch_one(&mut **tx)
-                        .await?;
-                sqlx::query(
-                    "insert into deadline_alert \
-                     (id, created_at, serialized_dag_id, reference, interval, callback_def, name, description) \
-                     values ($1::uuid, coalesce($2, now()), $3::uuid, $4::json, $5, $6::json, null, null)",
-                )
-                .bind(&alert_id)
-                .bind(created_at)
-                .bind(&last_id)
-                .bind(&reference)
-                .bind(interval)
-                .bind(&callback)
-                .execute(&mut **tx)
-                .await?;
-                sqlx::query(
-                    "update deadline set deadline_alert_id = $1::uuid \
-                     where dagrun_id in (select id from dag_run where dag_id = $2) \
-                       and deadline_alert_id is null",
-                )
-                .bind(&alert_id)
-                .bind(&dag_id)
-                .execute(&mut **tx)
-                .await?;
-                migrated.push(alert_id);
-            }
-            if migrated.is_empty() {
-                continue;
-            }
-            if data.is_none() {
-                eprintln!(
-                    "airflow: serialized Dag {dag_id} is compressed: its deadline field is not rewritten"
-                );
-                continue;
-            }
-            let mut updated = document.clone();
-            if let Some(dag) = updated.get_mut("dag").and_then(Value::as_object_mut) {
-                dag.insert(
-                    "deadline".to_string(),
-                    Value::Array(migrated.into_iter().map(Value::String).collect()),
-                );
-            }
-            let new_hash = airflow_daghash::hash(&updated);
-            let deadline_json = serde_json::to_string(
-                updated
-                    .get("dag")
-                    .and_then(|dag| dag.get("deadline"))
-                    .unwrap_or(&Value::Null),
-            )
-            .map_err(|err| MigrateError::Database(sqlx::Error::Protocol(err.to_string())))?;
-            sqlx::query(
-                "update serialized_dag \
-                 set data = jsonb_set(data::jsonb, '{dag,deadline}', $1::jsonb)::json, dag_hash = $2 \
-                 where id = $3::uuid",
-            )
-            .bind(&deadline_json)
-            .bind(&new_hash)
-            .bind(&last_id)
-            .execute(&mut **tx)
-            .await?;
+        for id in ids {
+            last_id = id;
+            migrate_deadline_alert(tx, &last_id).await?;
         }
     }
     Ok(())
+}
+
+/// One serialized Dag: insert its DeadlineAlerts, point its runs' deadline rows at them and
+/// rewrite the document's deadline field to the alert UUIDs (the reference recompresses a
+/// compressed row; the port stores the decoded document uncompressed instead, which the
+/// startup sweep would do anyway).
+async fn migrate_deadline_alert(
+    tx: &mut Tx<'_>,
+    serialized_dag_id: &str,
+) -> Result<(), MigrateError> {
+    let row = sqlx::query(
+        "select dag_id, data::text as data, data_compressed, created_at \
+         from serialized_dag where id = $1::uuid",
+    )
+    .bind(serialized_dag_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let dag_id: String = row.get("dag_id");
+    let data: Option<String> = row.get("data");
+    let compressed: Option<Vec<u8>> = row.get("data_compressed");
+    let created_at: Option<DateTime<Utc>> = row.get("created_at");
+    let document: Value = match (&data, &compressed) {
+        (Some(text), _) => match serde_json::from_str(text) {
+            Ok(document) => document,
+            Err(err) => {
+                eprintln!("airflow: serialized Dag {dag_id}: {err}");
+                return Ok(());
+            }
+        },
+        (None, Some(blob)) => match zlib_json(blob) {
+            Ok(document) => document,
+            Err(err) => {
+                eprintln!("airflow: serialized Dag {dag_id}: {err}");
+                return Ok(());
+            }
+        },
+        (None, None) => return Ok(()),
+    };
+    let alerts = match document.get("dag").and_then(|dag| dag.get("deadline")) {
+        Some(Value::Array(items)) => items.clone(),
+        Some(value) => vec![value.clone()],
+        None => return Ok(()),
+    };
+    let mut migrated: Vec<String> = Vec::new();
+    for alert in alerts {
+        if !alert.is_object() {
+            continue;
+        }
+        let alert_data = alert.get("__var").unwrap_or(&alert);
+        let (Some(reference), Some(callback), Some(interval)) = (
+            alert_data.get("reference"),
+            alert_data.get("callback"),
+            alert_data.get("interval").and_then(interval_seconds),
+        ) else {
+            continue;
+        };
+        let reference = airflow_daghash::python_json(&airflow_daghash::sorted(reference));
+        let callback = airflow_daghash::python_json(&airflow_daghash::sorted(callback));
+        let alert_id: String =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select {UUID7_SQL}::text")))
+                .fetch_one(&mut **tx)
+                .await?;
+        sqlx::query(
+            "insert into deadline_alert \
+             (id, created_at, serialized_dag_id, reference, interval, callback_def, name, description) \
+             values ($1::uuid, coalesce($2, now()), $3::uuid, $4::json, $5, $6::json, null, null)",
+        )
+        .bind(&alert_id)
+        .bind(created_at)
+        .bind(serialized_dag_id)
+        .bind(&reference)
+        .bind(interval)
+        .bind(&callback)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "update deadline set deadline_alert_id = $1::uuid \
+             where dagrun_id in (select id from dag_run where dag_id = $2) \
+               and deadline_alert_id is null",
+        )
+        .bind(&alert_id)
+        .bind(&dag_id)
+        .execute(&mut **tx)
+        .await?;
+        migrated.push(alert_id);
+    }
+    if migrated.is_empty() {
+        return Ok(());
+    }
+    let mut updated = document.clone();
+    if let Some(dag) = updated.get_mut("dag").and_then(Value::as_object_mut) {
+        dag.insert(
+            "deadline".to_string(),
+            Value::Array(migrated.into_iter().map(Value::String).collect()),
+        );
+    }
+    let new_hash = airflow_daghash::hash(&updated);
+    let deadline_json = serde_json::to_string(
+        updated
+            .get("dag")
+            .and_then(|dag| dag.get("deadline"))
+            .unwrap_or(&Value::Null),
+    )
+    .map_err(|err| MigrateError::Database(sqlx::Error::Protocol(err.to_string())))?;
+    if data.is_some() {
+        sqlx::query(
+            "update serialized_dag \
+             set data = jsonb_set(data::jsonb, '{dag,deadline}', $1::jsonb)::json, dag_hash = $2 \
+             where id = $3::uuid",
+        )
+        .bind(&deadline_json)
+        .bind(&new_hash)
+        .bind(serialized_dag_id)
+        .execute(&mut **tx)
+        .await?;
+    } else {
+        let document_json = serde_json::to_string(&updated)
+            .map_err(|err| MigrateError::Database(sqlx::Error::Protocol(err.to_string())))?;
+        sqlx::query(
+            "update serialized_dag set data = $1::jsonb, data_compressed = null, dag_hash = $2 \
+             where id = $3::uuid",
+        )
+        .bind(&document_json)
+        .bind(&new_hash)
+        .bind(serialized_dag_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// e7c2a91bd540 (`0142_3_4_0_unify_task_attempt_ownership`): `_check_source` runs before any DDL
+/// online. The migration trusts the validated foreign keys of the legacy child rows to prove who
+/// owns each attempt, so an unexpected source schema is refused instead of attaching data to the
+/// wrong attempt. Offline (`--sql`) skips the check, which is why the generated SQL has none.
+async fn unify_task_attempt_ownership(
+    tx: &mut Tx<'_>,
+    generated: &'static str,
+) -> Result<(), MigrateError> {
+    for (table, name, onupdate) in [
+        ("xcom", "xcom_task_instance_fkey", None),
+        ("rendered_task_instance_fields", "rtif_ti_fkey", None),
+        (
+            "task_instance_history",
+            "task_instance_history_ti_fkey",
+            Some("CASCADE"),
+        ),
+    ] {
+        let row = sqlx::query(
+            "select con.convalidated, \
+                    con.confrelid = to_regclass('public.task_instance') as refers_task_instance, \
+                    (select array_agg(att.attname order by key.ord) \
+                       from unnest(con.conkey) with ordinality as key(attnum, ord) \
+                       join pg_attribute att on att.attrelid = con.conrelid and att.attnum = key.attnum)::text[] as local_columns, \
+                    (select array_agg(att.attname order by key.ord) \
+                       from unnest(con.confkey) with ordinality as key(attnum, ord) \
+                       join pg_attribute att on att.attrelid = con.confrelid and att.attnum = key.attnum)::text[] as remote_columns, \
+                    con.confdeltype::text as ondelete, con.confupdtype::text as onupdate \
+             from pg_constraint con \
+             where con.conrelid = $1::regclass and con.conname = $2 and con.contype = 'f'",
+        )
+        .bind(format!("public.{table}"))
+        .bind(name)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let columns = ["dag_id", "task_id", "run_id", "map_index"];
+        let expected_update = if onupdate.is_some() { "c" } else { "a" };
+        let supported = row.is_some_and(|row| {
+            row.get::<bool, _>("refers_task_instance")
+                && row.get::<Vec<String>, _>("local_columns") == columns
+                && row.get::<Vec<String>, _>("remote_columns") == columns
+                && row.get::<String, _>("ondelete") == "c"
+                && row.get::<String, _>("onupdate") == expected_update
+        });
+        if !supported {
+            return Err(protocol(format!(
+                "Unsupported attempt ownership source schema: {table}.{name}"
+            )));
+        }
+        let validated: bool = sqlx::query_scalar(
+            "select convalidated from pg_constraint where conrelid = $1::regclass and conname = $2",
+        )
+        .bind(format!("public.{table}"))
+        .bind(name)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !validated {
+            return Err(protocol(format!(
+                "Attempt ownership requires a validated source FK: {table}.{name}"
+            )));
+        }
+    }
+    raw(tx, generated).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_safe_strips_nul_from_every_string_and_key() {
+        let value = serde_json::json!({"a\u{0}b": ["c\u{0}d", {"e\u{0}f": "g\u{0}h"}]});
+        assert_eq!(
+            json_safe(value),
+            serde_json::json!({"ab": ["cd", {"ef": "gh"}]})
+        );
+    }
+
+    #[test]
+    fn cut_log_line_stops_at_a_structlog_line() {
+        let text = "ALTER TABLE x;\n\n2026-01-01T00:00:00.000000Z [warning  ] hi\nmore\n";
+        assert_eq!(cut_log_line(text), "ALTER TABLE x;\n\n");
+    }
 }

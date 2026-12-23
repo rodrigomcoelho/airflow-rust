@@ -21,8 +21,12 @@ use crate::compressed::decompress_serialized_dags;
 
 /// `DBLocks.MIGRATIONS.value` (`utils/db.py:1589-1592`).
 pub const MIGRATIONS_LOCK_ID: i64 = 1;
-/// `create_global_lock` default `lock_timeout` (`utils/db.py:1685`), in seconds.
-const LOCK_TIMEOUT: &str = "1800";
+/// `create_global_lock` default `lock_timeout` (`utils/db.py:1685`). The reference passes the
+/// bare number `1800`, which the GUC reads as **milliseconds** (1.8 s): a second concurrent
+/// `db migrate` then fails with "canceling statement due to lock timeout" once the first takes
+/// longer than that. The port waits 1800 seconds instead - same lock, same order, no spurious
+/// failure - because the migration itself routinely takes minutes.
+const LOCK_TIMEOUT: &str = "1800s";
 
 /// The 3.4.1 core migration head (`_REVISION_HEADS_MAP["3.4.0"]`, `utils/db.py:105-121`).
 pub const CORE_MIGRATION_HEAD: &str = "b4f1a7d2c903";

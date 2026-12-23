@@ -4,9 +4,13 @@
 //!
 //! The FAB manager has its own version table (`alembic_version_fab`) and three revisions:
 //! `6709f7a774b9` (1.4.0, create missing ab_* tables), `02ca36b0235b` (3.5.0, fix FAB db
-//! inconsistencies) and `20f2f9e27083` (3.12.0, add ab_user.token_generation). On a pre-3.x
-//! database the version table does not exist while the ab_* tables do, so the reference stamps
-//! the base revision and upgrades from there (`FABDBManager.upgradedb`).
+//! inconsistencies) and `20f2f9e27083` (3.12.0, add ab_user.token_generation). Three states
+//! exist in the reference (`FABDBManager.upgradedb`):
+//! - no version row and no ab_* table: `create_db_from_orm()` creates every table and stamps
+//!   head. A database that only ever ran SimpleAuthManager is valid, so this is not an error;
+//! - no version row but ab_* tables: stamp the base revision and upgrade from there (a
+//!   pre-3.x database);
+//! - a version row: upgrade the remaining revisions.
 
 use sqlx::{Connection, Postgres, Transaction};
 
@@ -16,6 +20,7 @@ const BASE: &str = "6709f7a774b9";
 const MIDDLE: &str = "02ca36b0235b";
 const HEAD: &str = super::FAB_MIGRATION_HEAD;
 const CHAIN: &[&str] = &[BASE, MIDDLE, HEAD];
+const SCHEMA: &str = include_str!("../../assets/fab_schema.sql");
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -26,8 +31,8 @@ async fn raw(tx: &mut Tx<'_>, sql: impl Into<String>) -> Result<(), MigrateError
     Ok(())
 }
 
-/// Any table the FAB metadata owns; the reference checks the intersection with its whole
-/// metadata, the FAB core tables stand for it here.
+/// Any core FAB table exists (`_has_existing_manager_tables` intersects the whole metadata;
+/// these stand for it).
 async fn fab_tables_exist(conn: &mut sqlx::PgConnection) -> Result<bool, MigrateError> {
     for table in ["ab_user", "ab_role", "ab_permission", "ab_view_menu"] {
         if table_exists(conn, &format!("public.{table}")).await? {
@@ -49,19 +54,48 @@ async fn create_version_table(conn: &mut sqlx::PgConnection) -> Result<(), Migra
     Ok(())
 }
 
+/// `metadata.create_all` + `db.create_all()`: one group per table from the golden dump,
+/// executed only when the table is missing (the reference's `has_table` checks).
+async fn create_fab_schema(tx: &mut Tx<'_>) -> Result<(), MigrateError> {
+    for group in SCHEMA.split("-- fab table: ").skip(1) {
+        let (table, sql) = group.split_once('\n').unwrap_or((group, ""));
+        let exists: Option<String> = sqlx::query_scalar("select to_regclass($1)::text")
+            .bind(format!("public.{table}"))
+            .fetch_one(&mut **tx)
+            .await?;
+        if exists.is_none() {
+            raw(tx, sql).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn fab_upgrade(conn: &mut sqlx::PgConnection) -> Result<(), MigrateError> {
     let current = current_revision(conn, "alembic_version_fab").await?;
     let current = match current {
         Some(revision) => revision,
+        None if !fab_tables_exist(conn).await? => {
+            // `create_db_from_orm`: create the tables and stamp head, no migration runs.
+            let mut tx = conn.begin().await?;
+            create_fab_schema(&mut tx).await?;
+            raw(
+                &mut tx,
+                "CREATE TABLE IF NOT EXISTS alembic_version_fab (\
+                     version_num VARCHAR(32) NOT NULL, \
+                     CONSTRAINT alembic_version_fab_pkc PRIMARY KEY (version_num)\
+                 )",
+            )
+            .await?;
+            raw(
+                &mut tx,
+                format!("insert into alembic_version_fab (version_num) values ('{HEAD}')"),
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(());
+        }
         None => {
-            if !fab_tables_exist(conn).await? {
-                return Err(MigrateError::FabUnsupported(
-                    "the FAB tables are missing from the metadata database; run `airflow db reset` \
-                     to recreate it"
-                        .to_string(),
-                ));
-            }
-            // `_stamp_base_revision`: existing ab_* tables without a version table start at base.
+            // `_stamp_base_revision`: existing ab_* tables without a version table.
             create_version_table(conn).await?;
             sqlx::query("insert into alembic_version_fab (version_num) values ($1)")
                 .bind(BASE)

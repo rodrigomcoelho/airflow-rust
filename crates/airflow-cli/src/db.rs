@@ -176,6 +176,9 @@ async fn check_migrations(args: &[String]) -> Option<i32> {
         let fab_heads = heads(&mut conn, "alembic_version_fab").await;
         let core_ok =
             db_heads.len() == 1 && db_heads[0] == airflow_db::upgrade::CORE_MIGRATION_HEAD;
+        // The FAB manager is always configured, so the reference requires its head too:
+        // measured on a core-at-head database without ab_* tables, `db check-migrations -t 2`
+        // exits 1 on the reference. A database migrated by this port always has FAB tables.
         let fab_ok =
             fab_heads.len() == 1 && fab_heads[0] == airflow_db::upgrade::FAB_MIGRATION_HEAD;
         if core_ok && fab_ok {

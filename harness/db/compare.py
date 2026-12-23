@@ -19,6 +19,7 @@ import json
 import pathlib
 import re
 import sys
+import zlib
 
 TOLERANCE = datetime.timedelta(hours=1)
 FAILED = False
@@ -72,24 +73,46 @@ def read_table(path):
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
+def bytea(value):
+    if value is None:
+        return None
+    if value.startswith("\\x"):
+        return bytes.fromhex(value[2:])
+    return value.encode()
+
+
 def normalize_serialized_dag(rows):
-    """0101 rewrites dag.deadline to the deadline_alert UUIDs it generated and the dag_hash
-    follows them; the UUIDs are random per run, so both sides are reduced to their shape."""
+    """Reduce the non-deterministic parts of a serialized Dag row.
+
+    0101 rewrites dag.deadline to the deadline_alert UUIDs it generated and the dag_hash
+    follows them; the UUIDs are random per run, so both sides are reduced to their shape.
+    The port's startup sweep also decompresses `data_compressed` into `data` while the
+    reference keeps the blob, so a compressed row is compared as its decoded document.
+    """
     normalized = []
     for row in rows:
-        if row.get("data"):
+        document = None
+        if row.get("data_compressed"):
+            try:
+                document = json.loads(zlib.decompress(bytea(row["data_compressed"])))
+            except (ValueError, zlib.error):
+                document = None
+        elif row.get("data"):
             try:
                 document = json.loads(row["data"])
             except ValueError:
                 document = None
-            deadline = (document or {}).get("dag", {}).get("deadline")
+        if document is not None:
+            deadline = document.get("dag", {}).get("deadline")
             if isinstance(deadline, list) and deadline and all(
                 isinstance(item, str) and UUID.match(item) for item in deadline
             ):
                 document["dag"]["deadline"] = ["U"] * len(deadline)
                 row = dict(row)
-                row["data"] = json.dumps(document)
                 row["dag_hash"] = "H"
+            row = dict(row)
+            row["data"] = json.dumps(document, sort_keys=True)
+            row["data_compressed"] = None
         normalized.append(row)
     return normalized
 
