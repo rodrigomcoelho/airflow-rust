@@ -268,3 +268,127 @@ with DAG(dag_id="mapped_summary_probe", **DEFAULTS) as summary_probe_dag:
         second(first(number), skipped)
 
     group.expand(number=[1, 2, 3])
+
+# Run-time versions: the group expands over an XCom, so a placeholder exists first.
+with DAG(dag_id="mapped_index_runtime_probe", **DEFAULTS) as index_runtime_dag:
+
+    @task
+    def source():
+        return [1, 2, 3]
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            if number == 1:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        @task
+        def second(number):
+            return number * 10
+
+        second(first(number))
+
+    group.expand(number=source())
+
+with DAG(dag_id="mapped_setup_runtime_probe", **DEFAULTS) as setup_runtime_dag:
+
+    @task
+    def source():
+        return [1, 2, 3]
+
+    @task_group
+    def group(number):
+        @task
+        def setup_task(number):
+            if number == 1:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        @task
+        def work(number):
+            return number
+
+        @task
+        def after_work(number):
+            return number
+
+        @task
+        def teardown_task(number):
+            return number
+
+        setup = setup_task(number).as_setup()
+        first = work(number)
+        second = after_work(first)
+        setup >> first
+        second >> teardown_task(number).as_teardown(setups=setup)
+
+    group.expand(number=source())
+
+with DAG(dag_id="mapped_nested_runtime_probe", **DEFAULTS) as nested_runtime_dag:
+
+    @task
+    def source():
+        return [1, 2]
+
+    @task_group
+    def outer(number):
+        @task
+        def first(number):
+            if number == 2:
+                raise ValueError(f"number {number} fails")
+            return number
+
+        value = first(number)
+
+        @task_group
+        def inner(other):
+            @task
+            def second(left, right):
+                return left + right
+
+            second(other, value)
+
+        inner.expand(other=[10, 20])
+
+    outer.expand(number=source())
+
+with DAG(dag_id="mapped_summary_runtime_probe", **DEFAULTS) as summary_runtime_dag:
+
+    @task
+    def source():
+        return [1, 2, 3]
+
+    @task
+    def outside():
+        raise AirflowSkipException("outside skips")
+
+    skipped = outside()
+
+    @task_group
+    def group(number):
+        @task
+        def first(number):
+            return number
+
+        @task(trigger_rule="none_failed_min_one_success")
+        def second(number, extra):
+            return number + extra
+
+        second(first(number), skipped)
+
+    group.expand(number=source())
+
+# A direct setup is judged by the trigger rule: all_done runs behind a failed setup.
+with DAG(dag_id="mapped_direct_setup_probe", **DEFAULTS) as direct_setup_dag:
+
+    @task
+    def setup_task():
+        raise ValueError("setup fails")
+
+    @task(trigger_rule="all_done")
+    def work():
+        return 1
+
+    setup_task().as_setup() >> work()

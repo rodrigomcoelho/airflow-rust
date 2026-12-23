@@ -160,11 +160,18 @@ fn selected_setup_rows(
     map_index: i32,
     mapped_pass: Option<&crate::mapped::MappedPass>,
 ) -> HashMap<String, Vec<(i32, Option<String>)>> {
+    let direct = facts
+        .upstream
+        .get(task_id)
+        .map(|upstream| &upstream[..])
+        .unwrap_or(&[]);
     facts
         .setup_ancestors
         .get(task_id)
         .into_iter()
         .flatten()
+        // `indirect_setups`: a direct setup is judged by the trigger rule instead.
+        .filter(|setup| !direct.contains(setup))
         .map(|setup| {
             let rows = by_task.get(setup).map(|rows| &rows[..]).unwrap_or(&[]);
             let relevant = relevance_for(facts, task_id, setup, map_index, mapped_pass);
@@ -907,7 +914,7 @@ impl Scheduler {
             if scheduleable && !retry_pending && !task.is_teardown {
                 let setup_rows =
                     selected_setup_rows(facts, &by_task, task_id, *region, mapped_pass.as_ref());
-                let action = match facts.setup_verdict(task_id, &setup_rows) {
+                let action = match facts.setup_verdict(&setup_rows) {
                     state::SetupVerdict::UpstreamFailed => Some(ReadyAction::UpstreamFailed),
                     state::SetupVerdict::Skipped => Some(ReadyAction::Skipped),
                     state::SetupVerdict::Wait => continue,
@@ -1585,13 +1592,17 @@ mod tests {
     fn the_setup_constraint_follows_the_index_of_the_group() {
         let task = |task_id: &str| TaskFacts::from_effective(task_id, &json!({}), None).unwrap();
         let mut facts = crate::state::DagFacts::default();
-        for task_id in ["setup", "work"] {
+        for task_id in ["setup", "middle", "work"] {
             facts.tasks.insert(task_id.to_string(), task(task_id));
         }
         facts.tasks.get_mut("setup").unwrap().is_setup = true;
+        // The setup is an indirect ancestor: middle is the direct upstream of work.
         facts
             .upstream
-            .insert("work".to_string(), vec!["setup".to_string()]);
+            .insert("middle".to_string(), vec!["setup".to_string()]);
+        facts
+            .upstream
+            .insert("work".to_string(), vec!["middle".to_string()]);
         facts
             .setup_ancestors
             .insert("work".to_string(), vec!["setup".to_string()]);
@@ -1609,20 +1620,33 @@ mod tests {
 
         // work[1] only sees setup[1]: setup[0]'s failure does not reach it.
         let selected = selected_setup_rows(&facts, &by_task, "work", 1, Some(&pass));
-        assert_eq!(
-            facts.setup_verdict("work", &selected),
-            state::SetupVerdict::Pass
-        );
+        assert_eq!(facts.setup_verdict(&selected), state::SetupVerdict::Pass);
         // Without the selection every row was walked and work[1] failed upstream.
+        let every_row = HashMap::from([("setup".to_string(), by_task["setup"].clone())]);
         assert_eq!(
-            facts.setup_verdict("work", &by_task),
+            facts.setup_verdict(&every_row),
             state::SetupVerdict::UpstreamFailed
         );
         let selected = selected_setup_rows(&facts, &by_task, "work", 0, Some(&pass));
         assert_eq!(
-            facts.setup_verdict("work", &selected),
+            facts.setup_verdict(&selected),
             state::SetupVerdict::UpstreamFailed
         );
+
+        // A mapped setup with no relevant row contributes nothing (the placeholder must not
+        // hang)...
+        let empty = HashMap::from([("setup".to_string(), Vec::new())]);
+        assert_eq!(facts.setup_verdict(&empty), state::SetupVerdict::Pass);
+        // ...but an unmapped one without a row is still one expected upstream.
+        facts.mapped.remove("setup");
+        assert_eq!(facts.setup_verdict(&empty), state::SetupVerdict::Wait);
+
+        // A direct setup is left to the trigger rule.
+        facts.mapped.insert("setup".to_string(), mapped_group("g"));
+        facts
+            .upstream
+            .insert("work".to_string(), vec!["setup".to_string()]);
+        assert!(selected_setup_rows(&facts, &by_task, "work", 1, Some(&pass)).is_empty());
     }
 
     #[test]
