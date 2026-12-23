@@ -567,6 +567,18 @@ fn encode_deferred_trigger_kwargs(
     }
 }
 
+/// `State.unfinished` (`utils/state.py`): the task states `_stop_remaining_tasks` fetches, plus NULL.
+const UNFINISHED_STATES: [&str; 8] = [
+    "scheduled",
+    "queued",
+    "running",
+    "restarting",
+    "up_for_retry",
+    "up_for_reschedule",
+    "deferred",
+    "awaiting_input",
+];
+
 /// `PATCH /execution/task-instances/{id}/state` for the canary's four transitions.
 ///
 /// Sources: `execution_api/routes/task_instances.py:895-1000` (terminal/retry/deferred), the
@@ -632,13 +644,35 @@ pub async fn update_state(
     }
 
     let mut tx = pool.begin().await?;
+    // A failure on a `fail_fast` Dag locks the DagRun row before the attempt, the lock order the
+    // other task-instance writers use (`acknowledge_server_terminated` below, the clear API).
+    // Two failures arriving together then serialize: each task changes once instead of both
+    // waiting on the other's row in the fail-fast stop. A Dag without `fail_fast` locks nothing.
+    if state == "failed" {
+        sqlx::query(
+            r#"
+            select dr.id from dag_run dr
+             where exists (
+                 select 1 from task_instance ti
+                  join dag d on d.dag_id = ti.dag_id
+                  where ti.id = $1 and ti.dag_id = dr.dag_id and ti.run_id = dr.run_id
+                    and d.fail_fast)
+             for update of dr
+            "#,
+        )
+        .bind(ti_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    }
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select ti.state, ti.working_set, ti.dag_id, ti.run_id, ti.task_id,
                {PUBLIC_MAP_INDEX} as public_map_index,
-               ti.region_index, ti.try_number, ti.max_tries, ti.hostname, ti.start_date,
-               ti.next_method, ti.next_kwargs, ti.dag_version_id, ti.context_carrier,
-               dr.logical_date, d.owners, dr.partition_key, dr.partition_date
+               ti.region_index, ti.region_id, ti.try_number, ti.max_tries, ti.hostname,
+               ti.start_date, ti.next_method, ti.next_kwargs, ti.dag_version_id,
+               ti.context_carrier,
+               dr.logical_date, d.owners, d.fail_fast, dr.partition_key, dr.partition_date,
+               dr.created_dag_version_id, dr.bundle_version
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
         join dag d on d.dag_id = ti.dag_id
@@ -814,6 +848,15 @@ pub async fn update_state(
             }
             if state == "up_for_retry" {
                 successor(&mut tx, ti_id).await?;
+            }
+            // `_handle_fail_fast_for_dag` also runs when the asset registration above rewrote a
+            // success to `failed`.
+            if state == "failed"
+                && row
+                    .try_get::<Option<bool>, _>("fail_fast")?
+                    .unwrap_or(false)
+            {
+                stop_remaining_tasks(&mut tx, &row).await?;
             }
         }
         "awaiting_input" => {
@@ -1001,8 +1044,119 @@ pub async fn update_state(
     .execute(&mut *tx)
     .await?;
 
+    // `[state_store] clear_on_success` (`routes/task_instances.py:763-784`): the attempt's keys
+    // go away with its success, in the same transaction.
+    if state == "success"
+        && airflow_config::get("state_store", "clear_on_success")
+            .and_then(|value| airflow_config::parse_bool(&value))
+            .unwrap_or(false)
+    {
+        sqlx::query(
+            r#"
+            delete from task_state_store
+             where dag_id = $1 and run_id = $2 and task_id = $3
+               and region_id = $4 and region_index = $5
+            "#,
+        )
+        .bind(row.try_get::<String, _>("dag_id")?)
+        .bind(row.try_get::<String, _>("run_id")?)
+        .bind(row.try_get::<String, _>("task_id")?)
+        .bind(row.try_get::<uuid::Uuid, _>("region_id")?)
+        .bind(row.try_get::<i32, _>("region_index")?)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     tx.commit().await?;
     Ok(StateOutcome { duplicate: false })
+}
+
+/// `_stop_remaining_tasks` (`models/taskinstance.py:213-240`): after a failed task of a
+/// `fail_fast` Dag, every other unfinished task of the run is failed when already running or
+/// skipped otherwise; teardown tasks and tasks missing from the run's Dag version are left alone.
+async fn stop_remaining_tasks(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: &sqlx::postgres::PgRow,
+) -> Result<(), sqlx::Error> {
+    let dag_id: String = row.try_get("dag_id")?;
+    let run_id: String = row.try_get("run_id")?;
+    let task_id: String = row.try_get("task_id")?;
+    let version_id = run_version(tx, row).await?;
+    let Some(data) = run_serialized_data(tx, &dag_id, version_id).await? else {
+        return Ok(());
+    };
+    let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+    // `dag.task_dict.get(ti.task_id)` and `task.is_teardown`.
+    let stoppable: Vec<String> = tasks
+        .tasks()
+        .iter()
+        .filter(|(_, task)| task.get("is_teardown").and_then(Value::as_bool) != Some(true))
+        .map(|(task_id, _)| task_id.clone())
+        .collect();
+
+    // The Log rows the reference adds before `set_state`, even when it then changes nothing
+    // (a non-running task outside the working set).
+    sqlx::query(
+        r#"
+        insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
+                         try_number, logical_date, owner, extra)
+        select now(),
+               case when ti.state = 'running' then 'fail task' else 'skip task' end,
+               ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index, ti.try_number,
+               dr.logical_date, null,
+               case when ti.state = 'running'
+                    then 'Forcing task to fail due to dag''s `fail_fast` setting.'
+                    else 'Skipping task due to dag''s `fail_fast` setting.' end
+          from task_instance ti
+          join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+         where ti.dag_id = $1 and ti.run_id = $2
+           and ti.task_id <> $3
+           and ti.task_id = any($4::text[])
+           and (ti.state is null or ti.state = any($5::text[]))
+        "#,
+    )
+    .bind(&dag_id)
+    .bind(&run_id)
+    .bind(&task_id)
+    .bind(&stoppable)
+    .bind(UNFINISHED_STATES.as_slice())
+    .execute(&mut **tx)
+    .await?;
+
+    // One statement for the run: `ti.error()` keeps only the state, `ti.set_state(SKIPPED)` also
+    // fills the start/end dates, the duration and clears the retry policy of a retrying attempt.
+    sqlx::query(
+        r#"
+        update task_instance ti
+           set state = case when ti.state = 'running' then 'failed'
+                            else 'skipped' end,
+               start_date = case when ti.state = 'running' then ti.start_date
+                                 else coalesce(ti.start_date, now()) end,
+               end_date = case when ti.state = 'running' then ti.end_date
+                               else coalesce(ti.end_date, now()) end,
+               duration = case when ti.state = 'running' then ti.duration
+                               else extract(epoch from (coalesce(ti.end_date, now())
+                                                        - coalesce(ti.start_date, now()))) end,
+               retry_reason = case when ti.state = 'up_for_retry' then null
+                                   else ti.retry_reason end,
+               retry_delay_override = case when ti.state = 'up_for_retry' then null
+                                           else ti.retry_delay_override end,
+               retry_at = case when ti.state = 'up_for_retry' then null else ti.retry_at end
+         where ti.dag_id = $1 and ti.run_id = $2
+           and ti.task_id <> $3
+           and ti.task_id = any($4::text[])
+           and (ti.state is null or ti.state = any($5::text[]))
+           and (ti.state = 'running' or ti.working_set is not null)
+        "#,
+    )
+    .bind(&dag_id)
+    .bind(&run_id)
+    .bind(&task_id)
+    .bind(&stoppable)
+    .bind(UNFINISHED_STATES.as_slice())
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// `prepare_db_for_next_try`: archive the attempt and insert its successor as `up_for_retry`.
@@ -1451,14 +1605,13 @@ async fn run_version(
     Ok(created)
 }
 
-/// The task's `retries` from the serialized Dag the run resolves to (`dag.get_task(ti.task_id)`
-/// in `complete_restart`), or None when the task is missing.
-async fn task_retries(
+/// The serialized Dag document of one version (the run's, else the latest), decoded from
+/// `data` or the zlib `data_compressed` payload.
+async fn run_serialized_data(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     dag_id: &str,
-    task_id: &str,
     version_id: Option<uuid::Uuid>,
-) -> Result<Option<i32>, sqlx::Error> {
+) -> Result<Option<Value>, sqlx::Error> {
     let row = sqlx::query(
         r#"
         select data, data_compressed from serialized_dag
@@ -1477,8 +1630,18 @@ async fn task_retries(
     };
     let data: Option<Value> = row.try_get("data")?;
     let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
-    let data =
-        serialized_document(data.as_ref(), compressed.as_deref()).map_err(sqlx::Error::Protocol)?;
+    serialized_document(data.as_ref(), compressed.as_deref()).map_err(sqlx::Error::Protocol)
+}
+
+/// The task's `retries` from the serialized Dag the run resolves to (`dag.get_task(ti.task_id)`
+/// in `complete_restart`), or None when the task is missing.
+async fn task_retries(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    dag_id: &str,
+    task_id: &str,
+    version_id: Option<uuid::Uuid>,
+) -> Result<Option<i32>, sqlx::Error> {
+    let data = run_serialized_data(tx, dag_id, version_id).await?;
     Ok(data
         .as_ref()
         .and_then(|data| task_retries_in(data, task_id)))
