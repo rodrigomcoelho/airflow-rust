@@ -2582,10 +2582,17 @@ mod tests {
         .expect("fixtures");
 
         let config = TriggererConfig {
-            capacity: 1, heartbeat_secs: 1.0, health_check_threshold_secs: 1.0,
-            runner_health_check_threshold_secs: 1.0, on_kill_timeout_secs: 1.0,
-            idle_sleep_secs: 1.0, max_trigger_to_select_per_loop: 1,
-            queues: None, team_name: None, multi_team: false, queues_enabled: false,
+            capacity: 1,
+            heartbeat_secs: 1.0,
+            health_check_threshold_secs: 1.0,
+            runner_health_check_threshold_secs: 1.0,
+            on_kill_timeout_secs: 1.0,
+            idle_sleep_secs: 1.0,
+            max_trigger_to_select_per_loop: 1,
+            queues: None,
+            team_name: None,
+            multi_team: false,
+            queues_enabled: false,
             python: String::new(),
         };
         let rows = assigned_rows(pool, 1, &config).await.expect("assigned");
