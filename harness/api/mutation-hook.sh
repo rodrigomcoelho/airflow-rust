@@ -23,6 +23,9 @@ WORK="/tmp/mutation-hook-$([ "$MODE" = "--rust" ] && echo rust || echo original)
 PROBE=mutation_hook_probe
 SCHEDULED=mutation_hook_scheduled
 BOOM=mutation_hook_boom
+IDENTITY=mutation_hook_identity
+DAG_FILTER="dag_id like 'mutation_hook_%'"
+DAG_COUNT=9
 rm -rf "$WORK" && mkdir -p "$WORK"
 
 FRONT=""
@@ -62,19 +65,19 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 [ "$code" = "200" ] || { echo "the reference API did not become healthy" >&2; exit 1; }
+# Creation must be the only writer: no scheduling pass, no worker, from here on.
+$COMPOSE stop airflow-scheduler airflow-worker >/dev/null 2>&1 || true
 for _ in $(seq 1 120); do
-  parsed=$(P "select count(*) from dag where dag_id in ('$PROBE', '$SCHEDULED', '$BOOM')")
-  [ "$parsed" = "3" ] && break
+  parsed=$(P "select count(*) from dag where $DAG_FILTER")
+  [ "$parsed" = "$DAG_COUNT" ] && break
   sleep 2
 done
-if [ "$parsed" != "3" ]; then
+if [ "$parsed" != "$DAG_COUNT" ]; then
   echo "the mutation hook probe Dags were not parsed" >&2
   P "select filename || '|' || coalesce(stacktrace, '') from import_error" >&2 || true
   exit 1
 fi
-P "update dag set is_paused = true where dag_id in ('$PROBE', '$SCHEDULED', '$BOOM')" >/dev/null
-# Creation must be the only writer: no scheduling pass, no worker.
-$COMPOSE stop airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+P "update dag set is_paused = true where dag_id = '$SCHEDULED'" >/dev/null
 
 PY=$(docker exec "$API_CTR" sh -c 'command -v python3.13 || command -v python3' | tr -d '\r')
 CHILD="docker exec -i $API_CTR $PY /tmp/ti_mutation_child.py"
@@ -119,12 +122,25 @@ status=$(trigger "$BOOM" mh_boom_1 2026-12-01T00:00:00Z)
 printf '### boom trigger status=%s\n' "$status"
 printf '### boom runs=%s\n' "$(P "select count(*) from dag_run where dag_id = '$BOOM'")"
 
+status=$(trigger "$IDENTITY" mh_identity_1 2026-12-01T00:00:00Z)
+printf '### identity trigger status=%s\n' "$status"
+printf '### identity runs=%s\n' "$(P "select count(*) from dag_run where dag_id = '$IDENTITY'")"
+
+# Six distinct Dag versions in the one child of the front door, then the first again after its
+# document was evicted: it must be re-sent, never fail.
+for number in 1 2 3 4 5; do
+  status=$(trigger "mutation_hook_extra_$number" "mh_extra_${number}_1" "2026-12-0${number}T00:00:00Z")
+  [ "$status" = "200" ] || { echo "extra $number trigger failed: $status" >&2; exit 1; }
+done
+status=$(trigger "$PROBE" mh_api_2 2026-12-05T00:00:00Z)
+[ "$status" = "200" ] || { echo "second API trigger failed: $status" >&2; exit 1; }
+
 echo "### probe rows"
 P "
   select 'ti|' || run_id || '|' || task_id || '|' || coalesce(operator, 'null') || '|' || try_number
          || '|' || coalesce(queue, 'null') || '|' || pool || '|'
          || coalesce(priority_weight::text, 'null') || '|' || max_tries || '|'
-         || coalesce(state, 'null')
+         || coalesce(state, 'null') || '|' || coalesce(encode(executor_config, 'hex'), 'null')
     from task_instance where dag_id = '$PROBE'
    order by run_id, task_id, region_index"
 

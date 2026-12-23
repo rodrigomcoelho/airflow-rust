@@ -10,37 +10,39 @@
 //! With no hook the probe is the whole cost: every write keeps today's SQL and no Python runs per
 //! run or per task.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::task_settings::TaskInstanceSettings;
 
 /// The child source, run with `python -c` when no command is configured.
 const CHILD: &str = include_str!("../../../scripts/ti_mutation_child.py");
-/// Hard limit of one child call, waiting for the child included.
+/// Hard limit of one [`mutate`] call, every batch and the waiting for the child included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The child is killed after this long without a request.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The child is recycled after this many batches, so a long scheduler never keeps one process.
 const MAX_BATCHES: u32 = 200;
-/// Task instances per child call.
-const BATCH: usize = 25;
+/// Task instances per child request; `RUST_TI_MUTATION_BATCH` tunes it.
+const BATCH: usize = 200;
+/// Dag documents the child keeps; the parent mirrors the same LRU.
+const DAG_CACHE_LIMIT: usize = 4;
 
 const UNKNOWN: u8 = 0;
 const ENABLED: u8 = 1;
 const DISABLED: u8 = 2;
 
 static HOOK: AtomicU8 = AtomicU8::new(UNKNOWN);
-static CLIENT: OnceLock<Mutex<State>> = OnceLock::new();
+static CLIENT: OnceLock<HookClient> = OnceLock::new();
 
 /// One task instance handed to the hook.
 pub struct TiPayload {
@@ -96,6 +98,7 @@ impl Mode {
 }
 
 /// What the hook changed on one task instance.
+#[derive(Debug)]
 pub struct MutationResult {
     pub id: String,
     pub changes: Map<String, Value>,
@@ -103,7 +106,7 @@ pub struct MutationResult {
 
 #[derive(Debug)]
 pub enum MutationError {
-    /// The child did not answer within [`CALL_TIMEOUT`]; it was killed.
+    /// The child did not answer before the deadline; it was killed.
     Timeout,
     /// The hook raised, changed an identity column or the child died.
     Failed(String),
@@ -130,33 +133,34 @@ pub fn enabled() -> bool {
 /// Runs the one probe of this process. Called at startup by the scheduler, the api-server and the
 /// execution server; a failed probe is fatal, as the 3.4.1 settings import is.
 pub async fn initialize() -> Result<(), String> {
-    let client = CLIENT.get_or_init(|| Mutex::new(State::default()));
     if HOOK.load(Ordering::Acquire) != UNKNOWN {
         return Ok(());
     }
-    let mut state = client.lock().await;
-    match state.probe().await {
-        Ok(true) => {
+    match HookClient::connect(ChildCommand::configured(), Limits::default()).await {
+        Ok(Some(client)) => {
             HOOK.store(ENABLED, Ordering::Release);
+            let _ = CLIENT.set(client);
             spawn_reaper();
             Ok(())
         }
-        Ok(false) => {
-            state.kill().await;
+        Ok(None) => {
             HOOK.store(DISABLED, Ordering::Release);
             Ok(())
         }
-        Err(ProbeError::NoInterpreter(message)) => {
-            // Not "no hook" in silence: the hook cannot run without an interpreter.
-            eprintln!("airflow: task_instance_mutation_hook will not run: {message}");
-            state.kill().await;
+        Err(ConnectError::NoInterpreter(message)) => {
+            if let Some(path) = local_settings_path() {
+                // A hook is configured but cannot run: fail at start, never skip it silently.
+                return Err(format!(
+                    "airflow_local_settings is at {path} but no Python interpreter could be started: {message}"
+                ));
+            }
+            eprintln!(
+                "airflow: task_instance_mutation_hook will not run: no Python interpreter ({message})"
+            );
             HOOK.store(DISABLED, Ordering::Release);
             Ok(())
         }
-        Err(ProbeError::Failed(message)) => {
-            state.kill().await;
-            Err(message)
-        }
+        Err(ConnectError::Failed(message)) => Err(message),
     }
 }
 
@@ -168,40 +172,20 @@ pub async fn mutate(
     run: &Value,
     tis: &[TiPayload],
 ) -> Result<Vec<MutationResult>, MutationError> {
-    if !enabled() || tis.is_empty() {
-        return Ok(Vec::new());
+    match CLIENT.get() {
+        Some(client) if enabled() && !tis.is_empty() => client.mutate(mode, dag, run, tis).await,
+        _ => Ok(Vec::new()),
     }
-    let Some(client) = CLIENT.get() else {
-        return Ok(Vec::new());
-    };
-    let mut results = Vec::with_capacity(tis.len());
-    for chunk in tis.chunks(BATCH) {
-        let outcome = tokio::time::timeout(CALL_TIMEOUT, async {
-            let mut state = client.lock().await;
-            state.call(mode, dag, run, chunk).await
-        })
-        .await;
-        match outcome {
-            Ok(Ok(mut rows)) => results.append(&mut rows),
-            Ok(Err(error)) => return Err(error),
-            Err(_) => {
-                let mut state = client.lock().await;
-                state.kill().await;
-                return Err(MutationError::Timeout);
-            }
-        }
-    }
-    Ok(results)
 }
 
 /// Merges the hook changes into the base rows and writes them back with one statement for the
 /// whole batch. `rows` is keyed by task instance id and holds every column the insert wrote.
 pub async fn apply_changes(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    rows: &HashMap<String, Value>,
+    rows: &std::collections::HashMap<String, Value>,
     results: &[MutationResult],
 ) -> Result<(), sqlx::Error> {
-    let merged = merged_rows(rows, results);
+    let merged = merged_rows(rows, results)?;
     if merged.is_empty() {
         return Ok(());
     }
@@ -214,14 +198,20 @@ pub async fn apply_changes(
 
 /// The full rows `UPDATE_ROW` writes: the inserted row with the hook changes on top. Unchanged
 /// columns keep the inserted value, so the update never clobbers a column with NULL.
-fn merged_rows(rows: &HashMap<String, Value>, results: &[MutationResult]) -> Vec<Value> {
+fn merged_rows(
+    rows: &std::collections::HashMap<String, Value>,
+    results: &[MutationResult],
+) -> Result<Vec<Value>, sqlx::Error> {
     let mut merged = Vec::new();
     for result in results {
         if result.changes.is_empty() {
             continue;
         }
         let Some(Value::Object(base)) = rows.get(&result.id) else {
-            continue;
+            return Err(sqlx::Error::Protocol(format!(
+                "the hook answered for an unknown task instance {}",
+                result.id
+            )));
         };
         let mut row = base.clone();
         for (column, value) in &result.changes {
@@ -229,7 +219,7 @@ fn merged_rows(rows: &HashMap<String, Value>, results: &[MutationResult]) -> Vec
         }
         merged.push(Value::Object(row));
     }
-    merged
+    Ok(merged)
 }
 
 /// `jsonb_populate_record` casts every JSON value with the column's own input function, so the
@@ -301,7 +291,7 @@ pub async fn run_payload(
     .await?;
     use sqlx::Row;
     let datetime = |name: &str| -> Value {
-        row.try_get::<Option<DateTime<Utc>>, _>(name)
+        row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(name)
             .ok()
             .flatten()
             .map(|value| Value::String(crate::dags_write::python_isoformat(value)))
@@ -408,12 +398,72 @@ pub fn bytea(bytes: &[u8]) -> Value {
 // The child process
 // ---------------------------------------------------------------------------------------------
 
+/// How a child is started: a configured shell command, or `python -c` with the embedded source.
+enum ChildCommand {
+    Shell(String),
+    Python(String),
+}
+
+impl ChildCommand {
+    fn configured() -> Self {
+        if let Ok(line) = std::env::var("RUST_TI_MUTATION_CHILD") {
+            return ChildCommand::Shell(line);
+        }
+        let python = std::env::var("RUST_TI_MUTATION_PYTHON")
+            .or_else(|_| std::env::var("RUST_SCHEDULER_PYTHON"))
+            .or_else(|_| std::env::var("RUST_WORKER_PYTHON"))
+            .unwrap_or_else(|_| "python3.13".to_string());
+        ChildCommand::Python(python)
+    }
+
+    fn command(&self) -> tokio::process::Command {
+        match self {
+            ChildCommand::Shell(line) => {
+                let mut command = tokio::process::Command::new("sh");
+                command.arg("-c").arg(line);
+                command
+            }
+            ChildCommand::Python(python) => {
+                let mut command = tokio::process::Command::new(python);
+                command.arg("-c").arg(CHILD);
+                command
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
+    call: Duration,
+    idle: Duration,
+    max_batches: u32,
+    batch: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        let batch = std::env::var("RUST_TI_MUTATION_BATCH")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(BATCH);
+        Self {
+            call: CALL_TIMEOUT,
+            idle: IDLE_TIMEOUT,
+            max_batches: MAX_BATCHES,
+            batch,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     child: Option<ChildIo>,
-    /// Dag versions the current child already holds, with the document hash it received.
-    sent: HashMap<String, String>,
+    /// Dag versions the current child holds, least recently used first: the child keeps the same
+    /// `DAG_CACHE_LIMIT` entries in the same order.
+    sent: VecDeque<(String, String)>,
     batches: u32,
+    next_id: u64,
     last_used: Option<Instant>,
 }
 
@@ -423,56 +473,68 @@ struct ChildIo {
     stdout: BufReader<ChildStdout>,
 }
 
+impl ChildIo {
+    async fn exchange(&mut self, request: &Value) -> Result<Value, String> {
+        let mut payload = request.to_string();
+        payload.push('\n');
+        self.stdin
+            .write_all(payload.as_bytes())
+            .await
+            .map_err(|error| format!("writing to the hook child: {error}"))?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|error| format!("writing to the hook child: {error}"))?;
+        let mut line = String::new();
+        match self.stdout.read_line(&mut line).await {
+            Ok(0) => Err("the hook child exited without an answer".to_string()),
+            Ok(_) => serde_json::from_str(&line)
+                .map_err(|error| format!("hook child protocol: {error}")),
+            Err(error) => Err(format!("reading the hook child: {error}")),
+        }
+    }
+
+    async fn startup(&mut self) -> Result<bool, String> {
+        let mut line = String::new();
+        match self.stdout.read_line(&mut line).await {
+            Ok(0) => Err("the hook child exited at startup".to_string()),
+            Ok(_) => {
+                let value: Value = serde_json::from_str(&line)
+                    .map_err(|error| format!("hook child protocol: {error}"))?;
+                if value.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(error_message(&value));
+                }
+                Ok(value.get("hook").and_then(Value::as_bool).unwrap_or(false))
+            }
+            Err(error) => Err(format!("reading the hook child: {error}")),
+        }
+    }
+}
+
 enum SpawnError {
     NoInterpreter(String),
     Failed(String),
 }
 
-enum ProbeError {
+impl std::fmt::Display for SpawnError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SpawnError::NoInterpreter(message) | SpawnError::Failed(message) => {
+                write!(formatter, "{message}")
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+enum ConnectError {
     NoInterpreter(String),
     Failed(String),
 }
 
 impl State {
-    async fn spawn(&mut self) -> Result<(), SpawnError> {
-        let mut command = match std::env::var("RUST_TI_MUTATION_CHILD") {
-            Ok(line) => {
-                let mut command = tokio::process::Command::new("sh");
-                command.arg("-c").arg(line);
-                command
-            }
-            Err(_) => {
-                let python = std::env::var("RUST_TI_MUTATION_PYTHON")
-                    .or_else(|_| std::env::var("RUST_SCHEDULER_PYTHON"))
-                    .or_else(|_| std::env::var("RUST_WORKER_PYTHON"))
-                    .unwrap_or_else(|_| "python3.13".to_string());
-                let mut command = tokio::process::Command::new(python);
-                command.arg("-c").arg(CHILD);
-                command
-            }
-        };
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true);
-        let mut process = command.spawn().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                SpawnError::NoInterpreter(error.to_string())
-            } else {
-                SpawnError::Failed(format!("cannot start the hook child: {error}"))
-            }
-        })?;
-        let stdin = process.stdin.take().expect("piped stdin");
-        let stdout = BufReader::new(process.stdout.take().expect("piped stdout"));
-        self.child = Some(ChildIo {
-            process,
-            stdin,
-            stdout,
-        });
-        self.sent.clear();
-        self.batches = 0;
-        Ok(())
+    fn idle(&self, idle: Duration) -> bool {
+        self.last_used.is_some_and(|last| last.elapsed() >= idle)
     }
 
     async fn kill(&mut self) {
@@ -484,117 +546,197 @@ impl State {
         self.batches = 0;
     }
 
-    /// One request/answer over the child's pipe; a dead child is reported, never read as silence.
-    async fn request(&mut self, request: &Value) -> Result<Value, String> {
-        let mut payload = request.to_string();
-        payload.push('\n');
-        let written: Result<(), String> = {
-            let Some(child) = self.child.as_mut() else {
-                return Err("the hook child is not running".to_string());
-            };
-            match child.stdin.write_all(payload.as_bytes()).await {
-                Ok(()) => child
-                    .stdin
-                    .flush()
-                    .await
-                    .map_err(|error| format!("writing to the hook child: {error}")),
-                Err(error) => Err(format!("writing to the hook child: {error}")),
-            }
+    /// Starts one child and consumes its startup line, which every start writes.
+    async fn spawn(&mut self, command: &ChildCommand) -> Result<bool, SpawnError> {
+        let mut process = command
+            .command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    SpawnError::NoInterpreter(error.to_string())
+                } else {
+                    SpawnError::Failed(format!("cannot start the hook child: {error}"))
+                }
+            })?;
+        let stdin = process.stdin.take().expect("piped stdin");
+        let stdout = BufReader::new(process.stdout.take().expect("piped stdout"));
+        let mut child = ChildIo {
+            process,
+            stdin,
+            stdout,
         };
-        if let Err(message) = written {
-            self.kill().await;
-            return Err(message);
-        }
-        self.read_answer().await
+        let hook = child.startup().await.map_err(SpawnError::Failed)?;
+        self.child = Some(child);
+        self.sent.clear();
+        self.batches = 0;
+        self.next_id = 0;
+        Ok(hook)
     }
 
-    /// The next JSON line the child writes. A dead child is an error, never silence.
-    async fn read_answer(&mut self) -> Result<Value, String> {
-        let outcome: Result<Value, String> = {
-            let Some(child) = self.child.as_mut() else {
-                return Err("the hook child is not running".to_string());
-            };
-            let mut line = String::new();
-            match child.stdout.read_line(&mut line).await {
-                Ok(0) => Err("the hook child exited without an answer".to_string()),
-                Ok(_) => serde_json::from_str(&line)
-                    .map_err(|error| format!("hook child protocol: {error}")),
-                Err(error) => Err(format!("reading the hook child: {error}")),
-            }
+    fn document_for(&mut self, dag: &DagDocument<'_>) -> Value {
+        let hash = document_hash(dag.data);
+        let position = self.sent.iter().position(|(version, _)| version == dag.version_id);
+        if let Some(index) = position
+            && self.sent[index].1 == hash
+        {
+            let entry = self.sent.remove(index).expect("position");
+            self.sent.push_back(entry);
+            return json!({"version_id": dag.version_id, "hash": hash});
+        }
+        if let Some(index) = position {
+            self.sent.remove(index);
+        }
+        self.sent.push_back((dag.version_id.to_string(), hash.clone()));
+        while self.sent.len() > DAG_CACHE_LIMIT {
+            self.sent.pop_front();
+        }
+        json!({"version_id": dag.version_id, "hash": hash, "data": dag.data})
+    }
+
+    /// Sends one request and reads its answer. The child is taken out for the exchange: if the
+    /// caller future is dropped, `kill_on_drop` kills it and the next caller starts a new one
+    /// instead of reading a stale answer.
+    async fn request(&mut self, request: &Value) -> Result<Value, String> {
+        let Some(mut child) = self.child.take() else {
+            return Err("the hook child is not running".to_string());
         };
+        let outcome = child.exchange(request).await;
         match outcome {
-            Ok(answer) => Ok(answer),
+            Ok(answer) => {
+                let expected = request.get("id");
+                if answer.get("id") != expected {
+                    drop(child);
+                    return Err(format!(
+                        "hook child protocol: answer {} for request {}",
+                        answer.get("id").map(Value::to_string).unwrap_or_default(),
+                        expected.map(Value::to_string).unwrap_or_default()
+                    ));
+                }
+                self.child = Some(child);
+                Ok(answer)
+            }
             Err(message) => {
-                self.kill().await;
+                drop(child);
                 Err(message)
             }
         }
     }
+}
 
-    async fn probe(&mut self) -> Result<bool, ProbeError> {
-        self.spawn().await.map_err(|error| match error {
-            SpawnError::NoInterpreter(message) => ProbeError::NoInterpreter(message),
-            SpawnError::Failed(message) => ProbeError::Failed(message),
-        })?;
-        // The child answers the probe at startup, before it reads any request.
-        let answer = tokio::time::timeout(CALL_TIMEOUT, self.read_answer()).await;
-        match answer {
-            Ok(Ok(value)) if value.get("ok").and_then(Value::as_bool) == Some(true) => {
-                Ok(value.get("hook").and_then(Value::as_bool).unwrap_or(false))
-            }
-            Ok(Ok(value)) => Err(ProbeError::Failed(error_message(&value))),
-            Ok(Err(message)) => Err(ProbeError::Failed(message)),
-            Err(_) => {
-                self.kill().await;
-                Err(ProbeError::Failed("the hook probe timed out".to_string()))
+/// The probe child, then the hook executor: one process per scheduler/api-server/execution
+/// server, kept while it is used and recycled on idle, batch count and every failure.
+struct HookClient {
+    state: Mutex<State>,
+    limits: Limits,
+    command: ChildCommand,
+}
+
+impl HookClient {
+    async fn connect(
+        command: ChildCommand,
+        limits: Limits,
+    ) -> Result<Option<HookClient>, ConnectError> {
+        let client = HookClient {
+            state: Mutex::new(State::default()),
+            limits,
+            command,
+        };
+        {
+            let mut state = client.state.lock().await;
+            let startup = tokio::time::timeout(limits.call, state.spawn(&client.command)).await;
+            match startup {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => {
+                    state.kill().await;
+                    return Ok(None);
+                }
+                Ok(Err(SpawnError::NoInterpreter(message))) => {
+                    return Err(ConnectError::NoInterpreter(message));
+                }
+                Ok(Err(SpawnError::Failed(message))) => {
+                    state.kill().await;
+                    return Err(ConnectError::Failed(message));
+                }
+                Err(_) => {
+                    state.kill().await;
+                    return Err(ConnectError::Failed(
+                        "the hook probe timed out".to_string(),
+                    ));
+                }
             }
         }
+        Ok(Some(client))
     }
 
-    async fn call(
-        &mut self,
+    async fn mutate(
+        &self,
         mode: Mode,
         dag: &DagDocument<'_>,
         run: &Value,
         tis: &[TiPayload],
     ) -> Result<Vec<MutationResult>, MutationError> {
-        if self.child.is_none() {
-            self.spawn()
-                .await
-                .map_err(|error| MutationError::Failed(spawn_message(error)))?;
+        let deadline = Instant::now() + self.limits.call;
+        let mut results = Vec::with_capacity(tis.len());
+        for chunk in tis.chunks(self.limits.batch) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(MutationError::Timeout);
+            }
+            let outcome =
+                tokio::time::timeout(remaining, self.one_batch(mode, dag, run, chunk)).await;
+            match outcome {
+                Ok(Ok(mut rows)) => results.append(&mut rows),
+                Ok(Err(error)) => return Err(error),
+                Err(_) => return Err(MutationError::Timeout),
+            }
         }
-        if self.batches >= MAX_BATCHES {
-            self.kill().await;
-            self.spawn()
-                .await
-                .map_err(|error| MutationError::Failed(spawn_message(error)))?;
+        Ok(results)
+    }
+
+    async fn one_batch(
+        &self,
+        mode: Mode,
+        dag: &DagDocument<'_>,
+        run: &Value,
+        tis: &[TiPayload],
+    ) -> Result<Vec<MutationResult>, MutationError> {
+        let mut state = self.state.lock().await;
+        if state.idle(self.limits.idle) || state.batches >= self.limits.max_batches {
+            state.kill().await;
         }
-        let hash = document_hash(dag.data);
-        let mut document = json!({"version_id": dag.version_id, "hash": hash});
-        if self.sent.get(dag.version_id) != Some(&hash) {
-            document["data"] = dag.data.clone();
+        if state.child.is_none() {
+            match state.spawn(&self.command).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    state.kill().await;
+                    return Err(MutationError::Failed(
+                        "the hook is no longer registered".to_string(),
+                    ));
+                }
+                Err(error) => {
+                    return Err(MutationError::Failed(error.to_string()));
+                }
+            }
         }
+        state.batches += 1;
+        state.last_used = Some(Instant::now());
+        let id = state.next_id;
+        state.next_id += 1;
+        let document = state.document_for(dag);
         let request = json!({
+            "id": id,
             "op": "mutate",
             "mode": mode.as_str(),
             "dag": document,
             "run": run,
             "tis": tis.iter().map(TiPayload::to_json).collect::<Vec<_>>(),
         });
-        let answer = self
-            .request(&request)
-            .await
-            .map_err(MutationError::Failed)?;
-        self.sent.insert(dag.version_id.to_string(), hash);
-        self.batches += 1;
-        self.last_used = Some(Instant::now());
-        parse_answer(&answer)
-    }
-}
-
-fn spawn_message(error: SpawnError) -> String {
-    match error {
-        SpawnError::NoInterpreter(message) | SpawnError::Failed(message) => message,
+        let answer = state.request(&request).await.map_err(MutationError::Failed)?;
+        parse_answer(&answer, tis)
     }
 }
 
@@ -607,7 +749,7 @@ fn error_message(value: &Value) -> String {
         .to_string()
 }
 
-fn parse_answer(value: &Value) -> Result<Vec<MutationResult>, MutationError> {
+fn parse_answer(value: &Value, tis: &[TiPayload]) -> Result<Vec<MutationResult>, MutationError> {
     if value.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(MutationError::Failed(error_message(value)));
     }
@@ -615,19 +757,34 @@ fn parse_answer(value: &Value) -> Result<Vec<MutationResult>, MutationError> {
         .get("tis")
         .and_then(Value::as_array)
         .ok_or_else(|| MutationError::Failed("hook child protocol: no tis".to_string()))?;
+    if rows.len() != tis.len() {
+        return Err(MutationError::Failed(format!(
+            "hook child protocol: {} answers for {} task instances",
+            rows.len(),
+            tis.len()
+        )));
+    }
     let mut results = Vec::with_capacity(rows.len());
-    for row in rows {
+    for (row, ti) in rows.iter().zip(tis) {
         let id = row
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| MutationError::Failed("hook child protocol: no id".to_string()))?
-            .to_string();
+            .ok_or_else(|| MutationError::Failed("hook child protocol: no id".to_string()))?;
+        if id != ti.id {
+            return Err(MutationError::Failed(format!(
+                "hook child protocol: answer for {id}, expected {}",
+                ti.id
+            )));
+        }
         let changes = row
             .get("changes")
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        results.push(MutationResult { id, changes });
+        results.push(MutationResult {
+            id: id.to_string(),
+            changes,
+        });
     }
     Ok(results)
 }
@@ -644,6 +801,29 @@ fn document_hash(data: &Value) -> String {
     text
 }
 
+/// The path of a configured `airflow_local_settings`, if the config or plugins folder has one.
+fn local_settings_path() -> Option<String> {
+    let home = std::env::var("AIRFLOW_HOME").unwrap_or_else(|_| {
+        format!(
+            "{}/airflow",
+            std::env::var("HOME").unwrap_or_else(|_| String::new())
+        )
+    });
+    let plugins = std::env::var("AIRFLOW__CORE__PLUGINS_FOLDER")
+        .unwrap_or_else(|_| format!("{home}/plugins"));
+    for folder in [format!("{home}/config"), plugins] {
+        let file = format!("{folder}/airflow_local_settings.py");
+        if std::path::Path::new(&file).exists() {
+            return Some(file);
+        }
+        let package = format!("{folder}/airflow_local_settings");
+        if std::path::Path::new(&package).is_dir() {
+            return Some(package);
+        }
+    }
+    None
+}
+
 /// Kills the child once it has been idle: the hook holds user code, so it does not stay forever.
 fn spawn_reaper() {
     let Some(client) = CLIENT.get() else {
@@ -652,11 +832,8 @@ fn spawn_reaper() {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(IDLE_TIMEOUT / 2).await;
-            let mut state = client.lock().await;
-            let idle = state
-                .last_used
-                .is_some_and(|last| last.elapsed() >= IDLE_TIMEOUT);
-            if idle && state.child.is_some() {
+            let mut state = client.state.lock().await;
+            if state.idle(IDLE_TIMEOUT) && state.child.is_some() {
                 state.kill().await;
             }
         }
@@ -666,13 +843,105 @@ fn spawn_reaper() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    /// A child that speaks the protocol: startup line, id echo, a Dag LRU of four, an id mismatch
+    /// for the `unknown` task and a slow answer for the `slow` task.
+    const FAKE: &str = r#"
+import json, sys, time
+
+def reply(record):
+    sys.stdout.write(json.dumps(record) + "\n")
+    sys.stdout.flush()
+
+dags = []
+reply({"ok": True, "hook": True})
+for line in sys.stdin:
+    request = json.loads(line)
+    document = request.get("dag") or {}
+    version = document.get("version_id")
+    if document.get("data") is not None:
+        if version in dags:
+            dags.remove(version)
+        dags.append(version)
+        while len(dags) > 4:
+            dags.pop(0)
+    elif version not in dags:
+        reply({"id": request.get("id"), "ok": False,
+               "error": {"type": "DagNotLoaded", "message": version}})
+        continue
+    items = request.get("tis") or []
+    if any(item["task_id"] == "slow" for item in items):
+        time.sleep(5)
+    answers = []
+    for item in items:
+        if item["task_id"] == "unknown":
+            answers.append({"id": "not-the-request-id", "changes": {}})
+        else:
+            answers.append({"id": item["id"], "changes": {"queue": "hook"}})
+    reply({"id": request.get("id"), "ok": True, "tis": answers})
+"#;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn fake_command() -> Option<ChildCommand> {
+        let ok = std::process::Command::new("python3")
+            .arg("-c")
+            .arg("")
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !ok {
+            return None;
+        }
+        let path = std::env::temp_dir().join(format!(
+            "ti-mutation-fake-{}-{}.py",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, FAKE).ok()?;
+        Some(ChildCommand::Shell(format!("python3 {}", path.display())))
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            call: Duration::from_secs(10),
+            idle: Duration::from_secs(60),
+            max_batches: 200,
+            batch: 10,
+        }
+    }
+
+    fn document(version: &str) -> Value {
+        json!({"dag": {"dag_id": "d"}, "version": version})
+    }
+
+    fn ti(task_id: &str, index: usize) -> TiPayload {
+        TiPayload {
+            id: format!("00000000-0000-0000-0000-0000000000{index:02}"),
+            task_id: task_id.to_string(),
+            run_id: "run".to_string(),
+            region_id: "00000000-0000-0000-0000-000000000000".to_string(),
+            region_index: -1,
+            dag_version_id: None,
+            row: json!({}),
+        }
+    }
+
+    async fn mutate_one(client: &HookClient, task_id: &str) -> Result<Vec<MutationResult>, MutationError> {
+        let data = document("v");
+        let dag = DagDocument {
+            version_id: "v",
+            data: &data,
+        };
+        client
+            .mutate(Mode::Create, &dag, &json!({}), &[ti(task_id, 1)])
+            .await
+    }
 
     #[test]
     fn bytea_is_the_postgres_hex_form() {
-        assert_eq!(
-            bytea(&[0x80, 0x05, 0x7d]),
-            Value::String("\\x80057d".into())
-        );
+        assert_eq!(bytea(&[0x80, 0x05, 0x7d]), Value::String("\\x80057d".into()));
         assert_eq!(bytea(&[]), Value::String("\\x".into()));
     }
 
@@ -712,52 +981,18 @@ mod tests {
             &settings,
             &json!({"traceparent": "x"}),
         );
-        let columns: Vec<&str> = [
-            "id",
-            "task_id",
-            "dag_id",
-            "run_id",
-            "region_index",
-            "region_id",
-            "start_date",
-            "end_date",
-            "duration",
-            "state",
-            "try_number",
-            "max_tries",
-            "working_set",
-            "archived_reason",
-            "hostname",
-            "unixname",
-            "pool",
-            "pool_slots",
-            "queue",
-            "priority_weight",
-            "operator",
-            "custom_operator_name",
-            "is_stub",
-            "queued_dttm",
-            "scheduled_dttm",
-            "queued_by_job_id",
-            "last_heartbeat_at",
-            "pid",
-            "executor",
-            "executor_config",
-            "updated_at",
-            "rendered_map_index",
-            "context_carrier",
-            "external_executor_id",
-            "trigger_id",
-            "trigger_timeout",
-            "next_method",
-            "next_kwargs",
-            "task_display_name",
-            "dag_version_id",
-            "retry_delay_override",
-            "retry_reason",
+        // Every column of the table, so the merged update never nulls one by omission.
+        let columns = [
+            "id", "task_id", "dag_id", "run_id", "region_index", "region_id", "start_date",
+            "end_date", "duration", "state", "try_number", "max_tries", "working_set",
+            "archived_reason", "hostname", "unixname", "pool", "pool_slots", "queue",
+            "priority_weight", "operator", "custom_operator_name", "is_stub", "queued_dttm",
+            "scheduled_dttm", "queued_by_job_id", "last_heartbeat_at", "pid", "executor",
+            "executor_config", "updated_at", "rendered_map_index", "context_carrier",
+            "external_executor_id", "trigger_id", "trigger_timeout", "next_method", "next_kwargs",
+            "task_display_name", "dag_version_id", "retry_delay_override", "retry_reason",
             "retry_at",
-        ]
-        .into();
+        ];
         let row = row.as_object().expect("object");
         for column in columns {
             assert!(row.contains_key(column), "missing {column}");
@@ -766,43 +1001,90 @@ mod tests {
         assert_eq!(row["try_number"], json!(0));
         assert_eq!(row["working_set"], json!(true));
         assert_eq!(row["priority_weight"], json!(3));
-        assert_eq!(
-            row["context_carrier"],
-            json!({"__var": {"traceparent": "x"}, "__type": "dict"})
-        );
+        assert_eq!(row["context_carrier"], json!({"__var": {"traceparent": "x"}, "__type": "dict"}));
     }
 
-    #[test]
-    fn a_changed_column_merges_over_the_base_row() {
-        let mut rows = HashMap::new();
-        rows.insert(
-            "a".to_string(),
-            json!({"id": "a", "queue": "default", "pool": "default_pool"}),
-        );
-        let results = [
-            MutationResult {
-                id: "a".into(),
-                changes: json!({"queue": "hook"})
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            },
-            MutationResult {
-                id: "b".into(),
-                changes: json!({"queue": "unknown row is dropped"})
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            },
-            MutationResult {
-                id: "a".into(),
-                changes: Map::new(),
-            },
-        ];
-        let merged = merged_rows(&rows, &results);
-        assert_eq!(
-            merged,
-            vec![json!({"id": "a", "queue": "hook", "pool": "default_pool"})]
-        );
+    #[tokio::test]
+    async fn a_child_restarts_after_idle_and_after_the_batch_limit() {
+        let Some(command) = fake_command() else {
+            return;
+        };
+        let mut limits = limits();
+        limits.idle = Duration::from_millis(50);
+        limits.max_batches = 1;
+        let client = HookClient::connect(command, limits)
+            .await
+            .expect("connect")
+            .expect("hook");
+        assert_eq!(mutate_one(&client, "t").await.expect("first").len(), 1);
+        // Batch limit: the next call must recycle and consume the new startup line.
+        assert_eq!(mutate_one(&client, "t").await.expect("second").len(), 1);
+        // Idle: the same after the idle timeout.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(mutate_one(&client, "t").await.expect("third").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_call_does_not_leave_an_answer_for_the_next_one() {
+        let Some(command) = fake_command() else {
+            return;
+        };
+        let client = HookClient::connect(command, limits())
+            .await
+            .expect("connect")
+            .expect("hook");
+        let data = document("v");
+        let dag = DagDocument {
+            version_id: "v",
+            data: &data,
+        };
+        let dropped = tokio::time::timeout(
+            Duration::from_millis(200),
+            client.mutate(Mode::Create, &dag, &json!({}), &[ti("slow", 1)]),
+        )
+        .await;
+        assert!(dropped.is_err(), "the slow call was not dropped");
+        // The stale answer of the killed child must never be read as the answer of this call.
+        let rows = mutate_one(&client, "t").await.expect("a good call after a drop");
+        assert_eq!(rows[0].id, ti("t", 1).id);
+    }
+
+    #[tokio::test]
+    async fn six_dag_versions_round_robin_resend_evicted_documents() {
+        let Some(command) = fake_command() else {
+            return;
+        };
+        let client = HookClient::connect(command, limits())
+            .await
+            .expect("connect")
+            .expect("hook");
+        for round in 0..2 {
+            for index in 0..6 {
+                let version = format!("v{index}");
+                let data = document(&version);
+                let dag = DagDocument {
+                    version_id: &version,
+                    data: &data,
+                };
+                let rows = client
+                    .mutate(Mode::Create, &dag, &json!({}), &[ti("t", 1)])
+                    .await
+                    .unwrap_or_else(|error| panic!("round {round} version {version}: {error}"));
+                assert_eq!(rows.len(), 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_for_another_task_instance_is_an_error() {
+        let Some(command) = fake_command() else {
+            return;
+        };
+        let client = HookClient::connect(command, limits())
+            .await
+            .expect("connect")
+            .expect("hook");
+        let error = mutate_one(&client, "unknown").await.expect_err("mismatch");
+        assert!(error.to_string().contains("expected"), "{error}");
     }
 }

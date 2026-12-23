@@ -17,6 +17,11 @@ with DAG(
 ) as probe:
     EmptyOperator(task_id="empty")
     BashOperator(task_id="bash", bash_command="true")
+    BashOperator(
+        task_id="configured",
+        bash_command="true",
+        executor_config={"note": "x"},
+    )
 
     @task
     def decorated():
@@ -43,3 +48,23 @@ with DAG(
     tags=["harness"],
 ) as boom:
     EmptyOperator(task_id="boom")
+
+with DAG(
+    dag_id="mutation_hook_identity",
+    schedule=None,
+    start_date=datetime(2024, 1, 1),
+    catchup=False,
+    tags=["harness"],
+) as identity:
+    EmptyOperator(task_id="identity")
+
+# Six distinct Dag versions in one child exercise its four-document cache.
+for number in range(1, 6):
+    with DAG(
+        dag_id=f"mutation_hook_extra_{number}",
+        schedule=None,
+        start_date=datetime(2024, 1, 1),
+        catchup=False,
+        tags=["harness"],
+    ):
+        EmptyOperator(task_id="empty")

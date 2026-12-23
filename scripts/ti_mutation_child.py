@@ -27,6 +27,7 @@ A changed identity column is an error, never ignored. Values cross the boundary 
 Postgres columns accept: timestamps as ISO strings, ``executor_config`` as hex-prefixed bytea,
 JSONB columns as JSON.
 """
+import copy
 import importlib.metadata
 import importlib.util
 import json
@@ -171,9 +172,11 @@ def encode(column, value):
     if column in DATETIME_COLUMNS:
         return isoformat(value)
     if column in BYTES_COLUMNS:
-        return "\\x" + pickle.dumps(value).hex()
+        # SQLAlchemy's PickleType flushes with the highest protocol; match its bytes.
+        return "\\x" + pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL).hex()
     if column in JSON_COLUMNS:
-        return value
+        # A detached copy: the hook may mutate the stored object in place.
+        return json.loads(json.dumps(value))
     if hasattr(value, "value") and not isinstance(value, (str, int, float, bool)):
         value = value.value
     if isinstance(value, (str, int, float, bool)):
@@ -219,8 +222,9 @@ def load_dag(document):
         return None
     version = document.get("version_id")
     digest = document.get("hash")
-    cached = DAG_CACHE.get(version)
+    cached = DAG_CACHE.pop(version, None)
     if cached is not None and cached[0] == digest:
+        DAG_CACHE[version] = cached
         return cached[1]
     data = document.get("data")
     if data is None:
@@ -228,7 +232,6 @@ def load_dag(document):
     from airflow.serialization.serialized_objects import DagSerialization
 
     dag = DagSerialization.from_dict(data)
-    DAG_CACHE.pop(version, None)
     DAG_CACHE[version] = (digest, dag)
     while len(DAG_CACHE) > DAG_CACHE_LIMIT:
         DAG_CACHE.pop(next(iter(DAG_CACHE)))
@@ -244,18 +247,27 @@ def build_ti(task, item, active):
         "region_id": uuid_or_none(item.get("region_id")),
         "region_index": int(item.get("region_index", -1)),
     }
-    if active:
-        ti = TaskInstance(task, **kwargs)
-    else:
-        import airflow.models.taskinstance as module
-
-        original = module.task_instance_mutation_hook
-        module.task_instance_mutation_hook = _noop
-        try:
+    # Deserialized tasks of one Dag share the default executor_config dict, and the hook of the
+    # constructor mutates it in place. Constructing over a private copy keeps every call
+    # independent: the baseline is always the pristine value and each instance keeps its own.
+    shared = task.executor_config
+    task.executor_config = copy.deepcopy(shared)
+    try:
+        if active:
             ti = TaskInstance(task, **kwargs)
-        finally:
-            module.task_instance_mutation_hook = original
+        else:
+            import airflow.models.taskinstance as module
+
+            original = module.task_instance_mutation_hook
+            module.task_instance_mutation_hook = _noop
+            try:
+                ti = TaskInstance(task, **kwargs)
+            finally:
+                module.task_instance_mutation_hook = original
+    finally:
+        task.executor_config = shared
     ti.id = uuid_or_none(item.get("id"))
+    ti.executor_config = copy.deepcopy(ti.executor_config)
     return ti
 
 
@@ -299,24 +311,34 @@ def build_run(payload, dag):
     return run
 
 
-def changes(baseline, final):
+def snapshot(ti):
+    """Encode now: a hook that mutates executor_config in place must not change the baseline."""
+    values = {}
+    for column in COLUMNS:
+        try:
+            values[column] = encode(column, getattr(ti, column, None))
+        except Exception:
+            values[column] = ("__unencodable__", repr(getattr(ti, column, None)))
+    for column in IDENTITY:
+        values[column] = _identity(getattr(ti, column, None))
+    return values
+
+
+def changes(before, final):
     out = {}
     for column in COLUMNS:
-        before = getattr(baseline, column, None)
-        after = getattr(final, column, None)
-        if _same(before, after):
+        after = encode(column, getattr(final, column, None))
+        if before[column] == after:
             continue
-        if column in IDENTITY:
+        out[column] = after
+    for column in IDENTITY:
+        if before[column] != _identity(getattr(final, column, None)):
             raise ValueError(f"task_instance_mutation_hook changed the identity column {column}")
-        out[column] = encode(column, after)
     return out
 
 
-def _same(before, after):
-    try:
-        return bool(before == after)
-    except Exception:
-        return before is after
+def _identity(value):
+    return None if value is None else str(value)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -341,6 +363,8 @@ def mutate(request):
         baseline.dag_run = run
         if mode == "refresh":
             apply_row(baseline, row)
+        # Before the hook: it may mutate values shared with the baseline in place.
+        before = snapshot(baseline)
         final = build_ti(task, item, active=mode in ("create", "mapped"))
         final.dag_run = run
         if mode == "refresh":
@@ -351,7 +375,7 @@ def mutate(request):
         else:
             task_instance_mutation_hook(final, dag_run=run)
             final.refresh_from_task(task, dag_run=run)
-        results.append({"id": item.get("id"), "changes": changes(baseline, final)})
+        results.append({"id": item.get("id"), "changes": changes(before, final)})
     return {"ok": True, "tis": results}
 
 
@@ -382,18 +406,22 @@ def main():
         line = line.strip()
         if not line:
             continue
+        request = json.loads(line)
         try:
-            response = handle(json.loads(line))
+            response = handle(request)
         except Exception as error:
             import traceback
 
             traceback.print_exc()
             response = {"ok": False, "error": {"type": type(error).__name__, "message": str(error)}}
+        # Echo the request id in both directions: the parent never pairs a stale answer.
+        response["id"] = request.get("id")
         try:
             emit(response)
         except Exception as error:
             emit(
                 {
+                    "id": request.get("id"),
                     "ok": False,
                     "error": {"type": type(error).__name__, "message": str(error)},
                 }
