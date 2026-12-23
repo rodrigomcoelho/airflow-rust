@@ -607,7 +607,8 @@ impl Triggerer {
             select t.id, t.classpath, t.kwargs,
                    (select extract(epoch from min(ti.trigger_timeout))::double precision
                       from task_instance ti
-                     where ti.trigger_id = t.id and ti.state = 'deferred') as timeout_at
+                     where ti.trigger_id = t.id and ti.state = 'deferred'
+                       and ti.working_set) as timeout_at
               from trigger t
              where t.triggerer_id = $1
                and (($2::text[] is null and t.queue is null) or t.queue = any($2::text[]))
@@ -2025,7 +2026,7 @@ async fn submit_failure(pool: &PgPool, job_id: i32, trigger_id: i32, traceback: 
                                               case when $2::text is null then null else jsonb_build_array($2::text) end),
                trigger_id = null,
                scheduled_dttm = now()
-         where trigger_id = $1 and state = 'deferred'
+         where trigger_id = $1 and state = 'deferred' and working_set
            and exists (select 1 from trigger t where t.id = $1 and t.triggerer_id = $3)
         "#,
     )
@@ -2158,10 +2159,10 @@ mod tests {
     #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
     async fn assignment_orders_sources_filters_queues_and_skips_locked_rows() {
         let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
-        let pool = sqlx::PgPool::connect(&dsn).await.expect("connect");
+        let scratch = ScratchDatabase::empty(&dsn).await;
+        let pool = &scratch.pool;
         sqlx::raw_sql(
             r#"
-            drop table if exists callback, asset_watcher, trigger, task_instance, job cascade;
             create table job (
                 id serial primary key, job_type text, end_date timestamptz,
                 latest_heartbeat timestamptz);
@@ -2183,7 +2184,7 @@ mod tests {
             insert into asset_watcher (trigger_id) values (3);
             "#,
         )
-        .execute(&pool)
+        .execute(pool)
         .await
         .expect("fixture");
 
@@ -2197,7 +2198,7 @@ mod tests {
                 .bind(None::<Vec<String>>)
                 .bind(false)
                 .bind(None::<String>)
-                .execute(&pool)
+                .execute(pool)
                 .await
                 .expect("assignment")
                 .rows_affected();
@@ -2206,7 +2207,7 @@ mod tests {
         assert_eq!(owners, [1, 1, 1]);
         let assigned: Vec<Option<i32>> =
             sqlx::query_scalar("select triggerer_id from trigger order by id")
-                .fetch_all(&pool)
+                .fetch_all(pool)
                 .await
                 .expect("owners");
         // The queued and team-scoped rows stay unassigned without their flags.
@@ -2220,12 +2221,12 @@ mod tests {
             .bind(Some(vec!["high".to_string()]))
             .bind(true)
             .bind(Some("t"))
-            .execute(&pool)
+            .execute(pool)
             .await
             .expect("filtered assignment");
         let queued: Option<i32> =
             sqlx::query_scalar("select triggerer_id from trigger where id = 4")
-                .fetch_one(&pool)
+                .fetch_one(pool)
                 .await
                 .expect("queued");
         assert_eq!(queued, Some(1));
@@ -2247,12 +2248,13 @@ mod tests {
             .bind(None::<Vec<String>>)
             .bind(false)
             .bind(None::<String>)
-            .execute(&pool)
+            .execute(pool)
             .await
             .expect("locked assignment")
             .rows_affected();
         assert_eq!(assigned, 0);
         tx.rollback().await.expect("rollback");
+        scratch.drop_db().await;
     }
 
     const TRIGGER_SEMANTICS: &str = include_str!("../tests/fixtures/trigger_semantics.json");
@@ -2375,7 +2377,8 @@ mod tests {
     }
 
     impl ScratchDatabase {
-        async fn new(dsn: &str) -> Self {
+        /// A new empty database: the DSN's own database is never touched.
+        async fn empty(dsn: &str) -> Self {
             let admin = sqlx::PgPool::connect(dsn).await.expect("connect");
             let name = format!("tr2_{}", uuid::Uuid::new_v4().simple());
             sqlx::raw_sql(sqlx::AssertSqlSafe(format!("create database {name}")))
@@ -2386,18 +2389,23 @@ mod tests {
             let pool = sqlx::PgPool::connect_with(options.database(&name))
                 .await
                 .expect("connect scratch database");
+            Self { admin, name, pool }
+        }
+
+        async fn new(dsn: &str) -> Self {
+            let scratch = Self::empty(dsn).await;
             let schema = format!(
                 "{}\nset search_path to public;\n",
                 include_str!("../../airflow-db/assets/schema.sql")
             );
             sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
-                .execute(&pool)
+                .execute(&scratch.pool)
                 .await
                 .expect("schema");
-            Self { admin, name, pool }
+            scratch
         }
 
-        async fn drop(self) {
+        async fn drop_db(self) {
             self.pool.close().await;
             sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "drop database if exists {} with (force)",
@@ -2654,7 +2662,7 @@ mod tests {
             .expect("triggers");
         assert!(left.is_empty(), "the retried trigger rows are deletable");
 
-        scratch.drop().await;
+        scratch.drop_db().await;
     }
 
     #[tokio::test]
