@@ -15,6 +15,17 @@ psql_q() {
   $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null
 }
 
+# A failed or cancelled step must not leave the worker down, the native scheduler running or
+# the executor override in place: later steps of the same job reuse this stack.
+cleanup() {
+  psql_q "update task_instance set executor = null
+          where dag_id = 'canary' and run_id = 'executors_starved' and executor = 'NoSuchExecutor'" \
+    >/dev/null 2>&1 || true
+  pkill -f "airflow-scheduler" 2>/dev/null || true
+  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
 dump() {
   psql_q "select run_id || '|' || task_id || '|' || coalesce(state, 'null') || '|' || try_number
           from task_instance
@@ -64,9 +75,3 @@ sleep 5
 
 dump > "/tmp/executors-$MODE.txt"
 cat "/tmp/executors-$MODE.txt"
-
-$COMPOSE start airflow-worker >/dev/null 2>&1 || true
-if [ "$MODE" = "--rust" ]; then
-  pkill -f "airflow-scheduler" 2>/dev/null || true
-  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
-fi
