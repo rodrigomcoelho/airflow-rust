@@ -119,9 +119,14 @@ pub fn get_hostname() -> Result<String, String> {
     match crate::get("core", "hostname_callable").as_deref() {
         None | Some("") | Some("airflow.utils.net.getfqdn") => Ok(fqdn().to_string()),
         Some("socket.gethostname") => Ok(hostname_short()),
-        Some("airflow.utils.net.get_host_ip_address") => host_ip_address()
-            .map(|ip| ip.to_string())
-            .ok_or_else(|| unloadable("airflow.utils.net.get_host_ip_address")),
+        Some("airflow.utils.net.get_host_ip_address") => {
+            host_ip_address().map(|ip| ip.to_string()).ok_or_else(|| {
+                format!(
+                    "socket.gaierror: the host name {:?} does not resolve to an address",
+                    fqdn()
+                )
+            })
+        }
         Some(path) => user_callable(path),
     }
 }
@@ -152,20 +157,45 @@ fn python() -> String {
 
 fn python_callable(path: &str) -> Result<String, String> {
     let (module, attribute) = path.rsplit_once('.').ok_or_else(|| unloadable(path))?;
+    // The value goes behind a marker: a module that prints on import must not become part of
+    // the host name.
+    let marker = "__hostname_callable__";
     let code = format!(
         "import importlib, sys\n\
          value = getattr(importlib.import_module({module:?}), {attribute:?})()\n\
-         sys.stdout.write(str(value))\n"
+         sys.stdout.write({marker:?} + str(value) + \"\\n\")\n"
     );
+    // `settings.prepare_syspath_for_config_and_plugins`: a callable usually lives in the
+    // Airflow config folder or in the plugins folder.
+    let mut paths = vec![crate::airflow_home().join("config")];
+    if let Some(plugins) = crate::get("core", "plugins_folder") {
+        paths.push(std::path::PathBuf::from(plugins));
+    }
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PYTHONPATH").unwrap_or_default(),
+    ));
+    let pythonpath = std::env::join_paths(paths).map_err(|_| unloadable(path))?;
     let output = std::process::Command::new(python())
         .arg("-c")
         .arg(code)
+        .env("PYTHONPATH", pythonpath)
         .output()
         .map_err(|_| unloadable(path))?;
     if !output.status.success() {
+        eprintln!(
+            "airflow-config: hostname_callable {path}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
         return Err(unloadable(path));
     }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix(marker))
+        .next_back()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     (!value.is_empty())
         .then_some(value)
         .ok_or_else(|| unloadable(path))
