@@ -135,17 +135,24 @@ wait_marker no-retry-run-1 90
 wait_ti_state no_retry failed 150
 printf 'no-retry: runs=%s task=failed\n' "$(count no-retry-run-)"
 
-# Success callback: 3.4.1 writes the TaskCallbackRequest, but the dag processor refuses to run
-# a success callback requested by a triggerer ("not a failure callback"), so prove the request:
-# one warning for cb_yes, none for cb_no, and the user callback never runs.
+# Success callback: 3.4.1 writes a callback request for a task with a success callback, then
+# refuses to run it ("not a failure callback"). The dag processor is stopped so the request
+# rows stay readable; starting it again proves the refusal and that the user callback never runs.
+$COMPOSE stop airflow-dag-processor > /dev/null
+trap '$COMPOSE start airflow-dag-processor > /dev/null 2>&1 || true' EXIT
 trigger_run callback
 wait_ti_state cb_yes success 120
 wait_ti_state cb_no success 120
-for _ in $(seq 1 60); do [ "$(dag_warning cb_yes)" -ge 1 ] && break; sleep 1; done
-printf 'callback: yes-request=%s no-request=%s marker=%s\n' \
-  "$(dag_warning cb_yes)" "$(dag_warning cb_no)" "$(count callback-cb-yes)"
+yes_request=$(psql_q "select count(*) from callback where data::text like '%cb_yes%'")
+no_request=$(psql_q "select count(*) from callback where data::text like '%cb_no%'")
+$COMPOSE start airflow-dag-processor > /dev/null
+trap - EXIT
+for _ in $(seq 1 90); do [ "$(dag_warning cb_yes)" -ge 1 ] && break; sleep 1; done
+printf 'callback: yes-request=%s no-request=%s warning=%s marker=%s\n' \
+  "$yes_request" "$no_request" "$(dag_warning cb_yes)" "$(count callback-cb-yes)"
+[ "$yes_request" = "1" ]
+[ "$no_request" = "0" ]
 [ "$(dag_warning cb_yes)" = "1" ]
-[ "$(dag_warning cb_no)" = "0" ]
 [ "$(count callback-cb-yes)" = "0" ]
 
 # Real callbacks: a failure event with no retries left runs on_failure_callback; a failure with
