@@ -46,7 +46,8 @@ impl StartTriggerArgs {
     }
 }
 
-/// A duration field in seconds: a bare number, or the `timedelta` envelope.
+/// A duration field in seconds: a bare number, or the `timedelta` envelope. A zero timeout
+/// never leaves the serializer (`serialized_objects.py:280,291`), so it is dropped here too.
 fn seconds(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number.as_f64().filter(|value| *value > 0.0),
