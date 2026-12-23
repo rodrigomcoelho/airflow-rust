@@ -26,7 +26,7 @@ done
 
 # The nightly workflow runs these groups as parallel jobs; it reads the grouping from
 # --groups, so a new step below joins one without editing the workflow.
-NIGHTLY_GROUPS=12
+NIGHTLY_GROUPS="${NIGHTLY_GROUPS:-12}"
 
 failures=()
 ran=0
@@ -34,7 +34,10 @@ names=()
 step() {
   local name="$1"
   if [ "$LIST_GROUPS" = "1" ]; then
-    names+=("$name")
+    # --groups --only narrows the printed groups like a run would.
+    if [ -z "$ONLY" ] || printf '%s\n' "$name" | grep -Eq -- "$ONLY"; then
+      names+=("$name")
+    fi
     return 0
   fi
   if [ -n "$ONLY" ] && ! printf '%s\n' "$name" | grep -Eq -- "$ONLY"; then

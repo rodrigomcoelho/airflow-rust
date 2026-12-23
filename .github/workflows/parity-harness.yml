@@ -172,7 +172,8 @@ jobs:
           PATTERN: ${{ matrix.entry.pattern }}
         run: |
           echo "tested commit: $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
-          bash harness/all.sh --only "$PATTERN" | tee -a "$GITHUB_STEP_SUMMARY"
+          # The summary is a different file in every step, so keep the output for the next one.
+          bash harness/all.sh --only "$PATTERN" | tee -a "$GITHUB_STEP_SUMMARY" /tmp/compare.log
 
       - name: Collect the logs
         if: always()
@@ -199,9 +200,9 @@ jobs:
       - name: Record the failed steps
         if: failure()
         run: |
-          grep -E '^FAILED: ' "$GITHUB_STEP_SUMMARY" > "failures-${{ strategy.job-index }}.txt" || true
+          grep -E '^FAILED: ' /tmp/compare.log > "failures-${{ strategy.job-index }}.txt" || true
           [ -s "failures-${{ strategy.job-index }}.txt" ] ||
-            echo "FAILED: ${{ matrix.entry.label }} (no step list)" > "failures-${{ strategy.job-index }}.txt"
+            echo "FAILED group ${{ matrix.entry.label }}" > "failures-${{ strategy.job-index }}.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -228,18 +229,33 @@ jobs:
 
       - name: Summarize the night
         env:
+          GH_TOKEN: ${{ github.token }}
           HARNESS_RESULT: ${{ needs.harness.result }}
         run: |
-          failed=$(cat failures/*.txt 2>/dev/null | sed -n 's/^FAILED: //p' | tr ' ' '\n' | grep -v '^$' | sort -u)
+          # A night without failures has no file to read: never let that end the step.
+          failed_steps=$(cat failures/*.txt 2>/dev/null | sed -n 's/^FAILED: //p' | tr ' ' '\n' | grep -v '^$' | sort -u || true)
+          failed_groups=$(cat failures/*.txt 2>/dev/null | sed -n 's/^FAILED group //p' | sort -u || true)
+          # A timed out or cancelled group never reaches its failure step; the run's jobs know.
+          not_succeeded=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | "\(.name): \(.conclusion)"' || true)
           {
             echo "## Nightly parity harness"
             echo
             echo "tested commit: $GITHUB_SHA"
             echo
-            if [ -n "$failed" ]; then
+            if [ -n "$failed_steps" ]; then
               echo "Failed steps:"
-              printf '%s\n' "$failed" | sed 's/^/- /'
-            else
+              printf '%s\n' "$failed_steps" | sed 's/^/- /'
+            fi
+            if [ -n "$failed_groups" ]; then
+              echo "Failed groups:"
+              printf '%s\n' "$failed_groups" | sed 's/^/- /'
+            fi
+            if [ -n "$not_succeeded" ]; then
+              echo "Jobs that did not succeed:"
+              printf '%s\n' "$not_succeeded" | sed 's/^/- /'
+            fi
+            if [ -z "$failed_steps$failed_groups$not_succeeded" ]; then
               echo "No failed steps recorded (harness result: $HARNESS_RESULT)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
