@@ -57,10 +57,15 @@ execution_canary() {
 triggerer_ab() {
   sh harness/triggerer/run.sh original > /tmp/suite-triggerer-original.txt &&
     sh harness/triggerer/run.sh --rust > /tmp/suite-triggerer-rust.txt &&
-    # The compose stack has one original triggerer, so this case has only a native result.
+    # Two documented differences: the compose stack has one original triggerer, and an SDK call
+    # in a trigger's constructor works only on the native side.
     grep -qx 'two-triggerers: a-runs=1 b-runs=1' /tmp/suite-triggerer-rust.txt &&
-    diff <(grep -v '^two-triggerers: ' /tmp/suite-triggerer-original.txt) \
-      <(grep -v '^two-triggerers: ' /tmp/suite-triggerer-rust.txt)
+    grep -qx 'sdk: .* init=yes .*' /tmp/suite-triggerer-rust.txt &&
+    diff <(comparable_triggerer /tmp/suite-triggerer-original.txt) \
+      <(comparable_triggerer /tmp/suite-triggerer-rust.txt)
+}
+comparable_triggerer() {
+  sed -e '/^two-triggerers: /d' -e '/^sdk: /s/ init=[a-z]*//' "$1"
 }
 scheduler_canary() {
   sh harness/scheduler/run.sh http://localhost:8080 > /tmp/suite-scheduler-canary.txt &&
