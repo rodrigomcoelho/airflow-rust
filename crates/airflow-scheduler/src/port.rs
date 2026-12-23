@@ -126,6 +126,8 @@ pub enum SchedulerError {
     Publish(airflow_executor::PublishError),
     /// A task's executor config could not be decoded while creating its run's task instances.
     ExecutorConfig(String),
+    /// A configuration value the scheduler cannot run with.
+    Config(String),
 }
 
 impl std::fmt::Display for SchedulerError {
@@ -136,6 +138,7 @@ impl std::fmt::Display for SchedulerError {
             SchedulerError::Workload(err) => write!(f, "workload token: {err}"),
             SchedulerError::Publish(err) => write!(f, "publish: {err}"),
             SchedulerError::ExecutorConfig(message) => write!(f, "executor config: {message}"),
+            SchedulerError::Config(message) => write!(f, "{message}"),
         }
     }
 }
@@ -197,8 +200,8 @@ impl SchedulerConfig {
                 .filter(|value| *value > 0.0)
                 .unwrap_or(fallback)
         };
-        // Limits where 0 is meaningful: `core.parallelism = 0` runs nothing and
-        // `[scheduler] max_tis_per_query = 0` means the free slots (`SJR:1347-1352`).
+        // Limits where 0 is meaningful: `[scheduler] max_tis_per_query = 0` means the free
+        // slots (`SJR:1347-1352`), and `core.parallelism` is validated at start.
         let count = |section: &str, key: &str, fallback: i64| {
             airflow_config::get(section, key)
                 .and_then(|value| value.trim().parse::<i64>().ok())
@@ -356,6 +359,19 @@ pub struct Scheduler {
     /// Pool warnings already printed, so a pool that can never run is reported when its line
     /// changes instead of once per pass.
     pub(crate) warned_pool_lines: std::sync::Mutex<HashSet<String>>,
+    /// When the pool warning summary last ran: it reads every scheduled row.
+    last_pool_warning: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+/// `BaseExecutor.__init__` (`base_executor.py:346-347`): a scheduler with no slot must refuse to
+/// start instead of running and queueing nothing for ever.
+fn validate_parallelism(parallel_slots: i64) -> Result<(), SchedulerError> {
+    if parallel_slots <= 0 {
+        return Err(SchedulerError::Config(
+            "parallelism is set to 0 or lower".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// The latest version of a Dag and its hash. `serialized_dag` keeps one row per Dag version,
@@ -714,6 +730,7 @@ fn scheduled_run_id(
 
 impl Scheduler {
     pub async fn start(config: SchedulerConfig) -> Result<Self, SchedulerError> {
+        validate_parallelism(config.parallel_slots)?;
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| SchedulerError::Database(sqlx::Error::PoolClosed))?;
@@ -769,6 +786,7 @@ impl Scheduler {
             run_failures: std::sync::Mutex::new(HashMap::new()),
             effective: std::sync::Mutex::new(HashMap::new()),
             warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
+            last_pool_warning: std::sync::Mutex::new(None),
         };
         let _ = scheduler.adopt_or_reset_orphaned_tasks().await?;
         Ok(scheduler)
@@ -2160,6 +2178,15 @@ mod tests {
                 .expect("callbacks");
         assert_eq!(callbacks, 1);
         scheduler.complete().await.expect("job complete");
+    }
+
+    #[test]
+    fn a_scheduler_with_no_parallelism_refuses_to_start() {
+        assert!(super::validate_parallelism(1).is_ok());
+        for slots in [0, -1] {
+            let err = super::validate_parallelism(slots).unwrap_err();
+            assert_eq!(err.to_string(), "parallelism is set to 0 or lower");
+        }
     }
 
     #[test]

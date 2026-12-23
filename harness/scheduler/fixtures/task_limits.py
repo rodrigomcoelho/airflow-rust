@@ -8,8 +8,8 @@ START = datetime(2026, 1, 1)
 # Every Dag below gets its run and instance states set by harness/scheduler/task-limits.sh;
 # this file only has to exist so the serialized Dag carries the limits.
 
-# 16 high-priority tasks in a pool with no open slot, then 4 in a free pool: without the
-# starvation loop nothing is queued at all.
+# 16 high-priority tasks in a pool with no open slot next to 4 in a free pool: the blocked
+# ones must not take the batch.
 with DAG("sc3_starve", schedule=None, start_date=START, max_active_tasks=32):
     for i in range(1, 21):
         BashOperator(task_id=f"t{i:02d}", bash_command="true")
@@ -43,3 +43,12 @@ with DAG("sc3_task_run", schedule=None, start_date=START):
 # A paused Dag with scheduled instances is never queued.
 with DAG("sc3_paused", schedule=None, start_date=START):
     BashOperator(task_id="parked", bash_command="true")
+
+# The starvation loop: max_tis (16) higher-priority instances of one task, blocked by its
+# max_active_tis_per_dag = 1 (one already running), must not hide another Dag's work.
+with DAG("sc3_loop", schedule=None, start_date=START, max_active_tasks=32):
+    BashOperator(task_id="blocked", bash_command="true", max_active_tis_per_dag=1)
+
+with DAG("sc3_loop_other", schedule=None, start_date=START):
+    for i in range(1, 5):
+        BashOperator(task_id=f"o{i}", bash_command="true")

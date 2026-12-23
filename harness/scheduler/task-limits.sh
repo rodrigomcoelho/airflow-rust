@@ -26,7 +26,9 @@ sc3_dagrun|run_b
 sc3_task_dag|run_a
 sc3_task_dag|run_b
 sc3_task_run|run_1
-sc3_paused|run_1'
+sc3_paused|run_1
+sc3_loop|run_1
+sc3_loop_other|run_1'
 
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 redis_cli() { $COMPOSE exec -T redis redis-cli -n 0 --raw "$@" < /dev/null | tr -d '\r'; }
@@ -53,10 +55,10 @@ wait_parsed() {
   local seen=""
   for _ in $(seq 1 150); do
     seen=$(psql_q "select count(*) from dag where dag_id like 'sc3\_%'")
-    [ "$seen" = "8" ] && return 0
+    [ "$seen" = "10" ] && return 0
     sleep 2
   done
-  echo "the dag-processor parsed $seen of 8 SC3 corpus Dags" >&2
+  echo "the dag-processor parsed $seen of 10 SC3 corpus Dags" >&2
   psql_q "select filename || ': ' || stacktrace from import_error" >&2 || true
   return 1
 }
@@ -72,10 +74,10 @@ wait_instances() {
   local runs=""
   for _ in $(seq 1 90); do
     runs=$(psql_q "select count(distinct dag_id || '|' || run_id) from task_instance where dag_id like 'sc3\_%'")
-    [ "$runs" = "10" ] && return 0
+    [ "$runs" = "12" ] && return 0
     sleep 2
   done
-  echo "the scheduler created instances for $runs of 10 runs" >&2
+  echo "the scheduler created instances for $runs of 12 runs" >&2
   return 1
 }
 
@@ -155,12 +157,29 @@ set_states() {
     update task_instance set region_index = 0, state = 'running'
      where dag_id = 'sc3_task_run' and region_index = -1;
 
+    -- sc3_loop: nineteen scheduled regions of a task with max_active_tis_per_dag = 1 plus
+    -- one running region. max_tis is 16, so the first query only sees them; the free tasks
+    -- of sc3_loop_other can only be queued by a second query.
+    insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
+                               try_number, max_tries, pool, pool_slots, queue, state,
+                               working_set, priority_weight, dag_version_id)
+    select gen_random_uuid(), task_id, dag_id, run_id, region_id, i, try_number, max_tries,
+           pool, pool_slots, queue, 'scheduled', true, 100, dag_version_id
+      from task_instance, generate_series(1, 19) i
+     where dag_id = 'sc3_loop' and region_index = -1;
+    update task_instance set region_index = 0, state = 'running'
+     where dag_id = 'sc3_loop' and region_index = -1;
+    update task_instance set state = 'scheduled', priority_weight = 1
+     where dag_id = 'sc3_loop_other';
+
     update dag set is_paused = true where dag_id = 'sc3_paused';
   " >/dev/null
 }
 
 prepare() {
   sh scripts/db-reset.sh >/dev/null
+  # No worker: queued instances must stay queued, and nothing runs behind the setup.
+  $COMPOSE stop airflow-worker airflow-triggerer >/dev/null
   wait_parsed
   psql_q "update dag set is_paused = true where dag_id not like 'sc3\_%';
           update dag set is_paused = false where dag_id like 'sc3\_%'" >/dev/null
@@ -174,7 +193,7 @@ prepare() {
   # starts from the designed states, so this pass is only preparation.
   $COMPOSE start airflow-scheduler >/dev/null
   wait_instances
-  $COMPOSE stop airflow-scheduler airflow-worker airflow-triggerer >/dev/null
+  $COMPOSE stop airflow-scheduler >/dev/null
   set_states
   redis_cli FLUSHDB >/dev/null
 }
@@ -245,7 +264,9 @@ for line in \
   'sc3_dagrun|run_b|only|-1|queued' \
   'sc3_task_dag|run_b|limited|-1|scheduled' \
   'sc3_task_run|run_1|limited|1|scheduled' \
-  'sc3_paused|run_1|parked|-1|scheduled'; do
+  'sc3_paused|run_1|parked|-1|scheduled' \
+  'sc3_loop|run_1|blocked|1|scheduled' \
+  'sc3_loop_other|run_1|o1|-1|queued'; do
   grep -qx "$line" "$WORK/side-reference" || { echo "missing expected line: $line" >&2; exit 1; }
 done
 echo "SC3 TASK LIMITS MATCH ($(wc -l < "$WORK/side-reference" | tr -d ' ') instances)"

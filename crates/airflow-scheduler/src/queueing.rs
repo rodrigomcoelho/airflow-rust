@@ -471,7 +471,6 @@ async fn queue_candidates(
                ti.context_carrier, ti.state,
                d.relative_fileloc, d.bundle_name, d.max_active_tasks,
                d.has_task_concurrency_limits,
-               dr.context_carrier as run_carrier,
                dr.bundle_version as run_bundle_version,
                dv.version_data as created_version_data,
                dv.bundle_version as created_bundle_version,
@@ -680,17 +679,29 @@ impl Scheduler {
             }
         }
 
-        let lines = unqueueable_pool_warnings(tx).await?;
-        let mut warned = self
-            .warned_pool_lines
+        // The summary reads every scheduled row, so it runs at most once a minute, and a
+        // line is printed only when the set changes, never once per pass.
+        let due = self
+            .last_pool_warning
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for line in &lines {
-            if !warned.contains(line) {
-                eprintln!("airflow-scheduler: {line}");
+            .map(|last| last.is_none_or(|at| at.elapsed().as_secs() >= 60))
+            .unwrap_or(true);
+        if due {
+            let lines = unqueueable_pool_warnings(tx).await?;
+            let mut warned = self
+                .warned_pool_lines
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for line in &lines {
+                if !warned.contains(line) {
+                    eprintln!("airflow-scheduler: {line}");
+                }
+            }
+            *warned = lines.into_iter().collect();
+            if let Ok(mut last) = self.last_pool_warning.lock() {
+                *last = Some(std::time::Instant::now());
             }
         }
-        *warned = lines.into_iter().collect();
         Ok(Some(selected))
     }
 
@@ -1021,6 +1032,7 @@ mod tests {
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
             warned_pool_lines: Mutex::new(HashSet::new()),
+            last_pool_warning: Mutex::new(None),
         }
     }
 
@@ -1041,7 +1053,8 @@ mod tests {
             insert into slot_pool (pool, slots, description, include_deferred, team_name)
             values ('default_pool', 8, '', false, null),
                    ('deferred_pool', 4, '', true, null),
-                   ('plain_pool', 4, '', false, null);
+                   ('plain_pool', 4, '', false, null),
+                   ('loop_pool', 8, '', false, null);
             insert into job (id, dag_id, state, job_type, start_date, latest_heartbeat,
                              executor_class, hostname, unixname)
             values (101, null, 'running', 'SchedulerJob', now(), now(), 'x', 'h', 'u'),
@@ -1062,15 +1075,21 @@ mod tests {
               ('task_limits', false, false, false, false, 'dags-folder', '/dags/d.py',
                'airflow.timetables.simple.NullTimetable', '[]', 16, 16, 0, true, false, false, false),
               ('missing_version', false, false, false, false, 'dags-folder', '/dags/d.py',
-               'airflow.timetables.simple.NullTimetable', '[]', 16, 16, 0, true, false, false, false);
+               'airflow.timetables.simple.NullTimetable', '[]', 16, 16, 0, true, false, false, false),
+              ('loop', false, false, false, false, 'dags-folder', '/dags/d.py',
+               'airflow.timetables.simple.NullTimetable', '[]', 32, 16, 0, true, false, false, false);
 
             insert into dag_version (id, version_number, dag_id, bundle_name, created_at, last_updated)
             values ('00000000-0000-4000-8000-000000000001'::uuid, 1, 'task_limits', 'dags-folder', now(), now()),
-                   ('00000000-0000-4000-8000-000000000002'::uuid, 1, 'missing_version', 'dags-folder', now(), now());
+                   ('00000000-0000-4000-8000-000000000002'::uuid, 1, 'missing_version', 'dags-folder', now(), now()),
+                   ('00000000-0000-4000-8000-000000000003'::uuid, 1, 'loop', 'dags-folder', now(), now());
             insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash, dag_version_id)
             values (gen_random_uuid(), 'task_limits',
                     '{"dag": {"tasks": [{"__var": {"task_id": "per_dag", "max_active_tis_per_dag": 1}}, {"__var": {"task_id": "per_run", "max_active_tis_per_dagrun": 1}}, {"__var": {"task_id": "free"}}]}}',
-                    now(), now(), 'hash1', '00000000-0000-4000-8000-000000000001'::uuid);
+                    now(), now(), 'hash1', '00000000-0000-4000-8000-000000000001'::uuid),
+                   (gen_random_uuid(), 'loop',
+                    '{"dag": {"tasks": [{"__var": {"task_id": "blocked", "max_active_tis_per_dag": 1}}]}}',
+                    now(), now(), 'hash3', '00000000-0000-4000-8000-000000000003'::uuid);
 
             insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date,
                                  created_dag_version_id)
@@ -1085,7 +1104,9 @@ mod tests {
               (nextval('dag_run_id_seq'), 'task_limits', 'run_b', 'manual', now(), 'running', '2026-01-02',
                '00000000-0000-4000-8000-000000000001'::uuid),
               (nextval('dag_run_id_seq'), 'missing_version', 'run_1', 'manual', now(), 'running', '2026-01-01',
-               '00000000-0000-4000-8000-000000000002'::uuid);
+               '00000000-0000-4000-8000-000000000002'::uuid),
+              (nextval('dag_run_id_seq'), 'loop', 'run_1', 'manual', now(), 'running', '2025-12-31',
+               '00000000-0000-4000-8000-000000000003'::uuid);
 
             insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
                                        try_number, max_tries, pool, pool_slots, queue, state,
@@ -1112,6 +1133,22 @@ mod tests {
               -- deferred: counted only by an include_deferred pool.
               ('00000000-0000-4000-8000-000000000114'::uuid, 'parked', 'run_cap', 'run_a', '00000000-0000-0000-0000-000000000000'::uuid, 2, 1, 0, 'deferred_pool', 3, 'default', 'deferred', true, 0, 101),
               ('00000000-0000-4000-8000-000000000115'::uuid, 'parked', 'run_cap', 'run_a', '00000000-0000-0000-0000-000000000000'::uuid, 3, 1, 0, 'plain_pool', 3, 'default', 'deferred', true, 0, 101);
+            -- Twenty blocked instances of one task (limit 1, one already running) at a higher
+            -- priority than everything else: max_tis is 16, so a single query examines only
+            -- them and the loop has to starve the task before the others can be selected.
+            insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
+                                       try_number, max_tries, pool, pool_slots, queue, state,
+                                       working_set, priority_weight)
+            select gen_random_uuid(), 'blocked', 'loop', 'run_1',
+                   '00000000-0000-0000-0000-000000000000'::uuid, i, 1, 0, 'loop_pool', 1,
+                   'default', 'scheduled', true, 100
+            from generate_series(0, 19) i;
+            insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
+                                       try_number, max_tries, pool, pool_slots, queue, state,
+                                       working_set, priority_weight)
+            values (gen_random_uuid(), 'blocked', 'loop', 'run_1',
+                    '00000000-0000-0000-0000-000000000000'::uuid, 20, 1, 0, 'loop_pool', 1,
+                    'default', 'running', true, 100);
             -- every instance of a real run carries a Dag version.
             update task_instance set dag_version_id = '00000000-0000-4000-8000-000000000001'::uuid;
             "#,
