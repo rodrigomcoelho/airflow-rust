@@ -144,9 +144,30 @@ struct LoginClaims<'a> {
 }
 
 fn configured_audience(default: &str) -> String {
-    airflow_config::get("api_auth", "jwt_audience")
-        .filter(|value| !value.is_empty())
+    audiences("api_auth", default)
+        .into_iter()
+        .next()
         .unwrap_or_else(|| default.to_string())
+}
+
+/// A comma-separated audience setting as the list `conf.get_mandatory_list_value` returns
+/// (`execution_api/app.py:78-93`): the validator accepts any of them, the generator mints the
+/// first.
+pub fn audiences(section: &str, default: &str) -> Vec<String> {
+    let configured = airflow_config::get(section, "jwt_audience").filter(|value| !value.is_empty());
+    let list: Vec<String> = configured
+        .as_deref()
+        .unwrap_or(default)
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect();
+    if list.is_empty() {
+        vec![default.to_string()]
+    } else {
+        list
+    }
 }
 
 /// `FabAuthManager.generate_jwt` (`base_auth_manager.py:189-200`): HS512 with
@@ -216,6 +237,20 @@ pub fn verify_execution(token: &str) -> Result<Claims, AuthError> {
     verify_with(token, "execution_api", EXECUTION_AUDIENCE, false)
 }
 
+/// 3.4.1 can validate with `[api_auth] jwt_private_key_path` or `trusted_jwks_url`
+/// (`auth/tokens.py:599-620`); this port only has the HS512 secret path. Say so at start instead
+/// of failing every request as an invalid token.
+pub fn warn_unsupported_key_config() {
+    for key in ["jwt_private_key_path", "trusted_jwks_url"] {
+        if airflow_config::get("api_auth", key).is_some_and(|value| !value.trim().is_empty()) {
+            eprintln!(
+                "airflow-auth: [api_auth] {key} is not supported by this build; \
+                 execution tokens are validated with jwt_secret only"
+            );
+        }
+    }
+}
+
 fn verify_with(
     token: &str,
     section: &str,
@@ -224,9 +259,7 @@ fn verify_with(
 ) -> Result<Claims, AuthError> {
     let secret =
         airflow_config::secret("api_auth", "jwt_secret").ok_or(AuthError::MissingSecret)?;
-    let audience = airflow_config::get(section, "jwt_audience")
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| default_audience.into());
+    let audience = audiences(section, default_audience);
 
     // `[api_auth] jwt_leeway` (template default 10 s): PyJWT applies it to `exp`, `iat` and `nbf`
     // (`auth/tokens.py:288,342`), which is what lets the scheduler in a container mint a workload
@@ -244,7 +277,8 @@ fn verify_with(
     }
     let mut validation = Validation::new(Algorithm::HS512);
     validation.set_required_spec_claims(&required);
-    validation.set_audience(&[audience.as_str()]);
+    let expected: Vec<&str> = audience.iter().map(String::as_str).collect();
+    validation.set_audience(&expected);
     validation.validate_exp = true;
     validation.leeway = leeway;
     if let Some(issuer) = issuer {
@@ -265,7 +299,10 @@ fn verify_with(
         jsonwebtoken::get_current_timestamp() as i64,
         leeway as i64,
     )?;
-    if !audience_matches(&claims.aud, &audience) {
+    if !audience
+        .iter()
+        .any(|expected| audience_matches(&claims.aud, expected))
+    {
         return Err(AuthError::Invalid("invalid audience".into()));
     }
 
@@ -328,6 +365,40 @@ mod tests {
             login_token_with_ttl("1", 0, 0, 600),
             Err(AuthError::MissingSecret)
         );
+    }
+
+    #[test]
+    fn execution_accepts_every_configured_audience() {
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        unsafe {
+            std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "unit-test-jwt-secret");
+            std::env::set_var(
+                "AIRFLOW__EXECUTION_API__JWT_AUDIENCE",
+                "first-audience, second-audience",
+            );
+        }
+        assert_eq!(
+            audiences("execution_api", "default"),
+            ["first-audience", "second-audience"]
+        );
+        let now = jsonwebtoken::get_current_timestamp() as i64;
+        let header = jsonwebtoken::Header::new(Algorithm::HS512);
+        let encode = |aud: &str| {
+            jsonwebtoken::encode(
+                &header,
+                &serde_json::json!({
+                    "sub": "1",
+                    "exp": now + 600,
+                    "iat": now,
+                    "aud": aud,
+                }),
+                &jsonwebtoken::EncodingKey::from_secret(b"unit-test-jwt-secret").expect("key"),
+            )
+            .expect("encodes")
+        };
+        assert!(verify_execution(&encode("first-audience")).is_ok());
+        assert!(verify_execution(&encode("second-audience")).is_ok());
+        assert!(verify_execution(&encode("third-audience")).is_err());
     }
 
     #[test]
