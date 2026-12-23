@@ -1,14 +1,19 @@
 //! A corrupt compressed `serialized_dag` row must not fail the scheduler loop or damage runs.
-//! Needs a migrated scratch database in `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN`.
+//! Needs a PostgreSQL server in `AIRFLOW_SCHEDULER_DSN`; the test creates and drops its own
+//! scratch database, so the configured installation is never touched.
 
+use airflow_db::scratch::ScratchDatabase;
 use airflow_scheduler::{Scheduler, SchedulerConfig};
-use sqlx::PgPool;
 
 #[tokio::test]
-#[ignore = "needs a migrated scratch database in AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
 async fn scheduler_skips_unreadable_serialized_dag() {
-    let dsn = airflow_db::database_url();
-    let pool = PgPool::connect(&dsn).await.expect("connect");
+    let server = std::env::var("AIRFLOW_SCHEDULER_DSN")
+        .expect("AIRFLOW_SCHEDULER_DSN (a PostgreSQL server, never the Airflow installation DSN)");
+    let scratch = ScratchDatabase::migrated(&server).await;
+    // The scheduler connects through `airflow_db::pool()`, which reads this setting.
+    unsafe { std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn()) };
+    let pool = scratch.pool().clone();
     sqlx::query("truncate dag cascade")
         .execute(&pool)
         .await
@@ -82,7 +87,6 @@ async fn scheduler_skips_unreadable_serialized_dag() {
     .execute(&pool)
     .await
     .expect("ti");
-    drop(pool);
 
     let mut config = SchedulerConfig::from_config();
     config.redis_url = String::new();
@@ -90,9 +94,8 @@ async fn scheduler_skips_unreadable_serialized_dag() {
     scheduler.run_once().await.expect("scheduler loop");
     let _ = scheduler.complete().await;
 
-    let pool = PgPool::connect(&dsn).await.expect("connect");
     let runs: i64 = sqlx::query_scalar("select count(*) from dag_run where dag_id = 'sched_bad'")
-        .fetch_one(&pool)
+        .fetch_one(scratch.pool())
         .await
         .expect("runs");
     assert_eq!(
@@ -102,7 +105,7 @@ async fn scheduler_skips_unreadable_serialized_dag() {
     let state: Option<String> = sqlx::query_scalar(
         "select state from task_instance where id = '00000000-0000-4000-8000-000000000013'::uuid",
     )
-    .fetch_one(&pool)
+    .fetch_one(scratch.pool())
     .await
     .expect("ti");
     assert_eq!(state.as_deref(), Some("success"));
