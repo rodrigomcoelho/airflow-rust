@@ -21,3 +21,4 @@ airflow-fernet = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+tokio = { workspace = true, features = ["time"] }

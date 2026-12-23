@@ -2,6 +2,7 @@
 
 pub mod compressed;
 pub mod port;
+pub mod upgrade;
 
 pub use compressed::{
     MAX_DECOMPRESSED_BYTES, decode_compressed_payload, decompress_serialized_dags,
@@ -10,3 +11,4 @@ pub use port::{
     HealthResponse, Migrate, ResetOutcome, configured_dsn, database_url, health, mask_dsn, migrate,
     migrate_banner, migrate_done_line, pool, reset, revoke, revoked, sync_fab_permissions,
 };
+pub use upgrade::MigrateError;

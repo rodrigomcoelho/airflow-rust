@@ -45,7 +45,7 @@ pub struct Refresh {
 pub enum ExecutionError {
     NotFound(Value),
     Conflict(Value),
-    Forbidden(String),
+    Forbidden(Value),
     Gone(Value),
     BadRequest(String),
     /// A 422 whose `detail` is a JSON value (Pydantic's error list or the `{reason, message}` body).
@@ -96,8 +96,8 @@ impl ExecutionError {
                 eprintln!("airflow-execution: {message}");
                 json!({ "detail": "Internal Server Error" }).to_string()
             }
-            ExecutionError::Forbidden(message)
-            | ExecutionError::BadRequest(message)
+            ExecutionError::Forbidden(detail) => json!({ "detail": detail }).to_string(),
+            ExecutionError::BadRequest(message)
             | ExecutionError::Unprocessable(message)
             | ExecutionError::NotPorted(message) => json!({ "detail": message }).to_string(),
             // Same rule as `Internal`: the cause stays in the log, not in the worker's response.
@@ -239,9 +239,9 @@ pub async fn run_task_instance(
     api_version: &str,
 ) -> Result<RunContext, ExecutionError> {
     if scope != "workload" && scope != "execution" {
-        return Err(ExecutionError::Forbidden(format!(
+        return Err(ExecutionError::Forbidden(serde_json::json!(format!(
             "Scope '{scope}' is not allowed for this endpoint"
-        )));
+        ))));
     }
     if payload.state != "running" {
         return Err(ExecutionError::BadRequest(format!(
@@ -569,9 +569,9 @@ pub async fn update_state(
 ) -> Result<StateOutcome, ExecutionError> {
     // Only `/run` opts into workload tokens (`task_instances.py:138`).
     if scope != "execution" {
-        return Err(ExecutionError::Forbidden(format!(
+        return Err(ExecutionError::Forbidden(serde_json::json!(format!(
             "Scope '{scope}' is not allowed for this endpoint"
-        )));
+        ))));
     }
     let Some(state) = body.get("state").and_then(Value::as_str) else {
         return Err(ExecutionError::BadRequest("state is required".to_string()));

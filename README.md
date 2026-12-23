@@ -23,7 +23,7 @@ decisions and accepted gaps are in [`docs/MAP.md`](docs/MAP.md) and [`docs/DECIS
 | Part | Implementation |
 | --- | --- |
 | api-server (API v2, UI, `/execution/`, auth) | Rust front door; the Python api-server runs in the container as the fallback for routes outside the recorded corpus |
-| scheduler | Rust |
+| scheduler | Rust (SC1: core state; gaps in `docs/FUNCTIONAL_GAPS_SCHEDULER.md`) |
 | dag-processor | Rust manager; a CPython child imports and parses DAG files |
 | worker | Rust worker; a CPython child runs each task |
 | triggerer | Rust manager; a CPython child runs each trigger |
@@ -281,6 +281,21 @@ docker compose run --rm airflow-cli airflow dags list
 development checkout, unported subcommands are routed to the Python CLI of the reference stack; the
 packaged stack implements the commands above.
 
+## Scheduler
+
+The native scheduler covers the subset inventoried in
+[`docs/FUNCTIONAL_GAPS_SCHEDULER.md`](docs/FUNCTIONAL_GAPS_SCHEDULER.md); a Dag feature it cannot
+run yet leaves a `scheduler unsupported feature` row in `dag_warning` instead of failing silently.
+To run the reference 3.4.1 scheduler instead, stop the native one and start the reference service
+of the stack (development checkout):
+
+```bash
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml up -d airflow-scheduler
+```
+
+`scripts/run-original-stack.sh` starts the whole reference stack the same way; delete the
+`scheduler unsupported feature` warnings first (see `docs/FUNCTIONAL_GAPS_SCHEDULER.md`).
+
 ## Troubleshooting
 
 - **Port 8080 busy** — it is the reference stack; stop it first (project `airflow-original`).
@@ -289,7 +304,7 @@ packaged stack implements the commands above.
 - **Variables/connections fail to save** — `FERNET_KEY` is empty or invalid in `.env`.
 - **First `up` is slow** — the image is large; the first pull depends on your network. A local build
   also compiles the Rust binaries in release.
-- **Permissions denied on `dags/`/`logs/` (Linux)** — set `AIRFLOW_UID` in `.env` to `id -u`.
+- **Permission denied on `dags/`/`logs/` (Linux)** — set `AIRFLOW_UID` in `.env` to `id -u`.
 - **Task stays queued** — tasks are routed to their own `queue` (as in Airflow), so a worker must
   listen to that queue. Start one with `airflow celery worker -q my_queue` (comma-separated for
   several, e.g. `-q default,my_queue`) or use `airflow-worker -q my_queue`; with no flag the worker

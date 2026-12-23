@@ -26,6 +26,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The assemble-image action decides in shell which build artifacts belong to an attempt.
+      - name: Test the assemble-image artifact choice
+        run: bash .github/actions/assemble-image/test.sh
+
       # The toolchain the Dockerfile builds with; clippy and rustfmt match the compiler.
       - name: Install the Rust toolchain
         run: |

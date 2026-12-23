@@ -765,6 +765,15 @@ fn path_int_error(name: &str, input: &str) -> Response {
         .into_response()
 }
 
+/// `has_xcom_access` (`routes/xcoms.py:74-139`), the dependency every XCom route runs before its
+/// own validation: the requester task and the target Dag, scoped by team in multi-team mode.
+async fn xcom_access(app: &App, sub: &str, dag_id: &str, write: bool) -> Result<(), Response> {
+    let id = uuid::Uuid::parse_str(sub).unwrap_or(uuid::Uuid::nil());
+    crate::team::check_xcom_access(app.pool, id, dag_id, write)
+        .await
+        .map_err(execution_error)
+}
+
 async fn get_xcom(
     State(app): State<std::sync::Arc<App>>,
     Path((dag_id, run_id, task_id, key)): Path<(String, String, String, String)>,
@@ -779,6 +788,9 @@ async fn get_xcom(
     let Some(sub) = claims.sub.as_deref() else {
         return unauthorized();
     };
+    if let Err(response) = xcom_access(&app, sub, &dag_id, false).await {
+        return response;
+    }
     // `IdentifyArchivedTaskStateUpdates` starts at the 2026-10-30 API version.
     let identify_archived = api_version.0 >= "2026-10-30";
     // `{key:path}` swallows the static `/slice` and `/item/{offset}` suffixes, so the handler
@@ -864,7 +876,14 @@ async fn head_xcom(
     Query(query): Query<XcomHeadQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let Some(sub) = claims.sub.as_deref() else {
+        return unauthorized();
+    };
+    if let Err(response) = xcom_access(&app, sub, &dag_id, false).await {
         return response;
     }
     match crate::head_xcom(
@@ -905,12 +924,16 @@ async fn set_xcom(
         Ok(claims) => claims,
         Err(response) => return response,
     };
+    let Some(sub) = claims.sub.as_deref() else {
+        return unauthorized();
+    };
+    // The reference's router dependency runs before the body is validated.
+    if let Err(response) = xcom_access(&app, sub, &dag_id, true).await {
+        return response;
+    }
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(err) => return (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response(),
-    };
-    let Some(sub) = claims.sub.as_deref() else {
-        return unauthorized();
     };
     // FastAPI validates `mapped_length: int | None = Query(ge=0)` before the route runs.
     if let Some(length) = query.mapped_length
@@ -1453,9 +1476,10 @@ async fn get_previous_ti(
     headers: HeaderMap,
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
     let mut logical_date = None;
     let mut map_index = -1;
     let mut state = None;
@@ -1480,6 +1504,10 @@ async fn get_previous_ti(
         logical_date,
         map_index,
         state.as_deref(),
+        claims
+            .sub
+            .as_deref()
+            .and_then(|sub| uuid::Uuid::parse_str(sub).ok()),
     )
     .await
     {
@@ -1544,6 +1572,9 @@ async fn remove_xcom(
     let Some(token_id) = claims.sub else {
         return unauthorized();
     };
+    if let Err(response) = xcom_access(&app, &token_id, &dag_id, true).await {
+        return response;
+    }
     match remove_xcom_value(
         app.pool,
         &token_id,
