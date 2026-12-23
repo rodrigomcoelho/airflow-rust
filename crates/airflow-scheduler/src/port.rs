@@ -281,6 +281,90 @@ pub struct Scheduler {
     effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
 }
 
+/// The latest version of a Dag and its hash. `serialized_dag` keeps one row per Dag version,
+/// so a read must order by `dag_version.version_number` (3.4.1 `DagVersion.get_latest_version`)
+/// and never filter by `dag_id` alone.
+async fn latest_dag_version<'e, E>(
+    executor: E,
+    dag_id: &str,
+) -> Result<Option<(String, String)>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query(
+        r#"
+        select s.dag_version_id::text as version, s.dag_hash
+          from serialized_dag s
+          join dag_version v on v.id = s.dag_version_id
+         where s.dag_id = $1
+         order by v.version_number desc
+         limit 1
+        "#,
+    )
+    .bind(dag_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|row| (row.get("version"), row.get("dag_hash"))))
+}
+
+/// The stored document of one Dag version, read by `dag_version_id`, decoding the compressed
+/// form (`[core] compress_serialized_dags` leaves `data` JSON null).
+async fn dag_version_document<'e, E>(
+    executor: E,
+    version: &str,
+) -> Result<Option<Value>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let row = sqlx::query(
+        "select data, data_compressed from serialized_dag where dag_version_id = $1::uuid",
+    )
+    .bind(version)
+    .fetch_optional(executor)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored: Option<Value> = row.try_get("data")?;
+    let data = match stored.filter(|value| !value.is_null()) {
+        Some(data) => data,
+        None => {
+            let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
+            let Some(blob) = compressed else {
+                return Ok(None);
+            };
+            airflow_db::decode_compressed_payload(&blob).map_err(sqlx::Error::Protocol)?
+        }
+    };
+    Ok(Some(data))
+}
+
+/// The latest version of several Dags, one row per Dag (`distinct on`).
+async fn latest_dag_versions<'e, E>(
+    executor: E,
+    dag_ids: &[String],
+) -> Result<Vec<(String, String, String)>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let rows = sqlx::query(
+        r#"
+        select distinct on (s.dag_id) s.dag_id, s.dag_version_id::text as version, s.dag_hash
+          from serialized_dag s
+          join dag_version v on v.id = s.dag_version_id
+         where s.dag_id = any($1)
+         order by s.dag_id, v.version_number desc
+        "#,
+    )
+    .bind(dag_ids)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| (row.get("dag_id"), row.get("version"), row.get("dag_hash")))
+        .collect())
+}
+
 /// Cache lookup for the effective tasks of one Dag version (version id and hash must both match).
 fn effective_cached<'a>(
     cache: &'a HashMap<String, EffectiveEntry>,
@@ -750,23 +834,14 @@ impl Scheduler {
             let interval_start: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_start");
             let interval_end: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_end");
 
-            let data = sqlx::query_scalar::<_, Value>(
-                r#"
-                select s.data
-                  from serialized_dag s
-                  join dag_version v on v.id = s.dag_version_id
-                 where s.dag_id = $1
-                 order by v.version_number desc
-                 limit 1
-                "#,
-            )
-            .bind(&dag_id)
-            .fetch_optional(self.pool)
-            .await?;
-            // A compressed row stays JSON null here: treat it as missing, never as an empty Dag.
-            let Some(data) = data.filter(|value| {
-                !value.is_null() && !value.get("dag").unwrap_or(&Value::Null).is_null()
-            }) else {
+            let data = match latest_dag_version(self.pool, &dag_id).await? {
+                Some((version, _)) => dag_version_document(self.pool, &version).await?,
+                None => None,
+            };
+            // The helper decodes a compressed row; a missing or empty document is skipped.
+            let Some(data) =
+                data.filter(|value| !value.get("dag").unwrap_or(&Value::Null).is_null())
+            else {
                 println!("airflow-scheduler: skipping {dag_id}: serialized DAG data is missing");
                 continue;
             };

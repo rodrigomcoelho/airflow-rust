@@ -47,7 +47,11 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 ## Dag cache (ADR-033)
 
 `dag_cache.rs` keeps only the parsed facts (`DagFacts`: order, edges, per-task flags, leaves,
-setup/teardown scopes) - never the `serialized_dag` document. Entries are bounded (LRU,
+setup/teardown scopes) - never the `serialized_dag` document. `serialized_dag` keeps one row per
+Dag version, so every read goes through `latest_dag_version`/`dag_version_document` (ordered by
+`dag_version.version_number`, the document by the version id just found) and the cache reconcile
+through `latest_dag_versions` (`distinct on (dag_id)`); a run is still not pinned to its own
+version (listed difference above). Entries are bounded (LRU,
 `RUST_SCHEDULER_DAG_CACHE_SIZE`, default 128) and reconciled by `(dag_version_id, dag_hash)`: an
 in-place rewrite of the same `dag_version_id` (while no TI is pinned to it) or a vanished Dag
 drops the entry and it is parsed again on the next use. `dag_facts` always reads the small

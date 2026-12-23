@@ -64,3 +64,8 @@ with make("sc1_timeout", dagrun_timeout=timedelta(seconds=4)) as sc1_timeout:
 
 with make("sc1_empty") as sc1_empty:
     nothing = EmptyOperator(task_id="nothing")
+
+# Edited between its two runs by the harness (see core-state.sh): the scheduler must read the
+# newest stored Dag version, never an arbitrary serialized_dag row.
+with make("sc1_edited") as sc1_edited:
+    first = BashOperator(task_id="first", bash_command="true")

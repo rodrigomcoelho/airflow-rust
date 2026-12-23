@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SC1 gate: run the same corpus under the 3.4.1 scheduler and the native one.
-# All runs of every corpus Dag are started at once, waited once, and the final
-# dag_run/task_instance rows must match (the comparison must not be empty).
+# All runs of every corpus Dag are started at once, waited once; then one Dag is
+# edited and its second run triggered, and the final dag_run/task_instance rows
+# must match (the comparison must not be empty).
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -22,9 +23,11 @@ sc1_past|sc1_past-2|2026-11-01T01:00:00Z
 sc1_past|sc1_past-3|2026-11-01T02:00:00Z
 sc1_retry|sc1_retry-1|2026-11-15T00:00:00Z
 sc1_timeout|sc1_timeout-1|2026-11-15T00:00:00Z
-sc1_empty|sc1_empty-1|2026-11-15T00:00:00Z'
-EXPECTED_DAGS=7
-EXPECTED_RUNS=9
+sc1_empty|sc1_empty-1|2026-11-15T00:00:00Z
+sc1_edited|sc1_edited-1|2026-11-15T00:00:00Z'
+EXPECTED_DAGS=8
+FIRST_BATCH_RUNS=10
+EXPECTED_RUNS=11
 
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 redis_cli() { $COMPOSE exec -T redis redis-cli -n 0 --raw "$@" < /dev/null | tr -d '\r'; }
@@ -66,27 +69,54 @@ pause_others() {
   psql_q "update dag set is_paused = false where dag_id like 'sc1\_%'" >/dev/null
 }
 
+trigger_one() {
+  curl -sS -f -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"dag_run_id\":\"$2\",\"logical_date\":\"$3\"}" \
+    "$BASE/api/v2/dags/$1/dagRuns"
+}
+
 trigger_all() {
   local dag run logical
   while IFS='|' read -r dag run logical; do
-    curl -sS -f -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" \
-      -H 'Content-Type: application/json' \
-      -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"$logical\"}" \
-      "$BASE/api/v2/dags/$dag/dagRuns"
+    trigger_one "$dag" "$run" "$logical"
   done <<< "$RUN_SPECS"
 }
 
 wait_runs() {
-  local total="" pending=""
+  local expected="$1" total="" pending=""
   for _ in $(seq 1 420); do
     total=$(psql_q "select count(*) from dag_run where dag_id like 'sc1\_%'")
     pending=$(psql_q "select count(*) from dag_run where dag_id like 'sc1\_%' and state in ('queued', 'running')")
-    [ "$total" = "$EXPECTED_RUNS" ] && [ "$pending" = "0" ] && return 0
+    [ "$total" = "$expected" ] && [ "$pending" = "0" ] && return 0
     sleep 1
   done
   echo "runs did not settle: total=${total:-?} pending=${pending:-?}" >&2
   psql_q "select dag_id, run_id, state from dag_run where dag_id like 'sc1\_%' order by dag_id, run_id" >&2
   return 1
+}
+
+# A Dag edited between two runs: the second run must be scheduled from the newest stored
+# version (serialized_dag keeps one row per dag_version), never from an arbitrary row.
+edit_and_rerun() {
+  cat >> dags/core_state.py <<'DAG'
+
+with sc1_edited:
+    second = BashOperator(task_id="second", bash_command="true")
+    first >> second
+DAG
+  local versions=""
+  for _ in $(seq 1 150); do
+    versions=$(psql_q "select count(*) from serialized_dag where dag_id = 'sc1_edited'")
+    [ "${versions:-0}" -ge 2 ] && break
+    sleep 2
+  done
+  if [ "${versions:-0}" -lt 2 ]; then
+    echo "the edited Dag was not reparsed ($versions versions)" >&2
+    return 1
+  fi
+  trigger_one sc1_edited sc1_edited-2 2026-11-16T00:00:00Z
+  wait_runs "$EXPECTED_RUNS"
 }
 
 # Normalised rows: only the deterministic columns (state and identity), never dates,
@@ -126,7 +156,8 @@ run_reference() {
   $COMPOSE up -d airflow-worker >/dev/null 2>&1 || true
   wait_worker
   trigger_all
-  wait_runs
+  wait_runs "$FIRST_BATCH_RUNS"
+  edit_and_rerun
   dump "$WORK/reference"
 }
 
@@ -147,7 +178,8 @@ run_rust() {
   sleep 2
 
   trigger_all
-  wait_runs
+  wait_runs "$FIRST_BATCH_RUNS"
+  edit_and_rerun
   dump "$WORK/rust"
 }
 

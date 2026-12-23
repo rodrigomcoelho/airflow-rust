@@ -18,9 +18,6 @@ use sqlx::{Postgres, Row, Transaction};
 use crate::port::{Scheduler, SchedulerError, run_json, ti_json};
 use crate::state::{self, RunVerdict, TaskFacts};
 
-/// `(relative_fileloc, bundle_name, has_success_callback, has_failure_callback)`.
-type DagCallbackRow = (Option<String>, Option<String>, Option<bool>, Option<bool>);
-
 /// Warning type owned by the Rust scheduler; the dag-processor's `_update_dag_warnings`
 /// only deletes its own four types, so this row survives a Dag reparse.
 pub const WARNING_TYPE: &str = "scheduler unsupported feature";
@@ -134,6 +131,63 @@ async fn previous_run_states(
     Ok(Some((logical_date, states)))
 }
 
+/// Tasks that need `_has_any_prior_tis`: they depend on the past, ignore their first run and
+/// have no instance in the previous run. `ignore_first_depends_on_past_by_default` is true in
+/// 3.4.1, so keying the query on that flag alone would ask for almost every Dag.
+fn prior_ti_candidates(
+    facts: &crate::state::DagFacts,
+    previous: Option<&PreviousStates>,
+) -> Vec<String> {
+    let Some((_, states)) = previous else {
+        return Vec::new();
+    };
+    facts
+        .tasks
+        .values()
+        .filter(|task| {
+            task.depends_on_past
+                && task.ignore_first_depends_on_past
+                && !states.contains_key(&task.task_id)
+        })
+        .map(|task| task.task_id.clone())
+        .collect()
+}
+
+/// `_has_any_prior_tis` for the candidate tasks, one `exists` per task (index-backed) instead
+/// of a scan of every earlier task instance of the Dag. Nothing is queried without candidates.
+async fn has_any_prior_tis(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    candidates: &[String],
+) -> Result<HashSet<String>, SchedulerError> {
+    if candidates.is_empty() {
+        return Ok(HashSet::new());
+    }
+    Ok(sqlx::query(
+        r#"
+        select t.task_id
+          from unnest($3::text[]) as t(task_id)
+         where exists (
+             select 1
+               from task_instance ti
+               join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+              where ti.dag_id = $1 and ti.working_set
+                and ti.task_id = t.task_id
+                and dr.logical_date < (select logical_date from dag_run
+                                        where dag_id = $1 and run_id = $2))
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(candidates)
+    .fetch_all(&mut **tx)
+    .await?
+    .iter()
+    .map(|row| row.get::<String, _>("task_id"))
+    .collect())
+}
+
 /// `(task_instance.id, state, retry_at)` of one `(task_id, region_index)`.
 type TiRow = (String, Option<String>, Option<DateTime<Utc>>);
 
@@ -173,17 +227,9 @@ impl Scheduler {
         tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
     ) -> Result<Option<std::sync::Arc<crate::state::DagFacts>>, SchedulerError> {
-        let row = sqlx::query(
-            "select dag_version_id::text as version, dag_hash from serialized_dag where dag_id = $1",
-        )
-        .bind(dag_id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let Some(row) = row else {
+        let Some((version, hash)) = super::latest_dag_version(&mut **tx, dag_id).await? else {
             return Ok(None);
         };
-        let version: String = row.get("version");
-        let hash: String = row.get("dag_hash");
         if let Some(facts) = self
             .dag_cache
             .lock()
@@ -193,26 +239,10 @@ impl Scheduler {
             return Ok(Some(facts));
         }
 
-        let row = sqlx::query("select data, data_compressed from serialized_dag where dag_id = $1")
-            .bind(dag_id)
-            .fetch_optional(&mut **tx)
-            .await?;
-        let Some(row) = row else {
+        // The document is read by the version id just found, never by `dag_id` alone: a Dag
+        // edited after it has runs stores several versions and the cache key must match.
+        let Some(data) = super::dag_version_document(&mut **tx, &version).await? else {
             return Ok(None);
-        };
-        // A compressed row has JSON null in `data`: decode `data_compressed` like the rest of
-        // the stack does (`airflow_db::decode_compressed_payload`), never treat it as an empty Dag.
-        let stored: Option<Value> = row.try_get("data")?;
-        let data = match stored.filter(|value| !value.is_null()) {
-            Some(data) => data,
-            None => {
-                let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
-                let Some(blob) = compressed else {
-                    return Ok(None);
-                };
-                airflow_db::decode_compressed_payload(&blob)
-                    .map_err(|err| SchedulerError::Database(sqlx::Error::Protocol(err)))?
-            }
         };
         if data.get("dag").unwrap_or(&Value::Null).is_null() {
             return Ok(None);
@@ -260,22 +290,7 @@ impl Scheduler {
         if dag_ids.is_empty() {
             return Ok(());
         }
-        let rows = sqlx::query(
-            "select dag_id, dag_version_id::text, dag_hash from serialized_dag where dag_id = any($1)",
-        )
-        .bind(&dag_ids)
-        .fetch_all(self.pool)
-        .await?;
-        let current: Vec<(String, String, String)> = rows
-            .iter()
-            .map(|row| {
-                (
-                    row.get("dag_id"),
-                    row.get("dag_version_id"),
-                    row.get("dag_hash"),
-                )
-            })
-            .collect();
+        let current = super::latest_dag_versions(self.pool, &dag_ids).await?;
         self.dag_cache
             .lock()
             .expect("dag cache")
@@ -469,21 +484,12 @@ impl Scheduler {
             .map(String::as_str)
             .collect();
         if !missing.is_empty() {
-            let row = sqlx::query(
-                "select dag_version_id::text as version, data from serialized_dag where dag_id = $1",
-            )
-            .bind(dag_id)
-            .fetch_optional(&mut **tx)
-            .await?;
-            let data: Option<Value> = match &row {
-                Some(row) => row.try_get("data")?,
+            let latest = super::latest_dag_version(&mut **tx, dag_id).await?;
+            let data = match &latest {
+                Some((version, _)) => super::dag_version_document(&mut **tx, version).await?,
                 None => None,
             };
-            let version: Option<String> = match &row {
-                Some(row) => row.try_get("version")?,
-                None => None,
-            };
-            if let (Some(mut data), Some(version)) = (data, version) {
+            if let (Some((version, _)), Some(mut data)) = (latest, data) {
                 if let Some(tasks) = data
                     .get_mut("dag")
                     .and_then(|dag| dag.get_mut("tasks"))
@@ -584,32 +590,15 @@ impl Scheduler {
             None
         };
 
-        // `_has_any_prior_tis` for `ignore_first_depends_on_past`, one query when it matters.
-        let prior_tis: HashSet<String> = if facts
-            .tasks
-            .values()
-            .any(|task| task.ignore_first_depends_on_past)
-        {
-            sqlx::query(
-                r#"
-                    select distinct ti.task_id
-                      from task_instance ti
-                      join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-                     where ti.dag_id = $1 and ti.working_set
-                       and dr.logical_date < (select logical_date from dag_run
-                                               where dag_id = $1 and run_id = $2)
-                    "#,
-            )
-            .bind(dag_id)
-            .bind(run_id)
-            .fetch_all(&mut **tx)
-            .await?
-            .iter()
-            .map(|row| row.get::<String, _>("task_id"))
-            .collect()
-        } else {
-            HashSet::new()
-        };
+        // `_has_any_prior_tis` for `ignore_first_depends_on_past`, only for the tasks that
+        // can use it (see [`prior_ti_candidates`]) and nothing otherwise.
+        let prior_tis = has_any_prior_tis(
+            tx,
+            dag_id,
+            run_id,
+            &prior_ti_candidates(facts, previous.as_ref()),
+        )
+        .await?;
 
         // `skipmixin_key` XComs of the run, one query.
         let skip: HashMap<String, Value> = sqlx::query(
@@ -970,21 +959,23 @@ impl Scheduler {
         failed: bool,
         reason: &str,
     ) -> Result<usize, SchedulerError> {
-        let dag: Option<DagCallbackRow> = sqlx::query_as(
-            r#"
-                select d.relative_fileloc, d.bundle_name,
-                       (s.data->'dag'->>'has_on_success_callback')::boolean,
-                       (s.data->'dag'->>'has_on_failure_callback')::boolean
-                  from dag d join serialized_dag s on s.dag_id = d.dag_id
-                 where d.dag_id = $1
-                "#,
-        )
-        .bind(dag_id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let Some((filepath, bundle_name, has_success, has_failure)) = dag else {
+        let dag: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("select relative_fileloc, bundle_name from dag where dag_id = $1")
+                .bind(dag_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        let Some((filepath, bundle_name)) = dag else {
             return Ok(0);
         };
+        let Some((version, _)) = super::latest_dag_version(&mut **tx, dag_id).await? else {
+            return Ok(0);
+        };
+        let Some(data) = super::dag_version_document(&mut **tx, &version).await? else {
+            return Ok(0);
+        };
+        let dag = data.get("dag").unwrap_or(&Value::Null);
+        let has_success = dag.get("has_on_success_callback").and_then(Value::as_bool);
+        let has_failure = dag.get("has_on_failure_callback").and_then(Value::as_bool);
         let wanted = if failed {
             has_failure.unwrap_or(false)
         } else {
@@ -1343,6 +1334,13 @@ mod tests {
         let mut tx = pool.begin().await.expect("transaction");
         sqlx::raw_sql(
             r#"
+            create temp table dag_version (
+                id uuid primary key,
+                dag_id varchar(250),
+                version_number integer
+            );
+            insert into dag_version values
+                ('00000000-0000-0000-0000-000000000001', 'd', 1);
             create temp table serialized_dag (
                 dag_id varchar(250),
                 dag_version_id uuid,
@@ -1425,6 +1423,227 @@ mod tests {
                 .await
                 .expect("read warnings");
         assert_eq!(warnings, [("d".to_string(), WARNING_TYPE.to_string())]);
+        tx.rollback().await.expect("rollback");
+    }
+
+    /// Tasks needing `_has_any_prior_tis` are only depends-on-past tasks that ignore the first
+    /// run and have no instance in the previous run.
+    #[test]
+    fn a_dag_without_depends_on_past_needs_no_prior_tis() {
+        let data = json!({"dag": {"tasks": [
+            {"__var": {"task_id": "plain", "ignore_first_depends_on_past": true}}
+        ]}});
+        let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+        let facts = crate::state::DagFacts::from_tasks(&tasks, data.get("dag").unwrap());
+        let previous = (Utc::now(), HashMap::new());
+        assert!(prior_ti_candidates(&facts, Some(&previous)).is_empty());
+
+        let data = json!({"dag": {"tasks": [
+            {"__var": {"task_id": "past", "depends_on_past": true,
+                       "ignore_first_depends_on_past": true}}
+        ]}});
+        let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+        let facts = crate::state::DagFacts::from_tasks(&tasks, data.get("dag").unwrap());
+        assert_eq!(prior_ti_candidates(&facts, Some(&previous)), ["past"]);
+    }
+
+    /// `serialized_dag` keeps one row per Dag version: every read must take the newest one,
+    /// even when the rows were inserted out of version order, and documents must be read by
+    /// `dag_version_id`, never by `dag_id` alone.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn the_newest_dag_version_is_used_everywhere() {
+        use crate::port::SchedulerConfig;
+        use std::sync::Mutex;
+
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&dsn)
+            .await
+            .expect("connect");
+        let pool: &'static sqlx::PgPool = Box::leak(Box::new(pool));
+        let mut tx = pool.begin().await.expect("transaction");
+        // Physical order (v2, v3, v1) is neither version order nor hash order: a read without
+        // ORDER BY gets v2, the middle version.
+        sqlx::raw_sql(
+            r#"
+            create temp table dag_version (
+                id uuid primary key,
+                dag_id varchar(250),
+                version_number integer
+            );
+            create temp table serialized_dag (
+                dag_id varchar(250),
+                dag_version_id uuid,
+                dag_hash varchar(64),
+                data jsonb,
+                data_compressed bytea
+            );
+            insert into dag_version values
+                ('00000000-0000-0000-0000-000000000002', 'd', 2),
+                ('00000000-0000-0000-0000-000000000003', 'd', 3),
+                ('00000000-0000-0000-0000-000000000001', 'd', 1);
+            insert into serialized_dag values
+                ('d', '00000000-0000-0000-0000-000000000002', 'hash-2',
+                 '{"dag": {"tasks": [{"__var": {"task_id": "v2"}}]}}', null),
+                ('d', '00000000-0000-0000-0000-000000000003', 'hash-3',
+                 '{"dag": {"tasks": [{"__var": {"task_id": "v3"}}]}}', null),
+                ('d', '00000000-0000-0000-0000-000000000001', 'hash-1',
+                 null, '\x789cab564a494c57b252a8562a492cce2e06b2a2ab95e2e3cb128be082f1992940b65299a1526d6d6c6d2d00950f1034');
+            "#,
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("fixture");
+
+        assert_eq!(
+            crate::port::latest_dag_version(&mut *tx, "d")
+                .await
+                .expect("version"),
+            Some((
+                "00000000-0000-0000-0000-000000000003".to_string(),
+                "hash-3".to_string()
+            ))
+        );
+        assert_eq!(
+            crate::port::latest_dag_versions(&mut *tx, &["d".to_string()])
+                .await
+                .expect("versions"),
+            [(
+                "d".to_string(),
+                "00000000-0000-0000-0000-000000000003".to_string(),
+                "hash-3".to_string()
+            )]
+        );
+        // By version id, not by dag_id: v1 is old and compressed.
+        let v1 =
+            crate::port::dag_version_document(&mut *tx, "00000000-0000-0000-0000-000000000001")
+                .await
+                .expect("document")
+                .expect("v1");
+        assert_eq!(v1["dag"]["tasks"][0]["__var"]["task_id"], "v1");
+
+        let scheduler = Scheduler {
+            pool,
+            job_id: 0,
+            config: SchedulerConfig {
+                redis_url: String::new(),
+                heartbeat_secs: 1.0,
+                idle_sleep_secs: 0.1,
+                parallel_slots: 1,
+                max_dagruns_per_loop: 1,
+                max_dagruns_per_loop_to_schedule: 1,
+                max_tis_per_query: 1,
+                orphaned_check_interval_secs: 300.0,
+                task_queued_timeout_secs: 600.0,
+                stuck_retries: 2,
+                num_runs: 1,
+                only_idle: false,
+            },
+            last_adoption: Mutex::new(None),
+            last_drain: Mutex::new(None),
+            last_heartbeat_check: Mutex::new(None),
+            dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
+            run_failures: Mutex::new(HashMap::new()),
+            effective: Mutex::new(HashMap::new()),
+        };
+        let facts = scheduler
+            .dag_facts(&mut tx, "d")
+            .await
+            .expect("facts")
+            .expect("a serialized Dag");
+        assert_eq!(facts.order, ["v3"]);
+        // The cache entry is keyed by the newest version, not by whichever row was read first.
+        let current = crate::port::latest_dag_versions(&mut *tx, &["d".to_string()])
+            .await
+            .expect("versions");
+        {
+            let mut cache = scheduler.dag_cache.lock().expect("dag cache");
+            assert!(
+                cache
+                    .get("d", "00000000-0000-0000-0000-000000000003", "hash-3")
+                    .is_some()
+            );
+            cache.reconcile(&current);
+            assert!(
+                cache
+                    .get("d", "00000000-0000-0000-0000-000000000003", "hash-3")
+                    .is_some(),
+                "reconcile keeps the entry against the newest version, not an older row"
+            );
+        }
+        tx.rollback().await.expect("rollback");
+    }
+
+    /// 100k earlier task instances: the prior-TI read is one `exists` per task (index-backed),
+    /// and it is skipped entirely when no task needs it.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn prior_tis_cost_does_not_grow_with_history() {
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let pool = sqlx::PgPool::connect(&dsn).await.expect("connect");
+        let mut tx = pool.begin().await.expect("transaction");
+        // No task_instance/dag_run table exists yet: any query would fail here.
+        assert!(
+            has_any_prior_tis(&mut tx, "d", "current", &[])
+                .await
+                .expect("no query without candidates")
+                .is_empty()
+        );
+
+        sqlx::raw_sql(
+            r#"
+            create temp table dag_run (
+                dag_id varchar(250), run_id varchar(250), logical_date timestamptz
+            );
+            create temp table task_instance (
+                dag_id varchar(250), run_id varchar(250), task_id varchar(250),
+                working_set boolean
+            );
+            insert into dag_run
+            select 'd', 'old-' || i, timestamptz '2026-01-01' + i * interval '1 hour'
+              from generate_series(1, 100) i;
+            insert into dag_run values ('d', 'current', '2027-01-01');
+            insert into task_instance
+            select 'd', 'old-' || (i % 100 + 1), 't' || (i % 10), true
+              from generate_series(1, 100000) i;
+            create index on task_instance (dag_id, task_id);
+            "#,
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("fixture");
+
+        let candidates = ["t3".to_string()];
+        let started = std::time::Instant::now();
+        let found = has_any_prior_tis(&mut tx, "d", "current", &candidates)
+            .await
+            .expect("query");
+        let scoped = started.elapsed();
+        assert!(found.contains("t3"));
+
+        // The old shape, for comparison: every earlier TI of the Dag.
+        let started = std::time::Instant::now();
+        sqlx::query(
+            r#"
+            select distinct ti.task_id
+              from task_instance ti
+              join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+             where ti.dag_id = $1 and ti.working_set
+               and dr.logical_date < (select logical_date from dag_run
+                                       where dag_id = $1 and run_id = $2)
+            "#,
+        )
+        .bind("d")
+        .bind("current")
+        .fetch_all(&mut *tx)
+        .await
+        .expect("old query");
+        println!(
+            "prior-TI read over 100k old instances: scoped {scoped:?}, old full scan {:?}",
+            started.elapsed()
+        );
         tx.rollback().await.expect("rollback");
     }
 }
