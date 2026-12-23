@@ -1,0 +1,160 @@
+"""Generate partition-mapper fixtures from the installed 3.4.1 classes.
+
+Run inside the apache/airflow:3.4.1 image:
+    python /tmp/gen_mappers.py > partition-mappers.json
+"""
+import json
+import traceback
+from datetime import datetime, timezone
+
+from airflow.partition_mappers import (
+    AllowedKeyMapper,
+    ChainMapper,
+    FanOutMapper,
+    FixedKeyMapper,
+    HourWindow,
+    IdentityMapper,
+    MinimumCount,
+    ProductMapper,
+    RollupMapper,
+    SegmentWindow,
+    StartOfDayMapper,
+    StartOfHourMapper,
+    StartOfMonthMapper,
+    StartOfQuarterMapper,
+    StartOfWeekMapper,
+    StartOfYearMapper,
+    WaitForAll,
+    WeekWindow,
+    Window,
+    DayWindow,
+    MonthWindow,
+    QuarterWindow,
+    YearWindow,
+)
+from airflow.serialization.encoders import (
+    encode_partition_mapper,
+    encode_wait_policy,
+    encode_window,
+)
+
+
+def serialized(mapper):
+    return encode_partition_mapper(mapper)
+
+
+def temporal(cls, **kwargs):
+    return cls(**kwargs)
+
+
+def record(cases, mapper, key):
+    case = {"mapper": serialized(mapper), "key": key}
+    try:
+        downstream = mapper.to_downstream(key)
+        if isinstance(downstream, str):
+            downstream = [downstream]
+        case["downstream"] = list(downstream)
+    except Exception as error:  # noqa: BLE001 - the exact message is the fixture
+        case["downstream_error"] = str(error)
+    if mapper.is_rollup:
+        try:
+            case["window"] = encode_window(mapper.window)
+            case["wait_policy"] = encode_wait_policy(mapper.wait_policy)
+            downstream_key = case.get("downstream", [""])[0] if case.get("downstream") else ""
+            case["upstream"] = sorted(mapper.to_upstream(downstream_key))
+        except Exception as error:  # noqa: BLE001
+            case["upstream_error"] = str(error)
+    try:
+        anchor = mapper.to_partition_date(case.get("downstream", [""])[0] if case.get("downstream") else "")
+        case["partition_date"] = None if anchor is None else anchor.isoformat()
+    except Exception as error:  # noqa: BLE001
+        case["partition_date_error"] = str(error)
+    cases.append(case)
+
+
+def main():
+    cases = []
+    utc_keys = ["2024-03-13T10:42:15", "2024-01-01T00:00:00", "2024-12-31T23:59:59"]
+    for factory in (
+        StartOfHourMapper,
+        StartOfDayMapper,
+        StartOfWeekMapper,
+        StartOfMonthMapper,
+        StartOfQuarterMapper,
+        StartOfYearMapper,
+    ):
+        for key in utc_keys:
+            record(cases, temporal(factory, timezone="UTC"), key)
+        # DST days in a real timezone: the gap and the fold.
+        for key in ("2024-03-10T02:30:00", "2024-11-03T01:30:00"):
+            record(cases, temporal(factory, timezone="America/New_York"), key)
+    # Week start across year boundaries (ISO week 1 and 53).
+    for key in ("2021-01-01T00:00:00", "2026-01-01T12:00:00", "2024-12-30T00:00:00"):
+        record(cases, temporal(StartOfWeekMapper, timezone="UTC"), key)
+
+    # Bad keys.
+    record(cases, temporal(StartOfDayMapper, timezone="UTC"), "not-a-date")
+    record(
+        cases,
+        temporal(StartOfDayMapper, timezone="UTC", input_format="%Y-%m-%d", output_format="%Y-%m-%d"),
+        "2024-13-40",
+    )
+
+    # AllowedKey: valid and unknown.
+    allowed = AllowedKeyMapper(allowed_keys=["a", "b"])
+    record(cases, allowed, "a")
+    record(cases, allowed, "c")
+
+    # Product and chain.
+    record(cases, ProductMapper(StartOfMonthMapper(), FixedKeyMapper(downstream_key="all")), "2024-03-13T10:42:15|anything")
+    record(cases, ChainMapper(StartOfDayMapper(), StartOfMonthMapper()), "2024-03-13T10:42:15")
+
+    # Fan-out: weekly upstream to daily keys, forward and backward.
+    record(cases, FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=WeekWindow()), "2024-03-13T10:42:15")
+    backward = WeekWindow(direction=Window.Direction.BACKWARD)
+    record(cases, FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=backward), "2024-03-13T10:42:15")
+
+    # Rollup: a week of days into one week, a month of days, a year of months.
+    record(cases, RollupMapper(upstream_mapper=StartOfDayMapper(), window=WeekWindow()), "2024-03-11")
+    record(cases, RollupMapper(upstream_mapper=StartOfDayMapper(), window=MonthWindow()), "2024-02-01")
+    record(cases, RollupMapper(upstream_mapper=StartOfMonthMapper(), window=YearWindow()), "2024-01-01")
+    record(
+        cases,
+        RollupMapper(upstream_mapper=StartOfDayMapper(), window=WeekWindow(), wait_policy=MinimumCount(3)),
+        "2024-03-11",
+    )
+    record(
+        cases,
+        RollupMapper(upstream_mapper=StartOfDayMapper(), window=QuarterWindow()),
+        "2024-04-01",
+    )
+
+    # Segment window with a fixed key.
+    record(
+        cases,
+        RollupMapper(upstream_mapper=FixedKeyMapper(downstream_key="all"), window=SegmentWindow(segments=["x", "y", "z"])),
+        "all",
+    )
+
+    # Wait policies on their own.
+    policies = []
+    for policy in (WaitForAll(), MinimumCount(5), MinimumCount(-3), MinimumCount(9)):
+        for matched, expected in ((0, 0), (3, 7), (5, 7), (7, 7)):
+            satisfaction = policy.is_satisfied_by_keys(
+                matched={f"k{i}" for i in range(matched)}, expected={f"k{i}" for i in range(expected)}
+            )
+            policies.append(
+                {
+                    "policy": encode_wait_policy(policy),
+                    "matched": matched,
+                    "expected": expected,
+                    "satisfied": satisfaction.satisfied,
+                    "unreachable": satisfaction.unreachable,
+                    "unreachable_reason": satisfaction.unreachable_reason,
+                }
+            )
+
+    print(json.dumps({"cases": cases, "wait_policies": policies}, indent=2, default=str))
+
+
+main()
