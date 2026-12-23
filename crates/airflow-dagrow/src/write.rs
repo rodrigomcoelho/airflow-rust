@@ -199,22 +199,45 @@ pub async fn upsert_dag(
     Ok(())
 }
 
-/// `_update_dag_tags` (`collection.py:210-222`): add what is missing, drop what is gone.
-pub async fn sync_tags(
+/// `_update_dag_tags` (`collection.py:210-222`): add what is missing, drop what is gone, for
+/// every Dag of one file: two statements instead of two per Dag.
+pub async fn sync_tags_many(
     tx: &mut Transaction<'_, Postgres>,
-    dag_id: &str,
-    tags: &[String],
+    rows: &[(String, Vec<String>)],
 ) -> Result<(), WriteError> {
-    sqlx::query("delete from dag_tag where dag_id = $1 and not (name = any($2))")
-        .bind(dag_id)
-        .bind(tags)
-        .execute(&mut **tx)
-        .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let dag_ids: Vec<&str> = rows.iter().map(|(dag_id, _)| dag_id.as_str()).collect();
+    let mut kept_dags: Vec<&str> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    for (dag_id, tags) in rows {
+        for tag in tags {
+            kept_dags.push(dag_id);
+            names.push(tag);
+        }
+    }
     sqlx::query(
-        "insert into dag_tag (name, dag_id) select unnest($2::varchar[]), $1 on conflict do nothing",
+        r#"
+        delete from dag_tag t
+         where t.dag_id = any($1)
+           and not exists (
+             select 1 from unnest($2::varchar[], $3::varchar[]) as keep(dag_id, name)
+              where keep.dag_id = t.dag_id and keep.name = t.name)
+        "#,
     )
-    .bind(dag_id)
-    .bind(tags)
+    .bind(&dag_ids)
+    .bind(&kept_dags)
+    .bind(&names)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "insert into dag_tag (name, dag_id) \
+         select v.name, v.dag_id from unnest($1::varchar[], $2::varchar[]) as v(name, dag_id) \
+         on conflict do nothing",
+    )
+    .bind(&names)
+    .bind(&kept_dags)
     .execute(&mut **tx)
     .await?;
     Ok(())

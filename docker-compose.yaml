@@ -154,6 +154,10 @@ services:
     <<: *rust-common
     entrypoint: []
     command: ["/usr/local/bin/airflow-worker"]
+    # The first SIGTERM is a warm shutdown that drains running tasks; docker's default 10 s
+    # would SIGKILL them. Raise this above the longest task (a killed delivery is redelivered
+    # after the broker visibility timeout).
+    stop_grace_period: 5m
     environment:
       <<: *rust-common-env
       DUMB_INIT_SETSID: "0"
