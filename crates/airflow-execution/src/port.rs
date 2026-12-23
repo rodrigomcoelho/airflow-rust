@@ -178,7 +178,7 @@ pub(crate) fn dag_run_json(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::E
         "partition_date": isoformat_utc(row.try_get("partition_date")?),
         "note": row.try_get::<Option<String>, _>("note")?,
         "team_name": if airflow_config::multi_team() {
-            row.try_get::<Option<String>, _>("team_name").ok().flatten()
+            row.try_get::<Option<String>, _>("team_name")?
         } else {
             None
         },
@@ -260,9 +260,10 @@ pub async fn run_task_instance(
     })?;
 
     let mut tx = pool.begin().await?;
-    let row = sqlx::query(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select ti.state, ti.dag_id, ti.run_id, ti.task_id, ti.region_id, ti.region_index,
+               {PUBLIC_MAP_INDEX} as public_map_index,
                ti.try_number, ti.max_tries, ti.start_date as ti_start_date, ti.next_method, ti.next_kwargs,
                ti.hostname, ti.unixname, ti.pid, ti.dag_version_id, ti.is_stub,
                dr.id as dag_run_id, dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
@@ -280,7 +281,8 @@ pub async fn run_task_instance(
         where ti.id = $1
         for update of ti
         "#,
-    )
+        PUBLIC_MAP_INDEX = crate::mapped::PUBLIC_MAP_INDEX,
+    )))
     .bind(ti_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -574,6 +576,12 @@ fn encode_deferred_trigger_kwargs(
 /// `models/taskinstance.py:1773-1812`, the duplicate/invalid guards at `:605-631`,
 /// `execution_api/versions/v2026_12_01.py:28-49` (string kwargs rejected for older versions) and
 /// `models/trigger.py:162-167` (Fernet-encrypted JSON kwargs).
+/// `is_deadlock_error` (`utils/sqlalchemy.py:776-789`): a deadlock is transient, so the route
+/// answers 5xx and the Task SDK retries instead of failing the task.
+fn is_deadlock(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database) if database.code().as_deref() == Some("40P01"))
+}
+
 pub async fn update_state(
     pool: &PgPool,
     id: &str,
@@ -694,6 +702,9 @@ pub async fn update_state(
         .map(|reason| reason.chars().take(500).collect::<String>());
     let hostname: Option<String> = row.try_get("hostname")?;
 
+    // A failed asset registration rewrites the state to `failed` below, and the log row must
+    // record what was actually written.
+    let mut state = state;
     match state {
         "success" | "failed" | "up_for_retry" | "skipped" | "removed" | "upstream_failed" => {
             let Some(end_date) = end_date else {
@@ -739,11 +750,33 @@ pub async fn update_state(
                     dag_id: &dag_id,
                     task_id: &task_id,
                     run_id: &run_id,
-                    map_index: row.try_get("region_index")?,
+                    map_index: row.try_get("public_map_index")?,
                     partition_key: partition_key.as_deref(),
                     partition_date: row.try_get("partition_date")?,
                 };
-                crate::asset_changes::register(&mut tx, &task, task_outlets, outlet_events).await?;
+                // A failed asset registration must not leave the TI running: 3.4.1 rolls the
+                // session back and re-applies the update with state FAILED, except for a
+                // deadlock, which answers 5xx so the Task SDK retries
+                // (`execution_api/routes/task_instances.py:692-710`).
+                let mut registration = sqlx::Acquire::begin(&mut *tx).await?;
+                if let Err(err) = crate::asset_changes::register(
+                    &mut registration,
+                    &task,
+                    task_outlets,
+                    outlet_events,
+                )
+                .await
+                {
+                    registration.rollback().await?;
+                    if matches!(&err, ExecutionError::Database(error) if is_deadlock(error)) {
+                        return Err(err);
+                    }
+                    sqlx::query("update task_instance set state = 'failed' where id = $1")
+                        .bind(ti_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    state = "failed";
+                }
             }
             if state == "up_for_retry" {
                 successor(&mut tx, ti_id).await?;
@@ -1831,5 +1864,52 @@ mod tests {
             .claims;
         assert_eq!(claims["scope"], "execution");
         assert_eq!(claims["sub"], "id");
+    }
+
+    /// A `DatabaseError` carrying only a SQLSTATE code, for the deadlock classification.
+    #[derive(Debug)]
+    struct FakeDatabaseError(&'static str);
+
+    impl std::fmt::Display for FakeDatabaseError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "fake database error {}", self.0)
+        }
+    }
+
+    impl std::error::Error for FakeDatabaseError {}
+
+    impl sqlx::error::DatabaseError for FakeDatabaseError {
+        fn message(&self) -> &str {
+            "fake database error"
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn only_a_deadlock_is_retried() {
+        let deadlock = sqlx::Error::Database(Box::new(FakeDatabaseError("40P01")));
+        assert!(is_deadlock(&deadlock));
+        let unique_violation = sqlx::Error::Database(Box::new(FakeDatabaseError("23505")));
+        assert!(!is_deadlock(&unique_violation));
+        assert!(!is_deadlock(&sqlx::Error::RowNotFound));
     }
 }

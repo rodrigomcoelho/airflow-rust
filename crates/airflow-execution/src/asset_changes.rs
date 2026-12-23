@@ -7,8 +7,11 @@
 //!
 //! The event, alias and run-queue writes are the `airflow-assets` port; this module only decides
 //! which asset models an outlet names and with which `extra`/`partition_key`. Asset listener
-//! hooks and a custom partition mapper are user code the Rust stack cannot run: the event is
-//! still stored, and the skipped consumer is reported (see `airflow_assets::events`).
+//! hooks are user code the Rust stack cannot run. Of the built-in partition mappers only
+//! `IdentityMapper` and `FixedKeyMapper` are ported: the `StartOf*`, `Product`, `Chain`,
+//! `AllowedKey`, `FanOut` and `Rollup` mappers are Airflow code too, so with them the event is
+//! stored but the consumer Dag is not queued, and the skipped consumer is reported (see
+//! `airflow_assets::events`).
 
 use std::collections::{BTreeSet, HashMap};
 

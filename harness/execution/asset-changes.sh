@@ -55,6 +55,8 @@ $COMPOSE stop airflow-scheduler airflow-worker >/dev/null
 TI=$(psql_q "select id from task_instance where dag_id='canary' and run_id='$RUN' and task_id='bash' and working_set" | tr -d '\r\n')
 [ -n "$TI" ] || { echo "fixture task instance not found" >&2; exit 1; }
 TOKEN=$(mint "$TI")
+ORIGINAL_REGION_ID=$(psql_q "select region_id from task_instance where id = '$TI'" | tr -d '\r\n')
+ORIGINAL_REGION_INDEX=$(psql_q "select region_index from task_instance where id = '$TI'" | tr -d '\r\n')
 
 # Asset fixture: two active assets, one alias linked to the first, a name and a URI reference
 # consumer, and the seeded partitioned Dag turned into an IdentityMapper consumer of the first
@@ -87,8 +89,16 @@ seed() {
                    '{dag,timetable,__var,default_partition_mapper}',
                    '{\"__type\":\"airflow.partition_mappers.identity.IdentityMapper\",\"__var\":{}}'::jsonb)::json
            where dag_id = '$PARTITIONED_DAG';
-          update dag set timetable_partitioned = true, is_paused = false where dag_id = '$PARTITIONED_DAG';" >/dev/null
+          update dag set timetable_partitioned = true, is_paused = false where dag_id = '$PARTITIONED_DAG';
+          insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path, created_at)
+          values ('$REGION_OWN', 'canary', '$RUN', 'bash', '$REGION_OWN', '\\x00'::bytea, now()),
+                 ('$REGION_GROUP', 'canary', '$RUN', 'produce', '$REGION_GROUP', '\\x00'::bytea, now())
+          on conflict (id) do nothing;" >/dev/null
 }
+
+REGION_OWN=22222222-2222-2222-2222-222222222222
+REGION_GROUP=33333333-3333-3333-3333-333333333333
+SENTINEL_REGION=00000000-0000-0000-0000-000000000000
 
 reset_fixture() {
   psql_q "delete from partitioned_asset_key_log;
@@ -106,7 +116,8 @@ reset_fixture() {
              set state = 'running', end_date = null, duration = null, next_method = null,
                  next_kwargs = null, retry_reason = null, retry_delay_override = null,
                  rendered_map_index = null, working_set = true, hostname = 'harness',
-                 unixname = 'harness', pid = 4242, start_date = '2026-11-19T00:00:00Z'
+                 unixname = 'harness', pid = 4242, start_date = '2026-11-19T00:00:00Z',
+                 region_id = '$ORIGINAL_REGION_ID', region_index = $ORIGINAL_REGION_INDEX
            where id = '$TI'" >/dev/null
 }
 
@@ -134,6 +145,9 @@ dump() {
           union all
           select 'log', event, '', '', '', '', '', '', ''
             from log where event in ('missing partition key', 'failed to map partition_key', 'partition fan-out exceeded')
+          union all
+          select 'ti', state, coalesce(end_date::text, '-'), '', '', '', '', '', ''
+            from task_instance where id = '$TI'
           order by 1, 2, 3, 4, 5, 6, 7, 8, 9" | sed 's/|/ | /g'
 }
 
@@ -156,6 +170,12 @@ set_partition() {
   psql_q "update dag_run set partition_key = '$key', partition_date = $date_sql where dag_id = 'canary' and run_id = '$RUN'" >/dev/null
 }
 
+set_region() {
+  local region="$1" index="$2"
+  [ -n "$region" ] || return 0
+  psql_q "update task_instance set region_id = '$region', region_index = $index where id = '$TI'" >/dev/null
+}
+
 patch() {
   local base="$1" body="$2"
   curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -165,14 +185,17 @@ patch() {
 fail=0
 scenario() {
   local label="$1" body="$2" partition_key="${3:-}" partition_date="${4:-}"
+  local region="${5:-}" region_index="${6:--1}"
   reset_fixture
   set_partition "$partition_key" "$partition_date"
+  set_region "$region" "$region_index"
   local reference native
   reference=$(patch "$BASE" "$body")
   local reference_rows
   reference_rows=$(dump)
   reset_fixture
   set_partition "$partition_key" "$partition_date"
+  set_region "$region" "$region_index"
   native=$(patch "$NATIVE" "$body")
   local native_rows
   native_rows=$(dump)
@@ -201,8 +224,49 @@ scenario "alias outlet" "{\"state\":\"success\",$END,\"task_outlets\":[{\"name\"
 scenario "partition key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{},\"partition_key\":\"2026-01-02\"}]}" "2026-01-02" "2026-01-02T00:00:00Z"
 scenario "other emission key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{},\"partition_key\":\"2026-01-05\"}]}" "2026-01-02" "2026-01-02T00:00:00Z"
 scenario "partitioned without key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}"
+scenario "map index of a mapped task" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}" "" "" "$SENTINEL_REGION" 3
+scenario "map index of a task in its own expansion" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}" "" "" "$REGION_OWN" 5
+scenario "map index of a task in a mapped group" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}" "" "" "$REGION_GROUP" 7
+scenario "two outlet assets" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET,{\"name\":\"harness_by_name\",\"type\":\"AssetNameRef\"}],\"outlet_events\":[]}"
+scenario "two emissions of one asset" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{\"n\":1}},{\"dest_asset_key\":$KEY,\"extra\":{\"n\":2}}]}"
 scenario "empty partition key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{},\"partition_key\":\" \"}]}"
 scenario "long partition key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{},\"partition_key\":\"$(printf 'a%.0s' $(seq 1 251))\"}]}"
+
+# A partition-mapped consumer without a serialized Dag makes the registration fail: 3.4.1
+# rolls back and marks the TI FAILED instead of answering 500 (`routes/task_instances.py:692-710`).
+psql_q "insert into dag
+        select (jsonb_populate_record(null::dag, to_jsonb(d) || '{\"dag_id\":\"harness_no_serialized\"}')).*
+          from dag d where d.dag_id = '$PARTITIONED_DAG';
+        insert into dag_schedule_asset_reference
+          (asset_id, dag_id, allow_producer_teams, allow_global_producers, created_at, updated_at)
+        values (990001, 'harness_no_serialized', '[]', true, now(), now());" >/dev/null
+scenario "failed registration" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{},\"partition_key\":\"2026-01-02\"}]}" "2026-01-02" "2026-01-02T00:00:00Z"
+psql_q "delete from dag_schedule_asset_reference where dag_id = 'harness_no_serialized';
+        delete from dag where dag_id = 'harness_no_serialized';" >/dev/null
+
+# A failed asset registration (a partition-mapped consumer without a serialized Dag) rolls back
+# and marks the TI FAILED in both, instead of answering 500 (`routes/task_instances.py:692-710`).
+psql_q "insert into dag
+          select (jsonb_populate_record(null::dag, to_jsonb(d) || '{\"dag_id\":\"harness_no_serialized\"}')).*
+            from dag d where d.dag_id = '$PARTITIONED_DAG';
+        insert into dag_schedule_asset_reference
+          (asset_id, dag_id, allow_producer_teams, allow_global_producers, created_at, updated_at)
+        values (990001, 'harness_no_serialized', '[]', true, now(), now())" >/dev/null
+reset_fixture
+set_partition "2026-01-02" "2026-01-02T00:00:00Z"
+failed_reference=$(patch "$BASE" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}")
+failed_reference_rows=$(dump)
+reset_fixture
+set_partition "2026-01-02" "2026-01-02T00:00:00Z"
+failed_native=$(patch "$NATIVE" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}")
+failed_native_rows=$(dump)
+if [ "$failed_reference" != "$failed_native" ] || [ "$failed_reference_rows" != "$failed_native_rows" ]; then
+  echo "MISMATCH failed registration: reference [$failed_reference] native [$failed_native]" >&2
+  diff <(printf '%s\n' "$failed_reference_rows") <(printf '%s\n' "$failed_native_rows") >&2 || true
+  fail=1
+fi
+psql_q "delete from dag_schedule_asset_reference where dag_id = 'harness_no_serialized';
+        delete from dag where dag_id = 'harness_no_serialized'" >/dev/null
 
 # Duplicate success: the state is already success, so both answer 200 and write no event.
 reset_fixture

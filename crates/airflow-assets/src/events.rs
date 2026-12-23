@@ -593,7 +593,7 @@ async fn queue_partitioned_dags(
                 unreachable!()
             };
             let message = format!(
-                "Could not map partition_key '{partition_key}' for asset (name='{asset_name}', uri='{asset_uri}') in target Dag '{target_dag}': the {type_name} partition mapper is not supported natively"
+                "Could not map partition_key '{partition_key}' for asset (name='{asset_name}', uri='{asset_uri}') in target Dag '{target_dag}': the {type_name} partition mapper is not ported"
             );
             log_row(tx, "failed to map partition_key", &message, source).await?;
             continue;
@@ -672,25 +672,56 @@ pub async fn register_asset_change(
         return Ok(None);
     };
 
-    // `_add_asset_alias_association`: the asset side of every emitting alias.
+    // `_add_asset_alias_association`: the asset side of every emitting alias. The existing rows
+    // are read first and only the missing ones inserted, in name order, so concurrent tasks
+    // emitting through the same alias do not wait on a rewritten row lock.
+    let alias_names: Vec<String> = source_alias_names
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let mut alias_ids = Vec::new();
-    for name in source_alias_names {
-        let alias_id: i32 = sqlx::query_scalar(
-            "insert into asset_alias (name, \"group\") values ($1, '') \
-             on conflict (name) do update set name = excluded.name returning id",
-        )
-        .bind(name)
-        .fetch_one(&mut **tx)
-        .await?;
-        sqlx::query(
-            "insert into asset_alias_asset (alias_id, asset_id) values ($1, $2) \
-             on conflict do nothing",
-        )
-        .bind(alias_id)
-        .bind(asset_id)
-        .execute(&mut **tx)
-        .await?;
-        alias_ids.push(alias_id);
+    if !alias_names.is_empty() {
+        let mut ids: HashMap<String, i32> =
+            sqlx::query_as("select name, id from asset_alias where name = any($1)")
+                .bind(&alias_names)
+                .fetch_all(&mut **tx)
+                .await?
+                .into_iter()
+                .collect();
+        let missing: Vec<String> = alias_names
+            .iter()
+            .filter(|name| !ids.contains_key(*name))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            sqlx::query(
+                "insert into asset_alias (name, \"group\") \
+                 select unnest($1::varchar[]), '' on conflict (name) do nothing",
+            )
+            .bind(&missing)
+            .execute(&mut **tx)
+            .await?;
+            ids.extend(
+                sqlx::query_as("select name, id from asset_alias where name = any($1)")
+                    .bind(&missing)
+                    .fetch_all(&mut **tx)
+                    .await?,
+            );
+        }
+        for name in &alias_names {
+            let alias_id = ids[name];
+            sqlx::query(
+                "insert into asset_alias_asset (alias_id, asset_id) values ($1, $2) \
+                 on conflict do nothing",
+            )
+            .bind(alias_id)
+            .bind(asset_id)
+            .execute(&mut **tx)
+            .await?;
+            alias_ids.push(alias_id);
+        }
     }
 
     let extra = extra.cloned().unwrap_or_else(|| json!({}));
@@ -699,7 +730,7 @@ pub async fn register_asset_change(
         insert into asset_event
             (asset_id, extra, source_task_id, source_dag_id, source_run_id,
              source_task_instance_id, source_map_index, "timestamp", partition_key)
-        values ($1, $2, $3, $4, $5, $6, coalesce($7, -1), now(), $8)
+        values ($1, $2, $3, $4, $5, $6, coalesce($7, -1), clock_timestamp(), $8)
         returning id, "timestamp"
         "#,
     )
@@ -812,7 +843,7 @@ pub async fn register_asset_change(
         sqlx::query(
             r#"
             insert into asset_dag_run_queue (target_dag_id, asset_event_id, asset_id, created_at)
-            select unnest($1::varchar[]), $2, $3, now()
+            select unnest($1::varchar[]), $2, $3, clock_timestamp()
             on conflict (target_dag_id, asset_event_id) do nothing
             "#,
         )
