@@ -221,7 +221,9 @@ run_upgrade() {
 
   if [ "$before" != "$after" ]; then
     echo "watchers: $label recreated trigger rows" >&2
-    diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || true
+    printf '%s\n' "$before" > "$OUT/upgrade-$label-before.txt"
+    printf '%s\n' "$after" > "$OUT/upgrade-$label-after.txt"
+    diff "$OUT/upgrade-$label-before.txt" "$OUT/upgrade-$label-after.txt" >&2 || true
     return 1
   fi
   dump "$OUT/upgrade-$label"
