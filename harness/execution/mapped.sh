@@ -228,7 +228,6 @@ if [ -n "$stub" ]; then
   run_case "stub before arg bindings" "$stub" 2026-06-30
   # A serialized spec the union rejects is a 500 with the reference's reason pair.
   version=$(ti_field "$stub" "dag_version_id")
-  saved=$(psql_q "select data from serialized_dag where dag_version_id = '$version'")
   psql_q "update serialized_dag
              set data = jsonb_set(data, '{dag,tasks}',
                (select jsonb_agg(case when t->'__var'->>'task_id' = 'foreign'
@@ -237,7 +236,6 @@ if [ -n "$stub" ]; then
                   from jsonb_array_elements(data->'dag'->'tasks') with ordinality as x(t, ord)))
            where dag_version_id = '$version'" >/dev/null
   run_case "stub invalid bindings" "$stub" 2026-12-01
-  psql_q "update serialized_dag set data = '$saved'::jsonb where dag_version_id = '$version'" >/dev/null
 else
   echo "SKIP stub: no stub task instance" >&2
 fi

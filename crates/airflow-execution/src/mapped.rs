@@ -18,8 +18,14 @@ use crate::port::ExecutionError;
 /// `SENTINEL_REGION_ID` (`models/dynamic_region.py:55`): a task instance outside every region.
 pub const SENTINEL: Uuid = Uuid::nil();
 
-/// `AddArgBindingsToTIRunContext` (`execution_api/versions/v2026_10_30.py:95`).
-const ARG_BINDINGS_VERSION: &str = "2026-10-30";
+/// The 2026-10-30 version bundle added `loop`, `expanded_ti_count`, `arg_bindings` and
+/// `multi_team` to the run context (`execution_api/versions/v2026_10_30.py`).
+pub(crate) const CONTEXT_FIELDS_VERSION: &str = "2026-10-30";
+
+/// Whether the negotiated version can receive the fields added in 2026-10-30.
+pub(crate) fn has_context_fields(api_version: &str) -> bool {
+    api_version >= CONTEXT_FIELDS_VERSION
+}
 
 fn internal(message: impl Into<String>) -> ExecutionError {
     ExecutionError::Internal(message.into())
@@ -519,7 +525,7 @@ pub async fn run_extras(
     api_version: &str,
 ) -> Result<RunExtras, ExecutionError> {
     let regional = coordinates.region_id != SENTINEL;
-    let stub = coordinates.is_stub && api_version >= ARG_BINDINGS_VERSION;
+    let stub = coordinates.is_stub && has_context_fields(api_version);
     if !regional && !stub {
         return Ok(RunExtras::default());
     }

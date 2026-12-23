@@ -420,11 +420,16 @@ pub async fn run_task_instance(
 
     let mut context = Map::new();
     context.insert("dag_run".into(), dag_run);
-    if let Some(loop_context) = extras.loop_context {
-        context.insert("loop".into(), loop_context);
-    }
-    if let Some(expanded) = extras.expanded_ti_count {
-        context.insert("expanded_ti_count".into(), json!(expanded));
+    // The 2026-10-30 version bundle added these fields; older clients never see them
+    // (`execution_api/versions/v2026_10_30.py`).
+    let context_fields = crate::mapped::has_context_fields(api_version);
+    if context_fields {
+        if let Some(loop_context) = extras.loop_context {
+            context.insert("loop".into(), loop_context);
+        }
+        if let Some(expanded) = extras.expanded_ti_count {
+            context.insert("expanded_ti_count".into(), json!(expanded));
+        }
     }
     context.insert("task_reschedule_count".into(), json!(reschedule_count));
     if first_reschedule.is_some() {
@@ -455,7 +460,9 @@ pub async fn run_task_instance(
     if let Some(arg_bindings) = extras.arg_bindings {
         context.insert("arg_bindings".into(), arg_bindings);
     }
-    context.insert("multi_team".into(), json!(false));
+    if context_fields {
+        context.insert("multi_team".into(), json!(false));
+    }
 
     tx.commit().await?;
 
