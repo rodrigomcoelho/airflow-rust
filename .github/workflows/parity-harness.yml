@@ -84,7 +84,16 @@ jobs:
                 pattern: (.value | split(" ") | map("^" + . + "$") | join("|")),
               })')
           else
-            json=$(jq -cn --arg s "${STEPS:-^scheduler/canary$ ^triggerer/run$ ^worker/queues$ ^dagproc/errors$}" '
+            steps="${STEPS:-^scheduler/canary$ ^triggerer/run$ ^worker/queues$ ^dagproc/errors$}"
+            # A word that matches no step would only fail after the build and the stack start.
+            names=$(bash harness/all.sh --groups | tr ' ' '\n')
+            for pattern in $steps; do
+              grep -Eq -- "$pattern" <<< "$names" || {
+                echo "no step of harness/all.sh matches '$pattern'" >&2
+                exit 1
+              }
+            done
+            json=$(jq -cn --arg s "$steps" '
               $s | split(" ") | map(select(. != "")) | map({
                 label: "A/B " + .,
                 pattern: .,
