@@ -475,8 +475,9 @@ ADR-019). Escopo do primeiro scheduler (U5): `job` row + heartbeat, `_start_queu
 `update_state`/`_get_ready_tis`/`schedule_tis`, seção crítica (pool + advisory lock 2), publicação
 Celery. Ficam para as unidades seguintes: criação de runs agendados (U6), pools/concorrência (U7),
 retries/recuperação (U8) e higiene (U9). Fora do v1, com diff nomeado: assets, backfills,
-deadlines, HITL, multi-team, loops/regiões e expansão de mapped tasks — e o scheduler **recusa
-subir** se o bundle tiver DAG que precise de um deles, em vez de ignorar em silêncio. Prova: daemon
+deadlines, HITL, multi-team, loops/regiões e expansão de mapped tasks — e o scheduler segue
+com o subconjunto portado, registrando avisos e mantendo o inventário em
+`docs/FUNCTIONAL_GAPS_SCHEDULER.md`, em vez de recusar subir (correção 2026-12-22: ele nunca recusou). Prova: daemon
 one-shot (`--num-runs`, `--only-idle`) + dump do banco, e o canário para o caminho manual.
 
 ## ADR-034: `PATCH` de DagRun e de TaskInstance cobre o caminho comum; região/loop responde 501
@@ -2307,3 +2308,31 @@ cai para o de um único interpretador compartilhado; `harness/triggerer/run.sh` 
 canário e `semantics.sh` prova multi-evento, timeout, cancelamento por usuário e SIGTERM contra o
 triggerer de referência. Ficam abertos: asset watchers, shared streams, filas/times, logs e
 métricas (linhas TR do `docs/FUNCTIONAL_GAPS.md`).
+
+## ADR-125: Expansão literal de tasks mapped na criação do run
+
+Status: accepted (2026-12-23)
+Context: na 3.4.1 a criação do run (`DagRun.verify_integrity` → `TaskInstance` init) já materializa a
+primeira expansão de cada task mapped: uma `dynamic_region` de topo por task mapped (inclusive cada
+membro de um mapped task group), e então `range(mapped_length)` de TIs literais ou um placeholder
+`-1` quando o comprimento depende de XCom/upstream; um comprimento literal zero no root nasce
+`skipped`. A `slot_key` da região é determinística (SHA-256 de dag/run/node com tamanho prefixado,
+16 bytes zero e o parent index `-1` em big-endian). `verify_integrity` roda
+`DagRun.reconcile_legacy_expansions` antes de criar rows, e o restart de um attempt superseded
+arquiva a linha e reconcilia as expansões.
+Decision: `crates/airflow-dags/src/dags_write.rs` porta isso: `task_settings::DagTasks` calcula o
+`MappedContext` (grupos mapeados do mais interno ao mais externo, `in_loop`), `expand_input`,
+`is_mapped_task`, `needs_expansion` e o comprimento literal (produto checked do count da task por
+cada grupo mapeado ancestral; `None` quando qualquer entrada é xcomref ou mapped argument);
+`ensure_original_regions` insere todas as regiões de topo faltantes num único statement com
+`on conflict (slot_key) do nothing`, relê os ids e `insert_task_instances` grava placeholders ou
+índices literais num único `unnest($1::text[], $2::int[])`. `clear_api::reconcile_legacy_expansions`
+passa a ser `pub` e `supersede_restarting_attempt` (reexportado) arquiva o attempt como
+`superseded` e reconcilia; o 501 do EX-26 virou essa chamada no `airflow-execution`.
+Tasks dentro de loop mantêm o placeholder de hoje (nenhuma região), e um comprimento vazio vira
+`skipped` só quando não há upstream, `depends_on_past` nem `wait_for_downstream`.
+Consequences: `harness/api/mapped-creation.sh` compara, via API e backfill, as rows de
+`dynamic_region`/`task_instance` de todos os formatos de expansão (literal, produto, zero no root e
+abaixo de upstream, XCom, `expand_kwargs`, mapped group aninhado, segunda ordem, consumidor) contra a
+3.4.1: 125 linhas idênticas. A expansão posterior à criação (scheduler) é a metade seguinte desta
+mesma linha.

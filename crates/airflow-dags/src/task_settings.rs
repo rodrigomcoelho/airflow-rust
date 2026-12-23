@@ -257,6 +257,14 @@ fn downstream_ids(task: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// One task's place in the mapping tree: the expand inputs of its enclosing mapped task groups,
+/// innermost first, and whether a loop encloses it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MappedContext {
+    pub group_inputs: Vec<Value>,
+    pub in_loop: bool,
+}
+
 /// Effective tasks of one Dag version, in `dag.task_dict` order, with the priority-weight graph
 /// precomputed once (bit-set transitive closures over one adjacency build).
 pub struct DagTasks {
@@ -268,6 +276,8 @@ pub struct DagTasks {
     by_id: HashMap<String, usize>,
     weights: Vec<i64>,
     depends_on_past: bool,
+    mapped: HashMap<String, MappedContext>,
+    has_loop: bool,
 }
 
 impl DagTasks {
@@ -302,6 +312,11 @@ impl DagTasks {
             .iter()
             .any(|(_, task)| bool_field(task, "depends_on_past", false));
         let weights = compute_weights(&dag_id, &tasks, &by_id);
+        let mut mapped = HashMap::new();
+        let mut has_loop = false;
+        if let Some(group) = dag.get("task_group") {
+            collect_mapped_contexts(group, &mut Vec::new(), false, &mut mapped, &mut has_loop);
+        }
         Self {
             dag_id,
             catchup,
@@ -311,6 +326,8 @@ impl DagTasks {
             by_id,
             weights,
             depends_on_past,
+            mapped,
+            has_loop,
         }
     }
 
@@ -337,6 +354,52 @@ impl DagTasks {
             .get(task_id)
             .and_then(|index| self.tasks.get(*index))
             .map(|(_, task)| task)
+    }
+
+    /// The mapped task groups enclosing a task and whether a loop does.
+    pub fn mapped_context(&self, task_id: &str) -> &MappedContext {
+        static EMPTY: MappedContext = MappedContext {
+            group_inputs: Vec::new(),
+            in_loop: false,
+        };
+        self.mapped.get(task_id).unwrap_or(&EMPTY)
+    }
+
+    /// `task.get_needs_expansion()`: a mapped operator or a task in a mapped task group.
+    pub fn needs_expansion(&self, task_id: &str) -> bool {
+        let Some(task) = self.effective(task_id) else {
+            return false;
+        };
+        needs_expansion(task) || !self.mapped_context(task_id).group_inputs.is_empty()
+    }
+
+    /// `task.get_parse_time_mapped_ti_count()` (`serialization/definitions/mappedoperator.py:474`):
+    /// the count when every expansion input is a literal, else `None`. `None` also covers a task
+    /// that is not mapped at all, like `_get_literal_expansion_count` (`models/dagrun.py:2115`).
+    pub fn literal_expansion_count(&self, task_id: &str) -> Option<usize> {
+        let task = self.effective(task_id)?;
+        let context = self.mapped_context(task_id);
+        let mut mapped = !context.group_inputs.is_empty();
+        let mut count = 1usize;
+        if is_mapped_task(task) {
+            mapped = true;
+            let (kind, value) = expand_input(task)?;
+            count = parse_time_count_parts(kind, value)?;
+        }
+        for input in &context.group_inputs {
+            count = count.checked_mul(parse_time_count(input)?)?;
+        }
+        mapped.then_some(count)
+    }
+
+    /// Whether the Dag has anything that creates regions: a mapped task or a loop.
+    pub fn has_dynamic_nodes(&self) -> bool {
+        self.has_loop
+            || self
+                .mapped
+                .values()
+                .any(|context| !context.group_inputs.is_empty())
+            || self.tasks.iter().any(|(_, task)| is_mapped_task(task))
     }
 
     pub fn priority_weight(&self, task_id: &str) -> Option<i64> {
@@ -688,6 +751,139 @@ fn python_datetime_str(date: DateTime<Utc>) -> String {
     }
 }
 
+/// `SerializedMappedOperator._get_specified_expand_input` (`mappedoperator.py:437`) / a mapped
+/// group's `expand_input`: the `(type, value)` of the serialized expand input.
+pub fn expand_input(task: &Value) -> Option<(&str, &Value)> {
+    let attr = task
+        .get("_expand_input_attr")
+        .and_then(Value::as_str)
+        .unwrap_or("op_kwargs_expand_input");
+    let input = task
+        .get(attr)
+        .or_else(|| task.get("op_kwargs_expand_input"))
+        .or_else(|| task.get("expand_input"))?;
+    Some((input.get("type")?.as_str()?, input.get("value")?))
+}
+
+/// `is_mapped(task)`: the serialized operator is a `SerializedMappedOperator`.
+pub fn is_mapped_task(task: &Value) -> bool {
+    task.get("_is_mapped").and_then(Value::as_bool) == Some(true)
+}
+
+/// `task.get_needs_expansion()` from the serialized flags: a mapped operator, or a task of a
+/// mapped task group (which sets `_needs_expansion` on its members).
+pub fn needs_expansion(task: &Value) -> bool {
+    let flag = |key: &str| task.get(key).and_then(Value::as_bool) == Some(true);
+    flag("_is_mapped") || flag("_needs_expansion")
+}
+
+/// `SchedulerExpandInput.get_parse_time_mapped_ti_count()` (`models/expandinput.py:112,188`).
+fn parse_time_count(input: &Value) -> Option<usize> {
+    parse_time_count_parts(input.get("type")?.as_str()?, input.get("value")?)
+}
+
+fn parse_time_count_parts(kind: &str, value: &Value) -> Option<usize> {
+    match kind {
+        "dict-of-lists" => {
+            let map = encoded_dict(value)?;
+            if map.is_empty() {
+                return Some(0);
+            }
+            map.values().try_fold(1usize, |count, item| {
+                count.checked_mul(parse_time_value_len(item)?)
+            })
+        }
+        "list-of-dicts" => match plain_encoded(value)? {
+            Value::Array(items) => Some(items.len()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `len(v)` for a value known at parse time; an XComArg or a mapped argument is not.
+fn parse_time_value_len(value: &Value) -> Option<usize> {
+    match plain_encoded(value)? {
+        Value::Array(items) => Some(items.len()),
+        Value::Object(map) => Some(map.len()),
+        Value::String(text) => Some(text.chars().count()),
+        _ => None,
+    }
+}
+
+fn encoded_dict(value: &Value) -> Option<&Map<String, Value>> {
+    if let Some(kind) = value.get("__type") {
+        if kind.as_str() != Some("dict") {
+            return None;
+        }
+        return value.get("__var").and_then(Value::as_object);
+    }
+    value.as_object()
+}
+
+/// The plain value behind an envelope; a `xcomref` or `mapped_argument` envelope has no
+/// parse-time value (it is resolved when the task runs).
+fn plain_encoded(value: &Value) -> Option<&Value> {
+    static NULL: Value = Value::Null;
+    match value {
+        Value::Object(map) => match map.get("__type").and_then(Value::as_str) {
+            Some("xcomref" | "mapped_argument") => None,
+            Some("dict" | "list" | "tuple" | "set" | "str") => {
+                Some(map.get("__var").unwrap_or(&NULL))
+            }
+            Some(_) => None,
+            None => Some(value),
+        },
+        other => Some(other),
+    }
+}
+
+/// Walk the serialized task-group tree once, recording for each operator the mapped groups that
+/// enclose it (innermost first) and whether a loop does.
+fn collect_mapped_contexts(
+    group: &Value,
+    stack: &mut Vec<Value>,
+    in_loop: bool,
+    out: &mut HashMap<String, MappedContext>,
+    has_loop: &mut bool,
+) {
+    let in_loop = in_loop || group.get("loop").is_some_and(|value| !value.is_null());
+    *has_loop |= in_loop;
+    let pushed = group
+        .get("expand_input")
+        .filter(|value| !value.is_null())
+        .cloned();
+    if let Some(input) = &pushed {
+        stack.push(input.clone());
+    }
+    if let Some(children) = group.get("children").and_then(Value::as_object) {
+        for child in children.values() {
+            let (Some(kind), Some(value)) = (child.get(0).and_then(Value::as_str), child.get(1))
+            else {
+                continue;
+            };
+            match kind {
+                "operator" => {
+                    if let Some(task_id) = value.as_str() {
+                        out.insert(
+                            task_id.to_string(),
+                            MappedContext {
+                                group_inputs: stack.iter().rev().cloned().collect(),
+                                in_loop,
+                            },
+                        );
+                    }
+                }
+                "taskgroup" => collect_mapped_contexts(value, stack, in_loop, out, has_loop),
+                _ => {}
+            }
+        }
+    }
+    if pushed.is_some() {
+        stack.pop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -892,6 +1088,129 @@ mod tests {
             ),
             base + Duration::seconds(86_400)
         );
+    }
+
+    fn mapped_task(task_id: &str, input: Value) -> Value {
+        json!({
+            "task_id": task_id, "task_type": "_PythonDecoratedOperator", "_is_mapped": true,
+            "_expand_input_attr": "op_kwargs_expand_input", "op_kwargs_expand_input": input
+        })
+    }
+
+    #[test]
+    fn literal_expansion_counts_own_and_group_inputs() {
+        let data = json!({
+            "__version": 3,
+            "dag": {
+                "dag_id": "d",
+                "tasks": [
+                    {"__type": "operator", "__var": {"task_id": "plain", "task_type": "EmptyOperator"}},
+                    {"__type": "operator", "__var": mapped_task("lit", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"a": [1, 2, 3], "b": ["x", "y"]}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("none", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"a": {"__type": "xcomref", "__var": {}}}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("zero", json!({
+                        "type": "dict-of-lists", "value": {"__type": "dict", "__var": {}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("kwargs", json!({
+                        "type": "list-of-dicts", "value": [{"x": 1}, {"x": 2}]
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("dict", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "dict", "__var": {"a": 1, "b": 2}}}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("tuple", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "tuple", "__var": [1, 2, 3]}}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("set", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "set", "__var": [1, 2]}}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("string", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": "abcd"}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("mapped_argument", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "mapped_argument", "__var": {}}}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("datetime", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "datetime", "__var": 1.5}}}
+                    }))},
+                    {"__type": "operator", "__var": {"task_id": "op.member", "task_type": "EmptyOperator"}},
+                    {"__type": "operator", "__var": mapped_task("op.nested", json!({
+                        "type": "dict-of-lists", "value": {"__var": {"v": [1, 2]}, "__type": "dict"}
+                    }))},
+                    {"__type": "operator", "__var": {"task_id": "op.inner.task", "task_type": "EmptyOperator"}}
+                ],
+                "task_group": {"children": {
+                    "plain": ["operator", "plain"], "lit": ["operator", "lit"],
+                    "none": ["operator", "none"], "zero": ["operator", "zero"],
+                    "kwargs": ["operator", "kwargs"],
+                    "dict": ["operator", "dict"], "tuple": ["operator", "tuple"],
+                    "set": ["operator", "set"], "string": ["operator", "string"],
+                    "mapped_argument": ["operator", "mapped_argument"],
+                    "datetime": ["operator", "datetime"],
+                    "op": ["taskgroup", {"_group_id": "op", "is_mapped": true,
+                        "expand_input": {"type": "dict-of-lists",
+                            "value": {"__type": "dict", "__var": {"num": [1, 2, 3]}}},
+                        "children": {
+                            "op.member": ["operator", "op.member"],
+                            "op.nested": ["operator", "op.nested"],
+                            "inner": ["taskgroup", {"_group_id": "inner", "is_mapped": true,
+                                "expand_input": {"type": "list-of-dicts", "value": [{"a": 1}, {"a": 2}]},
+                                "children": {"op.inner.task": ["operator", "op.inner.task"]}}]
+                        }}]
+                }}
+            }
+        });
+        let tasks = DagTasks::from_data(&data);
+        assert_eq!(tasks.literal_expansion_count("plain"), None);
+        assert_eq!(tasks.literal_expansion_count("lit"), Some(6));
+        assert_eq!(tasks.literal_expansion_count("none"), None);
+        assert_eq!(tasks.literal_expansion_count("zero"), Some(0));
+        assert_eq!(tasks.literal_expansion_count("kwargs"), Some(2));
+        // len() of the argument decides: a dict, tuple, set or string is known at parse time.
+        assert_eq!(tasks.literal_expansion_count("dict"), Some(2));
+        assert_eq!(tasks.literal_expansion_count("tuple"), Some(3));
+        assert_eq!(tasks.literal_expansion_count("set"), Some(2));
+        assert_eq!(tasks.literal_expansion_count("string"), Some(4));
+        // Only a run-time reference (or a value with no len()) is unknown.
+        assert_eq!(tasks.literal_expansion_count("mapped_argument"), None);
+        assert_eq!(tasks.literal_expansion_count("datetime"), None);
+        // A group member's count is the product of every mapped ancestor group.
+        assert_eq!(tasks.literal_expansion_count("op.member"), Some(3));
+        // op.nested is inside op (3) and expands 2 more; op.inner.task is inside op and inner.
+        assert_eq!(tasks.literal_expansion_count("op.nested"), Some(6));
+        assert_eq!(tasks.literal_expansion_count("op.inner.task"), Some(6));
+        assert!(tasks.needs_expansion("op.member"));
+        assert!(!tasks.needs_expansion("plain"));
+        assert!(tasks.has_dynamic_nodes());
+    }
+
+    #[test]
+    fn loops_are_recorded_around_their_tasks() {
+        let data = json!({
+            "__version": 3,
+            "dag": {"dag_id": "d", "tasks": [
+                {"__type": "operator", "__var": {"task_id": "inside", "task_type": "EmptyOperator"}},
+                {"__type": "operator", "__var": {"task_id": "outside", "task_type": "EmptyOperator"}}
+            ], "task_group": {"children": {
+                "loop": ["taskgroup", {"_group_id": "loop", "loop": {"max_iterations": 2},
+                    "children": {"inside": ["operator", "inside"]}}],
+                "outside": ["operator", "outside"]
+            }}}
+        });
+        let tasks = DagTasks::from_data(&data);
+        assert!(tasks.mapped_context("inside").in_loop);
+        assert!(!tasks.mapped_context("outside").in_loop);
+        assert!(tasks.has_dynamic_nodes());
     }
 
     #[test]

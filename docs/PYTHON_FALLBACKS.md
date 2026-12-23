@@ -1072,3 +1072,14 @@ until its blocking conditions in this phase have landed.
    in-process (`main.rs:24-28`, `units/mod.rs:118-137`); keeping `/execution/*` native while
    shrinking the worker supervisor must preserve the worker/parent JWT, version negotiation,
    reschedule/HITL/state-store semantics and canary behavior proved by `harness/execution/*.sh`.
+
+## SC1: scheduler core state (2026-12-22)
+
+| Item | Today |
+|---|---|
+| `DagRun.update_state` com folhas efetivas, deadlock e `dagrun_timeout` | Rust (`crates/airflow-scheduler/src/{schedule,state}.rs`) |
+| `PrevDagrunDep` / `NotPreviouslySkippedDep` / setup constraint / teardown scope | Rust, uma query por run para os estados do run anterior e para os XComs de skip |
+| `start_from_trigger` | Rust parcial: a task fica no worker e um aviso é gravado; ver `docs/FUNCTIONAL_GAPS_SCHEDULER.md#start_from_trigger` |
+| `fail_fast` / `max_consecutive_failed_dag_runs` | pendente (PR3) |
+| Expansão de mapped tasks, `_revise_map_indexes_if_mapped` | pendente (SC2+); instâncias já expandidas são lidas |
+| `_set_exceeds_max_active_runs` no timeout | pendente; o run falha e as TIs não terminadas viram `skipped` |

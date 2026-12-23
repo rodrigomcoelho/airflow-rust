@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod asset_changes;
 pub mod asset_events;
 pub mod asset_lookup;
 pub mod asset_state_store;
