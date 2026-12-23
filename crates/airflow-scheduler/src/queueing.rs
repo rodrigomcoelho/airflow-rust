@@ -216,6 +216,8 @@ struct Candidate {
     created_version_data: Option<Value>,
     created_bundle_version: Option<String>,
     run_version: RunVersion,
+    /// Rendered from the run's pinned `log_template` by `port::workload_log_path`.
+    log_path: String,
 }
 
 impl Candidate {
@@ -250,6 +252,7 @@ impl Candidate {
                 id: row.get("run_version_id"),
                 hash: row.get("run_version_hash"),
             },
+            log_path: crate::port::workload_log_path(row)?,
         })
     }
 }
@@ -472,10 +475,13 @@ async fn queue_candidates(
         select ti.id::text as id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number,
                ti.dag_version_id::text as dag_version_id, ti.region_index, ti.queue,
                ti.executor,
-               ti.pool, ti.pool_slots, ti.priority_weight,
+               ti.pool, ti.pool_slots, ti.priority_weight, ti.hostname,
                ti.context_carrier, ti.state,
+               dr.logical_date, dr.data_interval_start, dr.data_interval_end,
+               dr.run_after,
                d.relative_fileloc, d.bundle_name, d.max_active_tasks,
                d.has_task_concurrency_limits,
+               lt.filename as log_template,
                dr.bundle_version as run_bundle_version,
                dv.version_data as created_version_data,
                dv.bundle_version as created_bundle_version,
@@ -486,6 +492,7 @@ async fn queue_candidates(
           join dag d on d.dag_id = ti.dag_id
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
           left join dag_version dv on dv.id = dr.created_dag_version_id
+          left join log_template lt on lt.id = dr.log_template_id
           left join lateral (
               select v.id, s.dag_hash
                 from dag_version v
@@ -890,7 +897,9 @@ impl Scheduler {
                 priority_weight: candidate.priority_weight,
             };
             let workload = Workload {
-                token: token(&ti, 600).map_err(SchedulerError::Workload)?,
+                // `valid_for=[scheduler] task_queued_timeout` (`workloads/base.py:118-126`).
+                token: token(&ti, self.config.task_queued_timeout_secs.max(1.0) as i64)
+                    .map_err(SchedulerError::Workload)?,
                 dag_rel_path: candidate.relative_fileloc.clone().unwrap_or_default(),
                 bundle_info: BundleInfo {
                     name: candidate.bundle_name.clone(),
@@ -901,10 +910,7 @@ impl Scheduler {
                         candidate.created_version_data.clone(),
                     ),
                 },
-                log_path: Some(format!(
-                    "dag_id={}/run_id={}/task_id={}/attempt={}.log",
-                    candidate.dag_id, candidate.run_id, candidate.task_id, candidate.try_number
-                )),
+                log_path: Some(candidate.log_path.clone()),
                 ti,
                 sentry_integration: "sentry_sdk.integrations.celery.CeleryIntegration".to_string(),
                 type_: WorkloadType::ExecuteTask,
@@ -1053,7 +1059,7 @@ mod tests {
     }
 
     fn scheduler_at(pool: &'static PgPool) -> Scheduler {
-        let mut config = SchedulerConfig::from_config();
+        let mut config = SchedulerConfig::from_config().expect("config");
         config.redis_url = String::new();
         config.parallel_slots = 32;
         config.max_tis_per_query = 16;
