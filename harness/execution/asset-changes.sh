@@ -308,7 +308,9 @@ if [ "$consumed_reference" != "$consumed_native" ]; then
   fail=1
 fi
 
-# DagRun reads carry the same consumed asset events as the run context (`routes/dag_runs.py:67-83`).
+# DagRun reads answer [] even with consumed events in the database: 3.4.1's
+# `safe_extract_from_orm` never lazy-loads the association (`routes/dag_runs.py:67-83`,
+# `datamodels/taskinstance.py:420-447`).
 read_run() {
   local base="$1"
   curl -sS -H "Authorization: Bearer $TOKEN" "$base/execution/dag-runs/canary/$RUN" \
