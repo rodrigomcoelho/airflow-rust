@@ -134,6 +134,12 @@ Counts from the 3.4.1 `config.yml` sections relevant to this component (`executi
 | CL-06 | CLI | `airflow` CLI bootstrap/fallback: host `scripts/run-original-cli.sh` runs `docker compose -p airflow-original exec -T airflow-apiserver airflow ...`; image path runs `python3.13 -m airflow` (`bin/airflow.rs:283-312`; `scripts/run-original-cli.sh:1-25`) | `original_cli_command` (`bin/airflow.rs:304-318`) chooses script if present else Python; `RUST_FALLBACK_LOG` records args | Native CLI on a host checkout silently depends on the reference compose stack being up for fallback commands; in image it depends on Python Airflow packages; `airflow` without Python fails 127 | feature missing / slower | read `bin/airflow.rs:283-318`, `scripts/run-original-cli.sh` | Document dependency; avoid fallback for default deployment commands |
 | CL-07 | CLI | `airflow celery worker` / `airflow triggerer` / `airflow dag-processor` command options (`cli/definition.py:160-178`; `cli/commands/triggerer_command.py:95-140`; `cli/cli_config.py:2312-2327`) | `celery worker` exits 2 on unsupported flags (`bin/airflow.rs:119-142`); `triggerer` silently ignores all flags except `--capacity` (`:205-237`); `dag-processor` forwards to binary that exits 2 on unknown flags (`:239-255`, `main.rs:6-23`) | Daemon/pid/log/queue/team/concurrency flags are refused or silently ignored depending on component | feature missing / silently ignored | read `bin/airflow.rs:119-255`, `main.rs:6-23` | Share one daemon/flag parser across native component commands |
 
+### Resolved
+
+| ID | Resolved | Change |
+|---|---|---|
+| CL-01 | 2026-12-22 | `airflow db migrate` upgrades a stamped database to the 3.4.1 head: the reference's per-revision SQL runs one revision per transaction under the original's `pg_advisory_lock(1)` (lock_timeout 1800), FAB provider migrations included, refusing unknown or newer stamps and team names that only differ in case. 9 revisions are hand-ported where the offline renderer differs from the online run (row-batch UUID backfills, pickled `dag_run.conf`, deadline/callback conversions, `deadline_alert` extraction, `callback.bundle_name`, `asset_dag_run_queue` rebuild). Proof: `harness/db/upgrade.sh` A/B against the real `airflow db migrate` from 2.6.2, 2.10.3, 3.0.0, 3.1.8, 3.2.0, 3.3.0 and the intermediate revisions of 0109/0080: identical schema dumps and identical table data; `docs/research/schema-migrations.md` classifies every revision that touches data or the catalog. |
+
 ### Configuration options never read by Rust (3.4.1 `config.yml` / provider `config`)
 
 Verified by extracting every option of each section from the 3.4.1 `config.yml` and provider YAML (`celery`, `celery_broker_transport_options`, `celery_result_backend_transport_options`, `celery_kubernetes_executor`, `kubernetes_executor`, `local_kubernetes_executor`) and searching Rust source for literal config lookups (`grep` for `"section", "option"` pairs and option names). "Read by Python child" means the option is honored by the Python task SDK/child launched by the Rust bridge/child, not by Rust code.
@@ -177,7 +183,7 @@ Verified by extracting every option of each section from the 3.4.1 `config.yml` 
 
 ### `docs/MAP.md` rows disproven by this audit
 
-- `migrate`: `done` → `partial` (`db migrate` does not upgrade stamped databases).
+- `migrate`: `done` → `partial` (`db migrate` does not upgrade stamped databases). Resolved 2026-12-22: the upgrade path is ported (`docs/research/schema-migrations.md`).
 - `bundle`: `done (U3 parcial; ...)` → `partial` (local-only, no versioning/refresh/team/template sync).
 - `dagproc`: `done (U5 + U6 parcial, ...)` → `partial` (no asset/alias rows, bundle versions, stats/callbacks parity).
 - `dagrow`: `done (U1 + write do U2)` → `partial` (config defaults hardcoded, `exceeds_max_non_backfill` always false).
