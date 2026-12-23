@@ -308,6 +308,14 @@ impl Scheduler {
             .lock()
             .expect("dag cache")
             .reconcile(&current);
+        let current_keys: HashSet<String> = current
+            .iter()
+            .map(|(dag_id, version, _)| format!("{dag_id}@{version}"))
+            .collect();
+        self.warned_asset_timetables
+            .lock()
+            .expect("warned asset timetables")
+            .retain(|key| current_keys.contains(key));
         Ok(())
     }
 
@@ -419,18 +427,17 @@ impl Scheduler {
         if deadline >= Utc::now() {
             return Ok(false);
         }
-        let updated = sqlx::query(
+        let finished: Option<String> = sqlx::query_scalar(
             "update dag_run set state = 'failed', end_date = now() \
-             where dag_id = $1 and run_id = $2 and state = 'running'",
+             where dag_id = $1 and run_id = $2 and state = 'running' returning run_type",
         )
         .bind(dag_id)
         .bind(run_id)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected();
-        if updated == 0 {
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(run_type) = finished else {
             return Ok(false);
-        }
+        };
         sqlx::query(
             r#"
             update task_instance
@@ -452,6 +459,9 @@ impl Scheduler {
         .bind(run_id)
         .execute(&mut **tx)
         .await?;
+        if run_type != "backfill" {
+            self.refresh_exceeds_max_active_runs(tx, dag_id).await?;
+        }
         println!("airflow-scheduler: run {run_id} of {dag_id} timed out");
         self.produce_dag_callback(tx, dag_id, run_id, true, "timed_out")
             .await?;
@@ -906,6 +916,33 @@ impl Scheduler {
 
     /// `DagRun.update_state`: the run's terminal state from its effective leaves, plus the
     /// deadlock branch, producing the Dag callback on a transition.
+    /// `_set_exceeds_max_active_runs` from the database (`SJR:3355-3356,3419-3420`): a finished
+    /// non-backfill run frees the Dag, so a `max_active_runs` Dag is selected again without a
+    /// parse. 3.4.1 does not do this when a run is finished outside the scheduler (API mark,
+    /// delete, clear); the flag then clears on the next Dag parse.
+    async fn refresh_exceeds_max_active_runs(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+    ) -> Result<(), SchedulerError> {
+        sqlx::query(
+            r#"
+            update dag d
+               set exceeds_max_non_backfill = (
+                   select count(*) from dag_run r
+                    where r.dag_id = d.dag_id
+                      and r.state in ('queued', 'running')
+                      and r.run_type != 'backfill'
+               ) >= coalesce(d.max_active_runs, 0)
+             where d.dag_id = $1
+            "#,
+        )
+        .bind(dag_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
     async fn update_run_state(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -938,17 +975,19 @@ impl Scheduler {
             RunVerdict::Failed => ("failed", "task_failure"),
             RunVerdict::Deadlocked => ("failed", "all_tasks_deadlocked"),
         };
-        let updated = sqlx::query(
+        let finished: Option<String> = sqlx::query_scalar(
             "update dag_run set state = $3, end_date = now() \
-             where dag_id = $1 and run_id = $2 and state = 'running'",
+             where dag_id = $1 and run_id = $2 and state = 'running' returning run_type",
         )
         .bind(dag_id)
         .bind(run_id)
         .bind(next)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected();
-        if updated > 0 {
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(run_type) = finished {
+            if run_type != "backfill" {
+                self.refresh_exceeds_max_active_runs(tx, dag_id).await?;
+            }
             if verdict == RunVerdict::Deadlocked {
                 println!(
                     "airflow-scheduler: task deadlock (no runnable tasks); marking {dag_id}/{run_id} failed"
@@ -956,8 +995,9 @@ impl Scheduler {
             }
             self.produce_dag_callback(tx, dag_id, run_id, verdict != RunVerdict::Success, reason)
                 .await?;
+            return Ok(1);
         }
-        Ok(updated as usize)
+        Ok(0)
     }
 
     /// `DagRun.produce_dag_callback` (`models/dagrun.py:1607-1650`): the `DagCallbackRequest`
@@ -1391,6 +1431,7 @@ mod tests {
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),
             last_orphanage: Mutex::new(None),
+            warned_asset_timetables: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
@@ -1559,6 +1600,7 @@ mod tests {
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),
             last_orphanage: Mutex::new(None),
+            warned_asset_timetables: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),

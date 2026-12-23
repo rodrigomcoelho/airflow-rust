@@ -1,82 +1,15 @@
 //! Asset-triggered and asset-gated run creation against a scratch PostgreSQL database.
 //!
-//! Run with `AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql://airflow:airflow@localhost:PORT/airflow`
-//! and `--ignored`. The test creates its own database (from the configured server) and drops it,
-//! so the configured one is never touched.
+//! Run with `AIRFLOW_SCHEDULER_DSN=postgres://airflow:airflow@localhost:PORT/airflow` and
+//! `--ignored`. The test creates its own database on that server and drops it, so the
+//! installation's own database is never touched.
 
 use std::time::Duration;
 
 use airflow_scheduler::{Scheduler, SchedulerConfig};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use sqlx::{Connection, PgPool, Row};
-
-/// A uniquely named database created from the configured server and dropped at the end.
-struct Scratch {
-    admin: PgPool,
-    pool: PgPool,
-    name: String,
-    url: String,
-}
-
-impl Scratch {
-    async fn create() -> Self {
-        let configured = airflow_db::database_url();
-        let (base, _) = configured
-            .rsplit_once('/')
-            .expect("configured DSN has a database");
-        let name = format!("scratch_sched_{}", std::process::id());
-        let admin = PgPool::connect(&format!("{base}/postgres"))
-            .await
-            .expect("admin connection");
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "drop database if exists {name}"
-        )))
-        .execute(&admin)
-        .await
-        .expect("drop old scratch");
-        sqlx::query(sqlx::AssertSqlSafe(format!("create database {name}")))
-            .execute(&admin)
-            .await
-            .expect("create scratch");
-        let url = format!("{base}/{name}");
-        let pool = PgPool::connect(&url).await.expect("scratch connection");
-        // The dump sets an empty search_path on its session; apply it on a throwaway
-        // connection so the pool's connections keep the default.
-        let mut schema = sqlx::PgConnection::connect(&url)
-            .await
-            .expect("schema connection");
-        sqlx::raw_sql(include_str!("../../airflow-db/assets/schema.sql"))
-            .execute(&mut schema)
-            .await
-            .expect("schema");
-        schema.close().await.ok();
-        Self {
-            admin,
-            pool,
-            name,
-            url,
-        }
-    }
-
-    async fn drop(self) {
-        self.pool.close().await;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "select pg_terminate_backend(pid) from pg_stat_activity where datname = '{}'",
-            self.name
-        )))
-        .execute(&self.admin)
-        .await
-        .expect("terminate");
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "drop database if exists {}",
-            self.name
-        )))
-        .execute(&self.admin)
-        .await
-        .expect("drop scratch");
-    }
-}
+use sqlx::{PgPool, Row};
 
 fn asset(name: &str, uri: &str) -> Value {
     json!({"__type": "asset", "name": name, "uri": uri, "group": "asset", "extra": {}})
@@ -233,7 +166,7 @@ fn config() -> SchedulerConfig {
         idle_sleep_secs: 0.1,
         parallel_slots: 0,
         max_dagruns_per_loop: 10,
-        max_dagruns_per_loop_to_schedule: 1,
+        max_dagruns_per_loop_to_schedule: 20,
         max_tis_per_query: 1,
         orphaned_check_interval_secs: 300.0,
         task_queued_timeout_secs: 600.0,
@@ -254,6 +187,14 @@ async fn runs(pool: &PgPool, dag_id: &str) -> Vec<String> {
         .collect()
 }
 
+async fn exceeds(pool: &PgPool, dag_id: &str) -> bool {
+    sqlx::query_scalar("select exceeds_max_non_backfill from dag where dag_id = $1")
+        .bind(dag_id)
+        .fetch_one(pool)
+        .await
+        .expect("exceeds")
+}
+
 async fn queued(pool: &PgPool, dag_id: &str) -> i64 {
     sqlx::query_scalar("select count(*) from asset_dag_run_queue where target_dag_id = $1")
         .bind(dag_id)
@@ -263,14 +204,15 @@ async fn queued(pool: &PgPool, dag_id: &str) -> i64 {
 }
 
 #[tokio::test]
-#[ignore = "needs a PostgreSQL server in AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
 async fn asset_events_create_runs_and_consume_their_queue_rows() {
-    let scratch = Scratch::create().await;
-    let pool = scratch.pool.clone();
+    let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+    let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
     // The scheduler opens the process-wide pool from the environment.
     unsafe {
-        std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", &scratch.url);
+        std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn());
     }
+    let pool = scratch.pool().clone();
 
     sqlx::query(
         "insert into log_template (id, filename, elasticsearch_id, created_at) values (1, 'x', 'x', now())",
@@ -473,7 +415,72 @@ async fn asset_events_create_runs_and_consume_their_queue_rows() {
     holder.rollback().await.expect("release the row");
     scheduler.run_once().await.expect("pass after release");
     assert_eq!(queued(&pool, "asset_race").await, 0);
-    scheduler.complete().await.expect("complete");
 
-    scratch.drop().await;
+    // A max_active_runs=1 time Dag: the flag set by the first run must clear when the run
+    // finishes (success or dagrun_timeout), or the Dag is never selected again without a parse.
+    // Earlier runs are finished so the per-loop run limit only sees these two Dags.
+    sqlx::query("update dag_run set state = 'success' where state in ('queued', 'running')")
+        .execute(&pool)
+        .await
+        .expect("settle earlier runs");
+    let due = Utc::now() - chrono::Duration::hours(1);
+    let cron = json!({"__type": "airflow.timetables.trigger.CronTriggerTimetable",
+                      "__var": {"expression": "* * * * *", "timezone": "UTC",
+                                "interval": 0.0, "run_immediately": false}});
+    add_dag(
+        &pool,
+        "time_limited",
+        &document("time_limited", cron.clone(), false),
+        1,
+        None,
+        false,
+        Some(due),
+    )
+    .await;
+    add_dag(
+        &pool,
+        "time_timeout",
+        &json!({"__version__": 3, "dag": {
+            "dag_id": "time_timeout",
+            "tasks": document("time_timeout", cron.clone(), false)["dag"]["tasks"].clone(),
+            "timetable": cron,
+            "catchup": false,
+            "start_date": 0.0,
+            "timezone": "UTC",
+            "dagrun_timeout": {"__type": "timedelta", "__var": 1.0}
+        }}),
+        1,
+        None,
+        false,
+        Some(due),
+    )
+    .await;
+
+    scheduler.run_once().await.expect("first limited pass");
+    assert_eq!(runs(&pool, "time_limited").await.len(), 1);
+    assert!(exceeds(&pool, "time_limited").await);
+    assert_eq!(runs(&pool, "time_timeout").await.len(), 1);
+    assert!(exceeds(&pool, "time_timeout").await);
+
+    // The task succeeds: update_state finishes the run and clears the flag.
+    sqlx::query("update task_instance set state = 'success' where dag_id = 'time_limited'")
+        .execute(&pool)
+        .await
+        .expect("finish task");
+    // The run is older than its dagrun_timeout: the scheduler fails it and clears the flag.
+    sqlx::query(
+        "update dag_run set start_date = now() - interval '1 hour' \
+          where dag_id = 'time_timeout' and state = 'running'",
+    )
+    .execute(&pool)
+    .await
+    .expect("age the run");
+    scheduler.run_once().await.expect("finishing pass");
+    assert!(!exceeds(&pool, "time_limited").await);
+    assert!(!exceeds(&pool, "time_timeout").await);
+
+    scheduler.run_once().await.expect("next run pass");
+    assert_eq!(runs(&pool, "time_limited").await.len(), 2);
+    assert_eq!(runs(&pool, "time_timeout").await.len(), 2);
+    scheduler.complete().await.expect("complete");
 }

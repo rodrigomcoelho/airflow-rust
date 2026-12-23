@@ -64,14 +64,19 @@ pause_others() {
   psql_q "update dag set is_paused = false where dag_id like 'sc4\_%'" >/dev/null
 }
 
-# Fixed pending slots so the time-based runs of the corpus are deterministic: the gated Dag is
-# due, the asset-or-time Dag is not.
+# Fixed pending slots so the time-based runs of the corpus are deterministic: the gated Dag and
+# the two max_active_runs Dags are due, the asset-or-time Dag is not.
 fixed_slots() {
   psql_q "update dag set next_dagrun = '2026-01-02T00:00:00Z',
                  next_dagrun_data_interval_start = '2026-01-01T00:00:00Z',
                  next_dagrun_data_interval_end = '2026-01-02T00:00:00Z',
                  next_dagrun_create_after = '2026-01-02T00:00:00Z'
-           where dag_id = 'sc4_gated'" >/dev/null
+           where dag_id in ('sc4_gated', 'sc4_time_limited', 'sc4_time_timeout')" >/dev/null
+  fixed_asset_slots
+}
+
+# Only the asset-triggered/time corpus slots, after a reparse recalculated every Dag.
+fixed_asset_slots() {
   psql_q "update dag set next_dagrun = '2027-06-01T00:00:00Z',
                  next_dagrun_data_interval_start = '2027-05-31T00:00:00Z',
                  next_dagrun_data_interval_end = '2027-06-01T00:00:00Z',
@@ -146,6 +151,62 @@ dump() {
   } > "$out.txt"
 }
 
+# Native runtime end to end: the producer's task succeeds through the Rust worker and the
+# Execution API (no row inserted by hand), which writes the asset event and queues the consumer;
+# the consumer's asset-triggered run is created and finishes too.
+run_end_to_end() {
+  for binary in target/debug/airflow-worker target/debug/airflow-execution; do
+    if [ ! -x "$binary" ]; then
+      echo "$binary is not built (cargo build -p airflow-worker -p airflow-execution)" >&2
+      return 1
+    fi
+  done
+  $COMPOSE exec -T redis redis-cli -n 0 FLUSHDB >/dev/null 2>&1 || true
+  psql_q "update dag set is_paused = true where dag_id like 'sc4\_%'" >/dev/null
+  psql_q "update dag set is_paused = false
+           where dag_id in ('sc4_e2e_producer', 'sc4_e2e_consumer')" >/dev/null
+
+  sh scripts/run-rust-execution.sh > "$WORK/e2e-execution.log" 2>&1 &
+  RUST_PIDS+=("$!")
+  for _ in $(seq 1 30); do
+    code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18093/execution/health || true)
+    [ "$code" = "200" ] && break
+    sleep 1
+  done
+  sh scripts/run-rust-scheduler.sh > "$WORK/e2e-scheduler.log" 2>&1 &
+  RUST_PIDS+=("$!")
+  RUST_WORKER_EXECUTION_URL="http://host.docker.internal:18093/execution/" \
+    target/debug/airflow-worker > "$WORK/e2e-worker.log" 2>&1 &
+  RUST_PIDS+=("$!")
+  sleep 3
+
+  curl -sS -f -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d '{"logical_date":"2026-11-20T00:00:00Z"}' \
+    "$BASE/api/v2/dags/sc4_e2e_producer/dagRuns"
+
+  local producer="" consumer=""
+  for _ in $(seq 1 240); do
+    producer=$(psql_q "select coalesce(state, '') from dag_run where dag_id = 'sc4_e2e_producer' order by id desc limit 1")
+    consumer=$(psql_q "select coalesce(state, '') from dag_run where dag_id = 'sc4_e2e_consumer' order by id desc limit 1")
+    [ "$producer" = success ] && [ "$consumer" = success ] && break
+    sleep 2
+  done
+  echo "e2e producer=${producer:-none} consumer=${consumer:-none}"
+  if [ "$producer" != success ] || [ "$consumer" != success ]; then
+    tail -20 "$WORK/e2e-scheduler.log" "$WORK/e2e-worker.log" "$WORK/e2e-execution.log" >&2 || true
+    return 1
+  fi
+  local left
+  left=$(psql_q "select count(*) from asset_dag_run_queue where target_dag_id = 'sc4_e2e_consumer'")
+  [ "$left" = 0 ] || { echo "the consumer still has $left queued rows" >&2; return 1; }
+  local consumed
+  consumed=$(psql_q "select count(*) from dagrun_asset_event dae
+                       join dag_run dr on dr.id = dae.dag_run_id
+                      where dr.dag_id = 'sc4_e2e_consumer'")
+  [ "$consumed" -ge 1 ] || { echo "the consumer run has no consumed events" >&2; return 1; }
+}
+
 run_side() {
   MODE="$1"
   install_corpus
@@ -167,9 +228,26 @@ run_side() {
   run_scheduler "$1-pass1" || return 1
   dump "$1-pass1"
 
-  # Phase 2: free the limited Dag, unpause the consumer, and drop the asset from one Dag.
+  # Phase 2: finish the runs of the max_active_runs Dags through the scheduler itself (a task
+  # success for one, a dagrun_timeout for the other) and move their pending slot forward. The
+  # next run must be created in a later pass without any Dag parse in between.
+  psql_q "update task_instance set state = 'success', end_date = now()
+           where dag_id = 'sc4_time_limited'" >/dev/null
+  psql_q "update dag_run set start_date = now() - interval '1 hour'
+           where dag_id = 'sc4_time_timeout' and state = 'running'" >/dev/null
+  psql_q "update dag set next_dagrun = '2026-02-01T00:00:00Z',
+                 next_dagrun_data_interval_start = '2026-01-31T00:00:00Z',
+                 next_dagrun_data_interval_end = '2026-02-01T00:00:00Z',
+                 next_dagrun_create_after = '2026-02-01T00:00:00Z'
+           where dag_id in ('sc4_time_limited', 'sc4_time_timeout')" >/dev/null
+  # Unpause the consumer and free the asset-limited Dag.
   psql_q "update dag_run set state = 'success' where dag_id = 'sc4_limit'" >/dev/null
   psql_q "update dag set is_paused = false where dag_id = 'sc4_paused'" >/dev/null
+
+  run_scheduler "$1-pass2" || return 1
+  dump "$1-pass2"
+
+  # Phase 3: a Dag that stops depending on an asset; its queued rows are deleted, no run.
   install_edited
   local edited=false
   for _ in $(seq 1 150); do
@@ -183,18 +261,26 @@ run_side() {
     echo "sc4_stale was not reparsed without its asset" >&2
     return 1
   fi
-  fixed_slots
+  fixed_asset_slots
 
-  run_scheduler "$1-pass2" || return 1
-  dump "$1-pass2"
+  run_scheduler "$1-pass3" || return 1
+  dump "$1-pass3"
+
+  if [ "$MODE" = rust ]; then
+    run_end_to_end || return 1
+  fi
 }
+
+# The shared stack mounts the dags folder of whichever checkout created it: recreate it from
+# this checkout before parsing anything (we hold the stack lock).
+$COMPOSE up -d --force-recreate >/dev/null 2>&1
 
 run_side reference
 # The next side starts from a clean database: drop what this side wrote.
 $COMPOSE exec -T redis redis-cli -n 0 FLUSHDB >/dev/null 2>&1 || true
 run_side rust
 
-for phase in pass1 pass2; do
+for phase in pass1 pass2 pass3; do
   if ! diff -u "$WORK/reference-$phase.txt" "$WORK/rust-$phase.txt"; then
     echo "SC4 $phase differs from the 3.4.1 scheduler" >&2
     exit 1

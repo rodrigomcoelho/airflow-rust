@@ -6,6 +6,8 @@ no worker consumes its tasks.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pendulum
 
 from airflow.providers.standard.operators.bash import BashOperator
@@ -57,3 +59,18 @@ sc4_paused = make("sc4_paused", [paused])
 sc4_stale = make("sc4_stale", [stale, stale_other])
 sc4_conflict_a = make("sc4_conflict_a", [conflict_1])
 sc4_conflict_b = make("sc4_conflict_b", [conflict_2])
+# Time-based Dags for the `exceeds_max_non_backfill` refresh: after their first run finishes
+# (success or dagrun_timeout) the next run must be created without a Dag parse.
+sc4_time_limited = make("sc4_time_limited", "@daily", max_active_runs=1)
+sc4_time_timeout = make(
+    "sc4_time_timeout", "@daily", max_active_runs=1, dagrun_timeout=timedelta(seconds=1)
+)
+
+# End-to-end case (native runtime): the producer's task success writes the asset event, the
+# consumer's asset-triggered run is created from it and finishes.
+e2e = Asset("s3://sc4/e2e")
+with DAG(
+    "sc4_e2e_producer", schedule=None, start_date=START, catchup=False
+) as sc4_e2e_producer:
+    BashOperator(task_id="produce", bash_command="true", outlets=[e2e])
+sc4_e2e_consumer = make("sc4_e2e_consumer", [e2e])

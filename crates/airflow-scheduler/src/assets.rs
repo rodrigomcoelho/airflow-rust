@@ -12,12 +12,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::port::{
-    Scheduler, SchedulerError, dag_version_document, latest_dag_version, latest_dag_versions,
-    new_carrier,
+    Scheduler, SchedulerError, dag_version_document, latest_dag_versions, resolved_bundle_version,
 };
 
 /// `DagRun.generate_run_id` for an asset-triggered run: no logical date, so the random suffix
@@ -73,6 +72,8 @@ pub(crate) struct AssetReadiness {
     pub(crate) gated_ready: HashSet<String>,
     /// Facts of the latest serialized version of the Dags that own queued rows.
     facts: HashMap<String, Arc<crate::state::DagFacts>>,
+    /// The Dag version each fact set came from, so run creation reads the same version.
+    versions: HashMap<String, String>,
     /// Active assets and alias expansions for the conditions of those Dags.
     pub(crate) resolution: AssetResolution,
 }
@@ -323,6 +324,20 @@ fn parse_condition(value: &Value) -> Result<AssetCondition, ()> {
     }
 }
 
+/// A serialized document that cannot be decoded or has an unexpected shape, as opposed to a
+/// real SQL error: the Dag is skipped and the pass goes on.
+fn unreadable_dag(err: &sqlx::Error) -> bool {
+    !matches!(
+        err,
+        sqlx::Error::Database(_)
+            | sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::PoolTimedOut
+            | sqlx::Error::PoolClosed
+            | sqlx::Error::WorkerCrashed
+    )
+}
+
 /// One `asset_dag_run_queue` row joined to its asset, with the 3.4.1 consumed-by-Dag check.
 #[derive(Debug, Clone)]
 pub struct QueuedRow {
@@ -376,7 +391,8 @@ pub async fn delete_stale_queue_rows(
         r#"
         delete from asset_dag_run_queue q
          using dag d
-         where d.dag_id = q.target_dag_id and d.asset_expression is null
+         where d.dag_id = q.target_dag_id
+           and (d.asset_expression is null or d.asset_expression::text = 'null')
         "#,
     )
     .execute(&mut **tx)
@@ -783,14 +799,41 @@ pub async fn update_asset_orphanage(pool: &PgPool) -> Result<usize, sqlx::Error>
         .fetch_all(&mut *tx)
         .await?;
     let active_set: HashSet<(String, String)> = active.iter().cloned().collect();
+    let referenced: HashSet<(String, String)> = assets
+        .iter()
+        .filter(|asset| asset.referenced)
+        .map(|asset| (asset.name.clone(), asset.uri.clone()))
+        .collect();
 
+    // `_orphan_unreferenced_assets`: one delete for every active entry whose asset is no longer
+    // referenced.
     let mut changed = 0;
-    for asset in assets.iter().filter(|asset| !asset.referenced) {
-        let result = sqlx::query("delete from asset_active where name = $1 and uri = $2")
-            .bind(&asset.name)
-            .bind(&asset.uri)
-            .execute(&mut *tx)
-            .await?;
+    let orphans: Vec<&(String, String)> = active
+        .iter()
+        .filter(|key| !referenced.contains(*key))
+        .collect();
+    if !orphans.is_empty() {
+        let result = sqlx::query(
+            r#"
+            delete from asset_active aa
+             using unnest($1::varchar[], $2::varchar[]) as o(name, uri)
+             where aa.name = o.name and aa.uri = o.uri
+            "#,
+        )
+        .bind(
+            orphans
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            orphans
+                .iter()
+                .map(|(_, uri)| uri.clone())
+                .collect::<Vec<_>>(),
+        )
+        .execute(&mut *tx)
+        .await?;
         changed += result.rows_affected() as usize;
     }
 
@@ -798,12 +841,8 @@ pub async fn update_asset_orphanage(pool: &PgPool) -> Result<usize, sqlx::Error>
     // entry that is being orphaned never creates a conflict.
     let name_to_uri: HashMap<String, String> = active
         .iter()
-        .filter(|(name, uri)| {
-            assets
-                .iter()
-                .any(|asset| asset.referenced && &asset.name == name && &asset.uri == uri)
-        })
-        .map(|(name, uri)| (name.clone(), uri.clone()))
+        .filter(|key| referenced.contains(*key))
+        .cloned()
         .collect();
     let uri_to_name: HashMap<String, String> = name_to_uri
         .iter()
@@ -812,6 +851,7 @@ pub async fn update_asset_orphanage(pool: &PgPool) -> Result<usize, sqlx::Error>
     let mut incoming_name_to_uri: HashMap<String, String> = HashMap::new();
     let mut incoming_uri_to_name: HashMap<String, String> = HashMap::new();
     let mut warnings: HashMap<String, Vec<String>> = HashMap::new();
+    let mut conflicts: Vec<(i32, String)> = Vec::new();
     let mut to_activate: Vec<(String, String)> = Vec::new();
     for asset in assets.iter().filter(|asset| asset.referenced) {
         if active_set.contains(&(asset.name.clone(), asset.uri.clone())) {
@@ -822,10 +862,10 @@ pub async fn update_asset_orphanage(pool: &PgPool) -> Result<usize, sqlx::Error>
             .or_else(|| incoming_name_to_uri.get(&asset.name))
             && existing != &asset.uri
         {
-            let message = conflict_message(&asset.name, &asset.uri, &asset.group, "name", existing);
-            for dag_id in referencing_dags(&mut tx, asset.id).await? {
-                warnings.entry(dag_id).or_default().push(message.clone());
-            }
+            conflicts.push((
+                asset.id,
+                conflict_message(&asset.name, &asset.uri, &asset.group, "name", existing),
+            ));
             continue;
         }
         if let Some(existing) = uri_to_name
@@ -833,15 +873,48 @@ pub async fn update_asset_orphanage(pool: &PgPool) -> Result<usize, sqlx::Error>
             .or_else(|| incoming_uri_to_name.get(&asset.uri))
             && existing != &asset.name
         {
-            let message = conflict_message(&asset.name, &asset.uri, &asset.group, "uri", existing);
-            for dag_id in referencing_dags(&mut tx, asset.id).await? {
-                warnings.entry(dag_id).or_default().push(message.clone());
-            }
+            conflicts.push((
+                asset.id,
+                conflict_message(&asset.name, &asset.uri, &asset.group, "uri", existing),
+            ));
             continue;
         }
         incoming_name_to_uri.insert(asset.name.clone(), asset.uri.clone());
         incoming_uri_to_name.insert(asset.uri.clone(), asset.name.clone());
         to_activate.push((asset.name.clone(), asset.uri.clone()));
+    }
+    if !conflicts.is_empty() {
+        // One query for the Dags that reference every conflicting asset, like the reference's
+        // scheduled_dags / producing_tasks / consuming_tasks relationships.
+        let ids: Vec<i32> = conflicts.iter().map(|(asset_id, _)| *asset_id).collect();
+        let rows = sqlx::query(
+            r#"
+            select asset_id, dag_id from dag_schedule_asset_reference where asset_id = any($1)
+            union all
+            select asset_id, dag_id from task_outlet_asset_reference where asset_id = any($1)
+            union all
+            select asset_id, dag_id from task_inlet_asset_reference where asset_id = any($1)
+            order by 1, 2
+            "#,
+        )
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut by_asset: HashMap<i32, Vec<String>> = HashMap::new();
+        for row in &rows {
+            by_asset
+                .entry(row.try_get("asset_id")?)
+                .or_default()
+                .push(row.try_get("dag_id")?);
+        }
+        for (asset_id, message) in conflicts {
+            for dag_id in by_asset.get(&asset_id).into_iter().flatten() {
+                warnings
+                    .entry(dag_id.clone())
+                    .or_default()
+                    .push(message.clone());
+            }
+        }
     }
     if !to_activate.is_empty() {
         sqlx::query(
@@ -907,28 +980,6 @@ pub async fn update_asset_orphanage(pool: &PgPool) -> Result<usize, sqlx::Error>
     changed += cleaned.rows_affected() as usize;
     tx.commit().await?;
     Ok(changed)
-}
-
-/// The Dag ids that reference an asset by schedule, outlet or inlet (the reference's
-/// `scheduled_dags`, `producing_tasks`, `consuming_tasks`), one row per reference.
-async fn referencing_dags(
-    tx: &mut Transaction<'_, Postgres>,
-    asset_id: i32,
-) -> Result<Vec<String>, sqlx::Error> {
-    let rows: Vec<String> = sqlx::query_scalar(
-        r#"
-        select dag_id from dag_schedule_asset_reference where asset_id = $1
-        union all
-        select dag_id from task_outlet_asset_reference where asset_id = $1
-        union all
-        select dag_id from task_inlet_asset_reference where asset_id = $1
-        order by 1
-        "#,
-    )
-    .bind(asset_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    Ok(rows)
 }
 
 /// `AssetConflict` warning text: the reference's f-string with `{value!r}`.
@@ -1002,10 +1053,22 @@ impl Scheduler {
         let mut refs = Vec::new();
         let mut aliases = HashSet::new();
         for (dag_id, version, hash) in versions {
-            let Some(facts) = self.dag_facts_for(tx, &dag_id, &version, &hash).await? else {
+            let facts = match self.dag_facts_for(tx, &dag_id, &version, &hash).await {
+                Ok(facts) => facts,
+                Err(SchedulerError::Database(err)) if unreadable_dag(&err) => {
+                    // One unreadable Dag does not stop the pass; its queued rows stay.
+                    eprintln!(
+                        "airflow-scheduler: {dag_id}: unreadable serialized Dag ({err}); queued rows are kept"
+                    );
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            let Some(facts) = facts else {
                 continue;
             };
             facts.assets.collect_assets(&mut refs, &mut aliases);
+            readiness.versions.insert(dag_id.clone(), version);
             readiness.facts.insert(dag_id, facts);
         }
         let mut aliases: Vec<String> = aliases.into_iter().collect();
@@ -1019,10 +1082,18 @@ impl Scheduler {
             };
             if facts.assets.condition.is_none() {
                 // A custom timetable that overrides the asset protocol is user code: keep its
-                // queued rows instead of guessing a condition.
-                println!(
-                    "airflow-scheduler: {dag_id}: asset-aware timetable not ported; queued rows are kept"
-                );
+                // queued rows instead of guessing a condition, and say it once per Dag version.
+                let version = readiness.versions.get(dag_id).cloned().unwrap_or_default();
+                let first = self
+                    .warned_asset_timetables
+                    .lock()
+                    .expect("warned asset timetables")
+                    .insert(format!("{dag_id}@{version}"));
+                if first {
+                    println!(
+                        "airflow-scheduler: {dag_id}: asset-aware timetable not ported; queued rows are kept"
+                    );
+                }
                 continue;
             }
             let ready = facts.assets.ready(keys, &readiness.resolution);
@@ -1149,9 +1220,9 @@ impl Scheduler {
                 .collect()
         };
 
-        // The Dag document is read once per Dag (from the version the facts came from), never
+        // The Dag document is read once per Dag, from the version the facts came from, never
         // once per queued event.
-        let Some((version, _hash)) = latest_dag_version(&mut **tx, dag_id).await? else {
+        let Some(version) = readiness.versions.get(dag_id).cloned() else {
             return Ok(0);
         };
         let Some(data) = dag_version_document(&mut **tx, &version).await? else {
@@ -1212,59 +1283,23 @@ impl Scheduler {
         if serialized.is_null() {
             return Ok(None);
         }
-        let bundle_version = if serialized
-            .get("disable_bundle_versioning")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            None
-        } else {
-            bundle_version
-        };
-        let carrier = new_carrier();
-        let inserted = sqlx::query(
-            r#"
-            insert into dag_run (
-                dag_id, queued_at, logical_date, state, run_id, run_type, triggered_by, conf,
-                data_interval_start, data_interval_end, run_after, created_at, updated_at,
-                clear_number, bundle_version, context_carrier, created_dag_version_id,
-                creating_job_id, log_template_id
-            )
-            values ($1, clock_timestamp(), null, 'queued', $2, 'asset_triggered', 'ASSET',
-                    '{}'::jsonb, null, null, $3, clock_timestamp(), clock_timestamp(), 0, $4,
-                    $5, $6::uuid, $7, (select coalesce(max(id), 0) from log_template))
-            returning id
-            "#,
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(run_after)
-        .bind(bundle_version)
-        .bind(json!({ "__var": carrier, "__type": "dict" }))
-        .bind(version)
-        .bind(self.job_id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let Some(inserted) = inserted else {
-            return Ok(None);
-        };
-        let run_pk: i32 = inserted.try_get("id")?;
-        match airflow_dags::dags_write::create_task_instances(
-            tx, dag_id, run_id, version, data, None, &carrier,
+        crate::port::create_queued_run(
+            self,
+            tx,
+            &crate::port::NewRun {
+                dag_id,
+                run_id,
+                logical_date: None,
+                data_interval: None,
+                run_after,
+                run_type: "asset_triggered",
+                triggered_by: "ASSET",
+                bundle_version: resolved_bundle_version(&serialized, bundle_version).as_deref(),
+                dag_version_id: version,
+            },
+            data,
         )
         .await
-        {
-            Ok(()) => {}
-            Err(airflow_dags::CreateTaskInstancesError::Database(err)) => return Err(err.into()),
-            Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => {
-                return Err(SchedulerError::ExecutorConfig(format!(
-                    "dag {dag_id}: {err}"
-                )));
-            }
-        }
-        airflow_dags::deadlines::create_for_run(tx, dag_id, run_pk, version).await?;
-        println!("airflow-scheduler: created {dag_id} {run_id}");
-        Ok(Some(run_pk))
     }
 }
 

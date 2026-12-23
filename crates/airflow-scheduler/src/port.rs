@@ -9,7 +9,7 @@
 //! Scope: enough to drive a manual run with `all_success` upstreams, retries and deferred tasks to
 //! a terminal state with the Python worker. See `docs/research/scheduler.md` for what is deferred.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -276,6 +276,8 @@ pub struct Scheduler {
     last_drain: std::sync::Mutex<Option<std::time::Instant>>,
     last_heartbeat_check: std::sync::Mutex<Option<std::time::Instant>>,
     last_orphanage: std::sync::Mutex<Option<std::time::Instant>>,
+    /// `(dag_id, dag_version_id)` of asset timetables already reported as not ported.
+    pub(crate) warned_asset_timetables: std::sync::Mutex<HashSet<String>>,
     /// Parsed Dag facts, bounded and reconciled by `(dag_version_id, dag_hash)` (ADR-033).
     dag_cache: std::sync::Mutex<crate::dag_cache::DagCache>,
     /// Backoff per run whose scheduling errored, so a broken run does not hot-loop.
@@ -471,6 +473,101 @@ pub(crate) fn new_carrier() -> Value {
     json!({ "traceparent": format!("00-{trace_id}-{span_id}-01") })
 }
 
+/// The fields of a new queued Dag run, shared by the scheduled and the asset-triggered paths.
+pub(crate) struct NewRun<'a> {
+    pub(crate) dag_id: &'a str,
+    pub(crate) run_id: &'a str,
+    pub(crate) logical_date: Option<DateTime<Utc>>,
+    pub(crate) data_interval: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    pub(crate) run_after: DateTime<Utc>,
+    pub(crate) run_type: &'a str,
+    pub(crate) triggered_by: &'a str,
+    pub(crate) bundle_version: Option<&'a str>,
+    pub(crate) dag_version_id: &'a str,
+}
+
+/// `_create_orm_dagrun` (`serialization/definitions/dag.py:1436-1512`): the queued run pinned to
+/// one Dag version, its task instances and its deadline alerts. The caller owns the transaction.
+pub(crate) async fn create_queued_run(
+    scheduler: &Scheduler,
+    tx: &mut Transaction<'_, Postgres>,
+    run: &NewRun<'_>,
+    data: &Value,
+) -> Result<Option<i32>, SchedulerError> {
+    let carrier = new_carrier();
+    let inserted = sqlx::query(
+        r#"
+        insert into dag_run (
+            dag_id, queued_at, logical_date, state, run_id, run_type, triggered_by, conf,
+            data_interval_start, data_interval_end, run_after, created_at, updated_at,
+            clear_number, bundle_version, context_carrier, created_dag_version_id,
+            creating_job_id, log_template_id
+        )
+        values ($1, clock_timestamp(), $2, 'queued', $3, $4, $5, '{}'::jsonb, $6, $7, $8,
+                clock_timestamp(), clock_timestamp(), 0, $9, $10, $11::uuid, $12,
+                (select coalesce(max(id), 0) from log_template))
+        returning id
+        "#,
+    )
+    .bind(run.dag_id)
+    .bind(run.logical_date)
+    .bind(run.run_id)
+    .bind(run.run_type)
+    .bind(run.triggered_by)
+    .bind(run.data_interval.map(|(start, _)| start))
+    .bind(run.data_interval.map(|(_, end)| end))
+    .bind(run.run_after)
+    .bind(run.bundle_version)
+    .bind(json!({ "__var": carrier, "__type": "dict" }))
+    .bind(run.dag_version_id)
+    .bind(scheduler.job_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(inserted) = inserted else {
+        return Ok(None);
+    };
+    let run_pk: i32 = inserted.try_get("id")?;
+    match airflow_dags::dags_write::create_task_instances(
+        tx,
+        run.dag_id,
+        run.run_id,
+        run.dag_version_id,
+        data,
+        run.logical_date,
+        &carrier,
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(airflow_dags::CreateTaskInstancesError::Database(err)) => return Err(err.into()),
+        Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => {
+            return Err(SchedulerError::ExecutorConfig(format!(
+                "dag {}: {err}",
+                run.dag_id
+            )));
+        }
+    }
+    airflow_dags::deadlines::create_for_run(tx, run.dag_id, run_pk, run.dag_version_id).await?;
+    println!("airflow-scheduler: created {} {}", run.dag_id, run.run_id);
+    Ok(Some(run_pk))
+}
+
+/// `_create_orm_dagrun`: the Dag row's bundle version, unless the Dag disables versioning.
+pub(crate) fn resolved_bundle_version(
+    serialized: &Value,
+    dag_bundle_version: Option<&str>,
+) -> Option<String> {
+    if serialized
+        .get("disable_bundle_versioning")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        None
+    } else {
+        dag_bundle_version.map(str::to_string)
+    }
+}
+
 /// `Timetable.generate_run_id`: `scheduled__<run_after>` for every non-partitioned timetable (the
 /// random suffix belongs to `CronPartitionTimetable`, which is not ported).
 fn scheduled_run_id(_timetable: &airflow_timetable::Timetable, run_after: DateTime<Utc>) -> String {
@@ -529,6 +626,7 @@ impl Scheduler {
             last_drain: std::sync::Mutex::new(None),
             last_heartbeat_check: std::sync::Mutex::new(None),
             last_orphanage: std::sync::Mutex::new(None),
+            warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(
                 crate::dag_cache::DagCache::capacity_from_env(),
             )),
@@ -1035,78 +1133,33 @@ impl Scheduler {
         };
 
         let run_id = scheduled_run_id(&timetable, run_after);
-        let carrier = new_carrier();
-        let inserted = sqlx::query(
-            r#"
-            insert into dag_run (
-                dag_id, queued_at, logical_date, state, run_id, run_type, triggered_by, conf,
-                data_interval_start, data_interval_end, run_after, created_at, updated_at,
-                clear_number, bundle_version, context_carrier, created_dag_version_id,
-                creating_job_id, log_template_id
-            )
-            select $1, clock_timestamp(), $2, 'queued', $3, 'scheduled', 'TIMETABLE',
-                   '{}'::jsonb, $4, $5, $6, clock_timestamp(), clock_timestamp(), 0, $7, $8, v.id,
-                   $9, (select coalesce(max(id), 0) from log_template)
-            from dag_version v
-            where v.dag_id = $1
-            order by v.version_number desc
-            limit 1
-            returning id, created_dag_version_id::text
-            "#,
+        let bundle_version = resolved_bundle_version(&serialized, row.bundle_version.as_deref());
+        let Some(run_pk) = create_queued_run(
+            self,
+            tx,
+            &NewRun {
+                dag_id,
+                run_id: &run_id,
+                logical_date: Some(logical_date),
+                data_interval: interval_start.zip(interval_end),
+                run_after,
+                run_type: "scheduled",
+                triggered_by: "TIMETABLE",
+                bundle_version: bundle_version.as_deref(),
+                dag_version_id: &version,
+            },
+            &data,
         )
-        .bind(dag_id)
-        .bind(logical_date)
-        .bind(&run_id)
-        .bind(interval_start)
-        .bind(interval_end)
-        .bind(run_after)
-        .bind(
-            serialized
-                .get("bundle_version")
-                .cloned()
-                .unwrap_or(Value::Null)
-                .as_str()
-                .map(str::to_string),
-        )
-        .bind(json!({ "__var": carrier, "__type": "dict" }))
-        .bind(self.job_id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        let Some(inserted) = inserted else {
+        .await?
+        else {
             return Ok(0);
         };
-        let version_id: Option<String> = inserted.try_get("created_dag_version_id")?;
-        if let Some(version_id) = version_id {
-            match airflow_dags::dags_write::create_task_instances(
-                tx,
-                dag_id,
-                &run_id,
-                &version_id,
-                &data,
-                Some(logical_date),
-                &carrier,
-            )
-            .await
-            {
-                Ok(()) => {}
-                Err(airflow_dags::CreateTaskInstancesError::Database(err)) => {
-                    return Err(err.into());
-                }
-                Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => {
-                    return Err(SchedulerError::ExecutorConfig(format!(
-                        "dag {dag_id}: {err}"
-                    )));
-                }
+        if let Some((locked_ids, consumed_events)) = gated {
+            // The consumed events are written before the cleanup query reads them back.
+            if !consumed_events.is_empty() {
+                crate::assets::insert_consumed_events(tx, run_pk, &consumed_events).await?;
             }
-            let run_pk: i32 = inserted.try_get("id")?;
-            airflow_dags::deadlines::create_for_run(tx, dag_id, run_pk, &version_id).await?;
-            if let Some((locked_ids, consumed_events)) = gated {
-                // Flush the consumed events before the cleanup query reads them back.
-                if !consumed_events.is_empty() {
-                    crate::assets::insert_consumed_events(tx, run_pk, &consumed_events).await?;
-                }
-                crate::assets::delete_consumed_queue_rows(tx, dag_id, &locked_ids).await?;
-            }
+            crate::assets::delete_consumed_queue_rows(tx, dag_id, &locked_ids).await?;
         }
         println!("airflow-scheduler: created {dag_id} {run_id}");
         self.advance_schedule(
