@@ -273,12 +273,27 @@ async fn asset_events_create_runs_and_consume_their_queue_rows() {
     )
     .await;
     // A Dag that no longer depends on an asset: its queued rows are deleted.
+    // The Python Dag processor can store "no asset" as SQL NULL or as a JSON null.
     add_dag(
         &pool,
         "asset_stale",
         &document("asset_stale", asset_triggered(all_a.clone(), true), false),
         16,
         None,
+        false,
+        None,
+    )
+    .await;
+    add_dag(
+        &pool,
+        "asset_stale_json",
+        &document(
+            "asset_stale_json",
+            asset_triggered(all_a.clone(), true),
+            false,
+        ),
+        16,
+        Some(&Value::Null),
         false,
         None,
     )
@@ -295,6 +310,7 @@ async fn asset_events_create_runs_and_consume_their_queue_rows() {
     queue(&pool, "asset_or", c, e2).await;
     queue(&pool, "asset_gated", a, e1).await;
     queue(&pool, "asset_stale", a, e1).await;
+    queue(&pool, "asset_stale_json", a, e1).await;
 
     let scheduler = Scheduler::start(config()).await.expect("scheduler");
     scheduler.run_once().await.expect("pass 1");
@@ -310,6 +326,8 @@ async fn asset_events_create_runs_and_consume_their_queue_rows() {
     assert_eq!(queued(&pool, "asset_gated").await, 0);
     assert_eq!(runs(&pool, "asset_stale").await, Vec::<String>::new());
     assert_eq!(queued(&pool, "asset_stale").await, 0);
+    assert_eq!(runs(&pool, "asset_stale_json").await, Vec::<String>::new());
+    assert_eq!(queued(&pool, "asset_stale_json").await, 0);
     // The batch run consumed both events of its condition.
     let consumed: i64 = sqlx::query_scalar(
         "select count(*) from dagrun_asset_event dae join dag_run dr on dr.id = dae.dag_run_id where dr.dag_id = 'asset_two'",
