@@ -2234,6 +2234,25 @@ mod tests {
     }
 
     #[test]
+    fn task_retries_uses_the_serialized_defaults() {
+        let defaults = json!({
+            "dag": {"tasks": [{"task_id": "t"}], "default_args": {"retries": 2}},
+            "client_defaults": {"tasks": {"retries": 3}},
+        });
+        assert_eq!(task_retries(&defaults, "t"), Some(3));
+        let dag_default = json!({
+            "dag": {"tasks": [{"task_id": "t"}], "default_args": {"retries": 2}},
+        });
+        assert_eq!(task_retries(&dag_default, "t"), Some(2));
+        // A task without the key runs with the serialized default, which is 0, never a guess.
+        let none = json!({"dag": {"tasks": [{"task_id": "t"}]}});
+        assert_eq!(task_retries(&none, "t"), Some(0));
+        let own = json!({"dag": {"tasks": [{"task_id": "t", "retries": 5}]}});
+        assert_eq!(task_retries(&own, "t"), Some(5));
+        assert_eq!(task_retries(&json!({}), "t"), None);
+    }
+
+    #[test]
     fn next_kwargs_keep_their_encoding_and_only_the_event_is_added() {
         let payload = json!({"__classname__": "X", "__version__": 2, "__data__": 1});
         let legacy_event = json!({"__type": "dict", "__var": {}});

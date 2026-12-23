@@ -100,6 +100,16 @@ wait_ti_state blocking success 180
 wait_ti_state healthy_blocking success 180
 printf 'blocking: task=success healthy=success\n'
 
+# JSON-null next_kwargs: the event is merged into an empty mapping, not failed as NoneType.
+rm -f "$PWD/logs/trigger_fixture/gate-gate"
+trigger_run gate
+wait_marker gate-start 60
+psql_q "update task_instance set next_kwargs = 'null'::jsonb
+         where dag_id = 'trigger_semantics' and task_id = 'gate' and state = 'deferred'" > /dev/null
+touch "$PWD/logs/trigger_fixture/gate-gate"
+wait_ti_state gate success 120
+printf 'json-null-next-kwargs: task=success\n'
+
 # TaskFailedEvent with retries left: the attempt is archived and its successor retried, then the
 # second trigger run succeeds and pushes only the success XCom.
 rm -f "$PWD/logs/trigger_fixture/retry-attempts"

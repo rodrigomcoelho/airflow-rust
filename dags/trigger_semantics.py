@@ -90,6 +90,12 @@ with DAG(
         trigger_name="CountingTrigger",
         trigger_kwargs={"name": "two-b"},
     )
+    gate = DeferOperator(
+        task_id="gate",
+        scenario="gate",
+        trigger_name="GateTrigger",
+        trigger_kwargs={"name": "gate"},
+    )
     retry = DeferOperator(
         task_id="retry",
         scenario="retry",

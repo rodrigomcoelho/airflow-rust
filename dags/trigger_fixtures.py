@@ -175,6 +175,25 @@ class CountingTrigger(BaseTrigger):
         yield TriggerEvent({"name": self.name})
 
 
+class GateTrigger(BaseTrigger):
+    """Waits for a gate file before yielding, so the harness can rewrite next_kwargs meanwhile."""
+
+    def __init__(self, name: str = "gate"):
+        super().__init__()
+        self.name = name
+
+    def serialize(self):
+        return ("trigger_fixtures.GateTrigger", {"name": self.name})
+
+    async def run(self):
+        directory = Path(os.environ.get("TRIGGER_FIXTURE_DIR", "/tmp/trigger_fixture"))
+        marker(f"{self.name}-start")
+        while not (directory / f"{self.name}-gate").exists():
+            await asyncio.sleep(0.2)
+        marker(f"{self.name}-event")
+        yield TriggerEvent({"gate": True})
+
+
 class BadImportTrigger(BaseTrigger):
     """Defers onto a module that calls sys.exit() when imported."""
 
