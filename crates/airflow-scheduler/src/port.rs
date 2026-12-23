@@ -663,7 +663,7 @@ impl Scheduler {
         let mut actions = 0;
         for id in &ids {
             if self
-                .handle_attempt_failure(id, &["running", "restarting"], &msg)
+                .handle_attempt_failure(id, &["running", "restarting"], &msg, Some(timeout))
                 .await?
             {
                 actions += 1;
@@ -687,12 +687,14 @@ impl Scheduler {
         id: &str,
         expected: &[&str],
         msg: &str,
+        heartbeat_timeout: Option<f64>,
     ) -> Result<bool, SchedulerError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
             r#"
             select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.try_number, ti.max_tries,
                    ti.state, ti.working_set,
+                   ti.last_heartbeat_at < now() - make_interval(secs => $2) as heartbeat_expired,
                    coalesce(
                        ti.dag_version_id,
                        dr.created_dag_version_id,
@@ -715,6 +717,7 @@ impl Scheduler {
             "#,
         )
         .bind(id)
+        .bind(heartbeat_timeout.unwrap_or(0.0))
         .fetch_optional(&mut *tx)
         .await?;
         let Some(row) = row else {
@@ -727,6 +730,10 @@ impl Scheduler {
                 .as_deref()
                 .is_some_and(|state| expected.contains(&state))
         {
+            return Ok(false);
+        }
+        // A heartbeat may have landed between the caller's read and this lock: the task is alive.
+        if heartbeat_timeout.is_some() && !row.get::<bool, _>("heartbeat_expired") {
             return Ok(false);
         }
         let try_number: i32 = row.get("try_number");
@@ -1695,12 +1702,25 @@ impl Scheduler {
                 Err(err) => {
                     broker_down = true;
                     eprintln!("airflow-scheduler: cannot publish {label}: {err}");
-                    // 3.4.1 turns the executor's FAILED event into `handle_failure`: a retry while
-                    // tries are left, otherwise a failure with its callback.
+                    // 3.4.1's `_handle_executor_events` logs the mismatch before turning the
+                    // executor's FAILED event into `handle_failure`.
+                    let executor = airflow_config::get("core", "executor")
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or_else(|| "CeleryExecutor".to_string());
+                    insert_event_for(
+                        self.pool,
+                        &id,
+                        "state mismatch",
+                        &format!(
+                            "Executor {executor} reported that the task instance {label} finished with state failed, but the task instance's state attribute is queued. Learn more: https://airflow.apache.org/docs/apache-airflow/stable/troubleshooting.html#task-state-changed-externally"
+                        ),
+                    )
+                    .await?;
                     self.handle_attempt_failure(
                         &id,
                         &["queued"],
                         &format!("Task could not be published to the broker ({err})."),
+                        None,
                     )
                     .await?;
                 }

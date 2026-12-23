@@ -442,7 +442,7 @@ mod tests {
     #[ignore = "needs a scratch Redis on 16390"]
     fn a_restore_without_a_counter_puts_the_message_back() {
         use airflow_worker::broker::{self, Delivery, UNACKED_KEY};
-        const URL: &str = "redis://localhost:16390/0";
+        const URL: &str = "redis://localhost:16390/4";
         let mut con = connection(URL).expect("connection");
         redis::cmd("FLUSHDB").exec(&mut con).expect("flush");
         let message = serde_json::json!({

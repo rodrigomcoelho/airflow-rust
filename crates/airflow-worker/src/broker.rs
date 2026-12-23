@@ -120,7 +120,7 @@ pub fn track(connection: &mut Connection, delivery: &Delivery) -> redis::RedisRe
         .arg(&delivery.tag)
         .arg(payload.to_string())
         .ignore();
-    pipe.query(connection)
+    exec(connection, &mut pipe)
 }
 
 /// `QoS.ack`: the task ended, so the message is no longer redeliverable.
@@ -134,7 +134,20 @@ pub fn ack(connection: &mut Connection, delivery: &Delivery) -> redis::RedisResu
         .arg(UNACKED_KEY)
         .arg(&delivery.tag)
         .ignore();
-    pipe.query(connection)
+    exec(connection, &mut pipe)
+}
+
+/// Run a MULTI/EXEC pipeline: an aborted transaction (a WATCH fired) answers nil, which
+/// `query::<()>` would accept as success and hide a lost track or ack.
+fn exec(connection: &mut Connection, pipe: &mut redis::Pipeline) -> redis::RedisResult<()> {
+    let value: redis::Value = pipe.query(connection)?;
+    if matches!(value, redis::Value::Nil) {
+        return Err(redis::RedisError::from((
+            redis::ErrorKind::Client,
+            "the watched unacked keys changed, so the transaction did not run",
+        )));
+    }
+    Ok(())
 }
 
 const RELEASE_MUTEX: &str = r#"
@@ -230,8 +243,12 @@ pub fn restore_by_tag(
                 pipe.query(connection)
             }
             // Keep the unacked entry (the transaction aborts): the caller reconnects and retries,
-            // or a later visibility pass does, instead of losing the message.
-            Err(err) => Err(err),
+            // or a later visibility pass does, instead of losing the message. redis::transaction
+            // does not UNWATCH when the closure errors, and this connection is reused.
+            Err(err) => {
+                let _: redis::RedisResult<()> = redis::cmd("UNWATCH").query(connection);
+                Err(err)
+            }
         }
     })
 }
@@ -414,7 +431,7 @@ mod tests {
     #[test]
     #[ignore = "needs a scratch Redis on 16390"]
     fn a_tracked_delivery_is_restored_after_the_visibility_timeout() {
-        let mut connection = redis::Client::open("redis://localhost:16390/0")
+        let mut connection = redis::Client::open("redis://localhost:16390/1")
             .expect("client")
             .get_connection()
             .expect("connection");
@@ -497,7 +514,7 @@ mod tests {
     #[test]
     #[ignore = "needs a scratch Redis on 16390"]
     fn a_restore_racing_another_writer_never_loses_a_message() {
-        const URL: &str = "redis://localhost:16390/0";
+        const URL: &str = "redis://localhost:16390/2";
         let mut setup = redis::Client::open(URL)
             .expect("client")
             .get_connection()
@@ -581,5 +598,69 @@ mod tests {
         assert!(pattern_matches("a.#", "a.b.c"));
         assert!(pattern_matches("#", "anything"));
         assert!(!pattern_matches("a.b", "a.c"));
+    }
+
+    /// A corrupt entry, as the LAST expired tag, makes restore_by_tag error. The connection is
+    /// reused: it must not keep watching `unacked`, or the next track/ack is aborted (nil) and
+    /// silently does nothing.
+    #[test]
+    #[ignore = "needs a scratch Redis on 16390"]
+    fn a_failed_restore_releases_the_watch_for_the_next_track_and_ack() {
+        const URL: &str = "redis://localhost:16390/3";
+        let mut connection = redis::Client::open(URL)
+            .expect("client")
+            .get_connection()
+            .expect("connection");
+        let mut writer = redis::Client::open(URL)
+            .expect("client")
+            .get_connection()
+            .expect("connection");
+        redis::cmd("FLUSHDB").exec(&mut connection).expect("flush");
+        // A restorable tag first, the corrupt one last (higher score sorts first).
+        let _: i64 = redis::cmd("HSET")
+            .arg(UNACKED_KEY)
+            .arg("corrupt")
+            .arg("not a message list")
+            .query(&mut connection)
+            .expect("hset");
+        let _: i64 = redis::cmd("ZADD")
+            .arg(UNACKED_INDEX_KEY)
+            .arg(now_score() - 100.0)
+            .arg("corrupt")
+            .query(&mut connection)
+            .expect("zadd");
+        restore_visible(&mut connection, 1).expect("the restore pass goes on after one error");
+
+        // Another slot changes the watched hash after the failed restore.
+        let _: i64 = redis::cmd("HSET")
+            .arg(UNACKED_KEY)
+            .arg("other")
+            .arg("x")
+            .query(&mut writer)
+            .expect("hset");
+
+        let message = serde_json::json!({
+            "body": "e30=",
+            "properties": {
+                "delivery_tag": "watch-tag",
+                "delivery_info": {"exchange": "", "routing_key": "default"},
+            },
+            "headers": {},
+        });
+        let delivery = Delivery::from_message("default", message.to_string());
+        track(&mut connection, &delivery).expect("track is really applied");
+        let tracked: bool = redis::cmd("HEXISTS")
+            .arg(UNACKED_KEY)
+            .arg(&delivery.tag)
+            .query(&mut connection)
+            .expect("hexists");
+        assert!(tracked, "track was silently aborted by a leftover WATCH");
+        ack(&mut connection, &delivery).expect("ack is really applied");
+        let tracked: bool = redis::cmd("HEXISTS")
+            .arg(UNACKED_KEY)
+            .arg(&delivery.tag)
+            .query(&mut connection)
+            .expect("hexists");
+        assert!(!tracked, "ack was silently aborted by a leftover WATCH");
     }
 }
