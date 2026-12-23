@@ -41,7 +41,10 @@ def reason(stacktrace: str | None) -> str:
     text = PATH.sub("<path>", stacktrace or "").strip()
     if not text:
         return ""
-    line = text.splitlines()[-1]
+    lines = [
+        line for line in text.splitlines() if line and not line.startswith("(Background")
+    ]
+    line = lines[-1] if lines else ""
     _, separator, message = line.partition(": ")
     if not separator:
         message = line
@@ -104,21 +107,38 @@ def main() -> int:
             failures += 1
     print(f"import_error: {len(got)} rows")
 
-    # Known difference: a NUL byte in a jsonb value. 3.4.1 aborts the file's transaction and
-    # persists nothing; the native processor rolls back only the bad Dag, keeps the good one and
-    # records the import error. The 3.4.1 output is in the pull request.
+    # Known difference: a NUL byte in a jsonb value. 3.4.1 loses the whole file - no `dag` or
+    # `serialized_dag` row ever becomes visible - and a later attempt can even leave a misleading
+    # import error (a foreign key violation from the aborted session, the first attempt's NUL
+    # error is swallowed). The native processor rolls back only the bad Dag, keeps the good one
+    # and records the real import error.
     want = load(reference, "nul-dag")
-    got = load(native, "nul-dag")
+    want_serialized = load(reference, "nul-serialized")
     want_errors = load(reference, "nul-errors")
+    got = load(native, "nul-dag")
     got_errors = load(native, "nul-errors")
-    if want or want_errors:
-        print(f"nul: 3.4.1 now writes {want} and {want_errors}, update the known difference")
+    if want or want_serialized:
+        print(f"nul: 3.4.1 now writes {want} / {want_serialized}, update the known difference")
         failures += 1
     elif [row["dag_id"] for row in got] != ["write_nul_good"] or len(got_errors) != 1:
         print(f"nul: native wrote {got} and {got_errors}")
         failures += 1
     else:
-        print("nul known difference: 3.4.1 writes 0 dags/0 errors, native 1 dag/1 error")
+        reference_reason = "no error row"
+        if want_errors:
+            trace = want_errors[0]["stacktrace"] or ""
+            reference_reason = next(
+                (
+                    line
+                    for line in trace.splitlines()
+                    if line.startswith(("psycopg.", "sqlalchemy."))
+                ),
+                reason(trace),
+            )
+        print(
+            f"nul known difference: 3.4.1 has 0 dags ({reference_reason}), "
+            f"native has 1 dag and 1 import error ({reason(got_errors[0]['stacktrace'])})"
+        )
 
     print(f"write errors: {failures} difference(s)")
     return 1 if failures else 0
