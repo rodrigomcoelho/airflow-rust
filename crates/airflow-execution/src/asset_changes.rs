@@ -487,7 +487,7 @@ async fn active_asset_models(
 /// `TIRunContext.dag_run.consumed_asset_events` (`datamodels/taskinstance.py:350-362`,
 /// eager-loaded at `routes/task_instances.py:322-323`).
 pub async fn consumed_asset_events(
-    tx: &mut Transaction<'_, Postgres>,
+    connection: &mut sqlx::PgConnection,
     dag_run_id: i32,
 ) -> Result<Value, ExecutionError> {
     let rows = sqlx::query(
@@ -507,7 +507,7 @@ pub async fn consumed_asset_events(
         "#,
     )
     .bind(dag_run_id)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *connection)
     .await?;
     let mut events = Vec::with_capacity(rows.len());
     for row in &rows {
