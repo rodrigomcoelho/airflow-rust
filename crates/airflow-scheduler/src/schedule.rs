@@ -285,10 +285,13 @@ impl Scheduler {
             }
         };
 
-        let facts = std::sync::Arc::new(crate::state::DagFacts::from_tasks(
-            &tasks,
-            data.get("dag").unwrap_or(&Value::Null),
-        ));
+        let dag = data.get("dag").unwrap_or(&Value::Null);
+        let mut facts = crate::state::DagFacts::from_tasks(&tasks, dag);
+        // A document without the key takes `[core] max_consecutive_failed_dag_runs_per_dag`, the
+        // value 3.4.1 folds in at parse time (`Dag.__init__`, `fill_config_defaults`).
+        facts.max_consecutive_failed_dag_runs =
+            crate::state::auto_pause_limit(dag, self.config.max_consecutive_failed_dag_runs);
+        let facts = std::sync::Arc::new(facts);
         self.dag_cache.lock().expect("dag cache").insert(
             dag_id,
             version.to_string(),
@@ -366,7 +369,7 @@ impl Scheduler {
             }
             let ready = self.get_ready(&mut tx, dag_id, run_id, &facts).await?;
             let actions = self
-                .update_run_state(&mut tx, dag_id, run_id, &ready)
+                .update_run_state(&mut tx, dag_id, run_id, &ready, &facts)
                 .await?;
             if actions == 0 {
                 return self.schedule_tis(&mut tx, dag_id, &facts, &ready).await;
@@ -956,6 +959,7 @@ impl Scheduler {
         dag_id: &str,
         run_id: &str,
         outcome: &ReadyOutcome,
+        facts: &crate::state::DagFacts,
     ) -> Result<usize, SchedulerError> {
         // `update_state` stamps the decision before evaluating dependencies; the reference
         // also records which scheduler job is responsible for the run.
@@ -1002,6 +1006,17 @@ impl Scheduler {
             }
             self.produce_dag_callback(tx, dag_id, run_id, verdict != RunVerdict::Success, reason)
                 .await?;
+            // `_check_last_n_dagruns_failed` is called only from the task-failure branch in
+            // 3.4.1, never for a deadlock, a timeout or an API-set state. The run row above is
+            // already failed in this transaction, so the last-N query counts it.
+            if verdict == RunVerdict::Failed {
+                crate::auto_pause::check_last_n_dagruns_failed(
+                    tx,
+                    dag_id,
+                    facts.max_consecutive_failed_dag_runs,
+                )
+                .await?;
+            }
             return Ok(1);
         }
         Ok(0)
@@ -1433,6 +1448,7 @@ mod tests {
                 stuck_retries: 2,
                 num_runs: 1,
                 only_idle: false,
+                max_consecutive_failed_dag_runs: 0,
             },
             last_adoption: Mutex::new(None),
             last_drain: Mutex::new(None),
@@ -1601,6 +1617,7 @@ mod tests {
                 stuck_retries: 2,
                 num_runs: 1,
                 only_idle: false,
+                max_consecutive_failed_dag_runs: 0,
             },
             last_adoption: Mutex::new(None),
             last_drain: Mutex::new(None),
