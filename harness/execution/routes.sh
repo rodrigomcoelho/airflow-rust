@@ -47,6 +47,14 @@ api() {
   curl -sS -m 30 -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' "$@"
 }
 
+# HEAD responses have no body: compare the status line and the Content-Range header.
+hit_head() {
+  local base="$1" token="$2" path="$3"
+  printf '### HEAD %s\n' "$(label "$path")"
+  curl -sS -I -H "Authorization: Bearer $token" "$base$path" |
+    tr -d '\r' | grep -iE '^(HTTP/|content-range:)' || true
+}
+
 create_run() {
   local run_id="$1" logical_date="$2" extra="${3:-}" dag="${4:-canary}" code
   for _ in $(seq 1 20); do
@@ -282,6 +290,34 @@ capture() {
     hit "$base" "$t_flaky" GET "$SLICE?start=-2&stop=4"
     hit "$base" "$t_flaky" GET "$SLICE?start=-10&stop=2"
     hit "$base" "$t_flaky" GET "$SLICE?start=-2&stop=-10"
+
+    # XCom sequence reads: offset, item, HEAD count header, prior dates, POST validation/reply.
+    psql_q "insert into xcom_v2 (id, task_instance_id, key, value, \"timestamp\", dag_result)
+            select gen_random_uuid(), id, 'probe_prev', '\"prev\"'::jsonb, '2026-11-17T00:00:00Z', false
+              from task_instance
+             where dag_id = 'canary' and run_id = 'routes_prev' and task_id = 'flaky'
+               and working_set limit 1" >/dev/null
+    XCOM='/execution/xcoms/canary/routes_base/flaky'
+    hit "$base" "$t_flaky" GET "$XCOM/seq?offset=0"
+    hit "$base" "$t_flaky" GET "$XCOM/seq?offset=2"
+    hit "$base" "$t_flaky" GET "$XCOM/seq?offset=-1"
+    hit "$base" "$t_flaky" GET "$XCOM/seq?offset=99"
+    hit "$base" "$t_flaky" GET "$XCOM/seq?offset=1&map_index=0"
+    hit "$base" "$t_flaky" GET "$XCOM/seq/item/0"
+    hit "$base" "$t_flaky" GET "$XCOM/seq/item/-1"
+    hit "$base" "$t_flaky" GET "$XCOM/seq/item/99"
+    hit "$base" "$t_flaky" GET "$XCOM/seq/item/nope"
+    hit_head "$base" "$t_flaky" "$XCOM/seq"
+    hit_head "$base" "$t_flaky" "$XCOM/seq?map_index=-1"
+    hit "$base" "$t_flaky" GET "$XCOM/seq?previous_iteration=true"
+    hit "$base" "$t_flaky" GET "$XCOM/seq?previous_iteration=true&include_prior_dates=true"
+    hit "$base" "$t_flaky" GET "$XCOM/seq/slice?previous_iteration=true"
+    hit "$base" "$t_flaky" GET "$XCOM/probe_prev"
+    hit "$base" "$t_flaky" GET "$XCOM/probe_prev?include_prior_dates=true"
+    hit "$base" "$t_flaky" POST "$XCOM/return_value?mapped_length=3" '"mapped"'
+    hit "$base" "$t_flaky" POST "$XCOM/other_key?mapped_length=3" '"mapped"'
+    hit "$base" "$t_flaky" POST "$XCOM/return_value?mapped_length=2000" '"too-big"'
+    hit "$base" "$t_flaky" GET "$XCOM/return_value"
   } > "$out"
 }
 

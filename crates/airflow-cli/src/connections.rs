@@ -632,15 +632,29 @@ fn parse_from_json(conn_id: &str, raw: &str) -> Result<Conn, ()> {
 }
 
 fn parse_env_connection(conn_id: &str, value: &str) -> Result<Conn, ()> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(());
-    }
-    if trimmed.starts_with('{') {
-        parse_from_json(conn_id, trimmed)
-    } else {
-        parse_uri(conn_id, trimmed)
-    }
+    let parsed = airflow_conn::secret::parse_env_connection(conn_id, value).map_err(|_| ())?;
+    Ok(Conn {
+        id: None,
+        is_encrypted: parsed
+            .password
+            .as_ref()
+            .filter(|value| !value.is_empty())
+            .map(|_| fernet_keys().is_some()),
+        is_extra_encrypted: parsed
+            .extra
+            .as_ref()
+            .map(|extra| !extra.is_empty() && fernet_keys().is_some()),
+        conn_id: parsed.conn_id,
+        conn_type: parsed.conn_type,
+        description: parsed.description,
+        host: parsed.host,
+        schema: parsed.schema,
+        login: parsed.login,
+        password: parsed.password,
+        port: parsed.port,
+        extra: parsed.extra,
+        team_name: parsed.team_name,
+    })
 }
 
 fn environment_connection(conn_id: &str) -> Option<Result<Conn, ()>> {
