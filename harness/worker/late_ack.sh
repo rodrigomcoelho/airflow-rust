@@ -78,6 +78,7 @@ wait_run() {
     sleep 1
   done
   echo "$dag/$run did not reach $expected (state=${state:-missing})" >&2
+  tail -40 "$WORKER_LOG" >&2 || true
   return 1
 }
 

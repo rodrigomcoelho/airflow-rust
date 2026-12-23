@@ -196,6 +196,8 @@ pub fn restore_by_tag(
         if let Some(payload) = payload.as_deref() {
             queue_restore(connection, pipe, payload, leftmost);
         }
+        // The transaction helper only retries; the pipeline query runs MULTI/EXEC.
+        pipe.query::<()>(connection)?;
         Ok(Some(()))
     })
 }
@@ -349,6 +351,89 @@ mod tests {
         let delivery = delivery(&serde_json::json!({"properties": {}}).to_string());
         assert!(!delivery.tag.is_empty());
         assert_eq!(delivery.routing_key, "default");
+    }
+
+    #[test]
+    #[ignore = "needs a scratch Redis on 16390"]
+    fn a_tracked_delivery_is_restored_after_the_visibility_timeout() {
+        let mut connection = redis::Client::open("redis://localhost:16390/0")
+            .expect("client")
+            .get_connection()
+            .expect("connection");
+        redis::cmd("FLUSHDB").exec(&mut connection).expect("flush");
+        let message = serde_json::json!({
+            "body": "e30=",
+            "properties": {
+                "delivery_tag": "tag-1",
+                "priority": 0,
+                "delivery_info": {"exchange": "", "routing_key": "default"},
+            },
+            "headers": {},
+        });
+        let delivery = Delivery::from_message("default", message.to_string());
+        track(&mut connection, &delivery).expect("track");
+        assert_eq!(
+            redis::cmd("HLEN")
+                .arg(UNACKED_KEY)
+                .query::<i64>(&mut connection)
+                .expect("hlen"),
+            1
+        );
+        // Not visible before the timeout.
+        restore_visible(&mut connection, 3600).expect("restore");
+        assert_eq!(
+            redis::cmd("LLEN")
+                .arg("default")
+                .query::<i64>(&mut connection)
+                .expect("llen"),
+            0
+        );
+        // Backdate the delivery and restore it.
+        redis::cmd("ZADD")
+            .arg(UNACKED_INDEX_KEY)
+            .arg(0)
+            .arg("tag-1")
+            .exec(&mut connection)
+            .expect("backdate");
+        restore_visible(&mut connection, 1).expect("restore");
+        assert_eq!(
+            redis::cmd("HLEN")
+                .arg(UNACKED_KEY)
+                .query::<i64>(&mut connection)
+                .expect("hlen"),
+            0
+        );
+        assert_eq!(
+            redis::cmd("LLEN")
+                .arg("default")
+                .query::<i64>(&mut connection)
+                .expect("llen"),
+            1
+        );
+        let restored: String = redis::cmd("LINDEX")
+            .arg("default")
+            .arg(0)
+            .query(&mut connection)
+            .expect("lindex");
+        let restored: Value = serde_json::from_str(&restored).expect("json");
+        assert_eq!(restored["properties"]["delivery_info"]["redelivered"], true);
+        // Ack removes both indices.
+        track(&mut connection, &delivery).expect("track");
+        ack(&mut connection, &delivery).expect("ack");
+        assert_eq!(
+            redis::cmd("HLEN")
+                .arg(UNACKED_KEY)
+                .query::<i64>(&mut connection)
+                .expect("hlen"),
+            0
+        );
+        assert_eq!(
+            redis::cmd("ZCARD")
+                .arg(UNACKED_INDEX_KEY)
+                .query::<i64>(&mut connection)
+                .expect("zcard"),
+            0
+        );
     }
 
     #[test]
