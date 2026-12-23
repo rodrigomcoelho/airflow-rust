@@ -5,6 +5,7 @@
 mod callback;
 pub mod dag_cache;
 pub mod deadlines;
+pub mod mapped;
 pub mod port;
 pub mod state;
 
