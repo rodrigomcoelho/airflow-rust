@@ -18,7 +18,7 @@ use crate::compressed::{decompress_serialized_dags, is_missing_table};
 use crate::upgrade::{self, MigrateError};
 
 const SCHEMA: &str = include_str!("../assets/schema.sql");
-const CELERY_SCHEMA: &str = include_str!("../assets/celery_schema.sql");
+pub const CELERY_SCHEMA: &str = include_str!("../assets/celery_schema.sql");
 const STAMP: &str = include_str!("../assets/stamp.sql");
 /// The FAB auth-manager rows and the default pool the reference's `db migrate` leaves behind.
 const FAB_SEED: &str = include_str!("../assets/fab_seed.sql");

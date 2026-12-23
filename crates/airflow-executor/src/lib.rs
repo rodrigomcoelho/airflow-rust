@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 pub mod port;
+pub mod result_backend;
 
 pub use port::{
     BundleInfo, CeleryStatus, PublishError, TiRef, TokenError, Workload, WorkloadType, frame, poll,
