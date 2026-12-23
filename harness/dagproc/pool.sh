@@ -45,6 +45,8 @@ import sys
 
 work = pathlib.Path(sys.argv[1])
 replies = [json.loads(line) for line in (work / "replies.jsonl").read_text().splitlines() if line.strip()]
+assert replies[0] == {"ok": True, "ready": True}, replies
+replies = replies[1:]
 assert len(replies) == 3, replies
 assert all(reply == {"ok": True, "failures": 0} for reply in replies), replies
 for name, dag_id in (("a", "pool_side_effect_a"), ("b", "pool_side_effect_b")):
