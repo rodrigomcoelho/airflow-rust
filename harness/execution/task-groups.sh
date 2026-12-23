@@ -134,6 +134,8 @@ $COMPOSE stop airflow-scheduler airflow-worker >/dev/null
 # A cleared task leaves its old attempt archived next to the new one: count and states must hide it.
 api -o /dev/null -X POST -d '{"dry_run":false,"only_failed":false,"only_running":false,"task_ids":["bash"],"dag_run_id":"mp1read_canary"}' \
   "$BASE/api/v2/dags/canary/clearTaskInstances" || true
+api -o /dev/null -X POST -d '{"dry_run":false,"only_failed":false,"only_running":false,"task_ids":["op.add_1"],"dag_run_id":"mp1read_example_task_group_mapping"}' \
+  "$BASE/api/v2/dags/example_task_group_mapping/clearTaskInstances" || true
 
 start_native
 
