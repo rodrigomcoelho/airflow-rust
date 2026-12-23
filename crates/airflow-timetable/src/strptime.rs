@@ -170,16 +170,19 @@ mod tests {
 
     #[test]
     fn an_unknown_directive_is_an_error_not_a_bad_key() {
+        // The key must reach the directive: a literal that does not match is `Ok(None)`, which
+        // Python reports as "does not match format" too.
+        assert!(matches!(parse_fields("2026", "%Y-%Z"), Ok(None)));
         assert!(matches!(
-            parse_fields("2026", "%Y-%Z"),
+            parse_fields("2026-UTC", "%Y-%Z"),
             Err(ParseError::Unsupported(_))
         ));
         assert!(matches!(
-            parse_fields("2026", "%Y-{week}"),
+            parse_fields("2026-1", "%Y-{week}"),
             Err(ParseError::Unsupported(_))
         ));
         assert!(matches!(
-            parse_fields("2026", "%Y-%"),
+            parse_fields("2026-", "%Y-%"),
             Err(ParseError::TrailingPercent)
         ));
     }
