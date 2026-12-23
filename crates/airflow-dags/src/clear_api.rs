@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -1296,18 +1295,6 @@ async fn select_run_tis(
     rows.iter().map(ti_from_row).collect()
 }
 
-fn slot_key(dag_id: &str, run_id: &str, node_id: &str) -> Vec<u8> {
-    let mut digest = Sha256::new();
-    for part in [dag_id, run_id, node_id] {
-        let bytes = part.as_bytes();
-        digest.update((bytes.len() as u32).to_be_bytes());
-        digest.update(bytes);
-    }
-    digest.update([0_u8; 16]);
-    digest.update((-1_i32).to_be_bytes());
-    digest.finalize().to_vec()
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn insert_ti(
     tx: &mut Transaction<'_, Postgres>,
@@ -1391,42 +1378,7 @@ async fn ensure_original_region(
     run_id: &str,
     node_id: &str,
 ) -> Result<String, sqlx::Error> {
-    let existing: Option<String> = sqlx::query_scalar(
-        r#"
-        select id::text from dynamic_region
-        where dag_id = $1 and run_id = $2 and node_id = $3
-          and parent_region_id is null and forked_from_region_id is null
-        order by id limit 1
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(node_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if let Some(id) = existing {
-        return Ok(id);
-    }
-    let id = Uuid::now_v7().to_string();
-    let key = slot_key(dag_id, run_id, node_id);
-    let now = Utc::now();
-    sqlx::query(
-        r#"
-        insert into dynamic_region (
-            id, dag_id, run_id, node_id, parent_region_id, parent_region_index,
-            forked_from_region_id, family_root_id, path, resumes_from_index, slot_key, created_at
-        ) values ($1::uuid, $2, $3, $4, null, null, null, $1::uuid, ''::bytea, 0, $5, $6)
-        "#,
-    )
-    .bind(&id)
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(node_id)
-    .bind(key)
-    .bind(now)
-    .execute(&mut **tx)
-    .await?;
-    Ok(id)
+    crate::dags_write::ensure_original_region(tx, dag_id, run_id, node_id).await
 }
 
 async fn archive_ti(
@@ -1738,7 +1690,10 @@ async fn ensure_top_level_region(
     ensure_original_region(tx, dag_id, run_id, node_id).await
 }
 
-async fn reconcile_legacy_expansions(
+/// `DagRun.reconcile_legacy_expansions` (`models/dagrun.py:1954-2041`): recreate the
+/// placeholder of a pre-region mapped expansion that a whole-task clear replaced. Every caller
+/// holds the `dag_run` row lock (creation, clear, restart acknowledgement).
+pub async fn reconcile_legacy_expansions(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
@@ -1862,6 +1817,20 @@ async fn reconcile_legacy_expansions(
         .await?;
     }
     Ok(())
+}
+
+/// The superseded branch of `TaskInstance.complete_restart` (`models/taskinstance.py:1819-1827`):
+/// archive the attempt and recreate the replacement region's placeholder. The caller holds the
+/// `dag_run` and attempt row locks.
+pub async fn supersede_restarting_attempt(
+    tx: &mut Transaction<'_, Postgres>,
+    ti_id: &str,
+    dag_id: &str,
+    run_id: &str,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    archive_ti(tx, ti_id, "superseded", now).await?;
+    reconcile_legacy_expansions(tx, dag_id, run_id, None).await
 }
 
 async fn verify_integrity(

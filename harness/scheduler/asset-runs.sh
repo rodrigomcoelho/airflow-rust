@@ -9,13 +9,14 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
 
 BASE="http://localhost:8080"
 TOKEN="$(cat .dev-token)"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 WORK="$(mktemp -d)"
 PASSES="${PASSES:-6}"
-CORPUS_DAGS=11
+CORPUS_DAGS=15
 RUST_PIDS=()
 
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
@@ -34,7 +35,7 @@ cleanup() {
     echo "diagnostics kept in /tmp/sc4-diagnostics" >&2
   fi
   for pid in ${RUST_PIDS[@]+"${RUST_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
-  pkill -f "target/debug/airflow-scheduler" 2>/dev/null || true
+  kill_own "target/debug/airflow-scheduler"
   rm -f dags/asset_runs.py
   $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
   rm -rf "$WORK"
@@ -47,6 +48,15 @@ install_edited() {
     harness/scheduler/fixtures/asset_runs.py > dags/asset_runs.py
 }
 
+# Ask the Dag processor to parse the file now instead of waiting for its refresh interval.
+reparse_dag() {
+  local token
+  token=$(curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/api/v2/dags/$1/details" \
+    | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["file_token"])')
+  curl -sS -o /dev/null -X PUT -H "Authorization: Bearer $TOKEN" \
+    "$BASE/api/v2/parseDagFile/$token"
+}
+
 wait_parsed() {
   local seen=""
   for _ in $(seq 1 150); do
@@ -55,6 +65,8 @@ wait_parsed() {
     sleep 2
   done
   echo "the dag-processor parsed $seen of $CORPUS_DAGS SC4 corpus Dags" >&2
+  psql_q "select filename || ' :: ' || left(stacktrace, 400) from import_error" >&2 || true
+  $COMPOSE logs --tail 40 airflow-dag-processor >&2 || true
   return 1
 }
 
@@ -161,6 +173,10 @@ run_end_to_end() {
       return 1
     fi
   done
+  # Settle the A/B runs so the native runtime only has the end-to-end work.
+  psql_q "update dag_run set state = 'success' where state in ('queued', 'running')" >/dev/null
+  psql_q "update task_instance set state = 'success'
+           where state in ('scheduled', 'queued', 'running')" >/dev/null
   $COMPOSE exec -T redis redis-cli -n 0 FLUSHDB >/dev/null 2>&1 || true
   psql_q "update dag set is_paused = true where dag_id like 'sc4\_%'" >/dev/null
   psql_q "update dag set is_paused = false
@@ -175,8 +191,14 @@ run_end_to_end() {
   done
   sh scripts/run-rust-scheduler.sh > "$WORK/e2e-scheduler.log" 2>&1 &
   RUST_PIDS+=("$!")
-  RUST_WORKER_EXECUTION_URL="http://host.docker.internal:18093/execution/" \
-    target/debug/airflow-worker > "$WORK/e2e-worker.log" 2>&1 &
+  # Same ambient configuration the other native scripts load from .env.
+  (
+    set -a
+    . ./.env
+    set +a
+    RUST_WORKER_EXECUTION_URL="http://host.docker.internal:18093/execution/" \
+      exec target/debug/airflow-worker
+  ) > "$WORK/e2e-worker.log" 2>&1 &
   RUST_PIDS+=("$!")
   sleep 3
 
@@ -249,6 +271,7 @@ run_side() {
 
   # Phase 3: a Dag that stops depending on an asset; its queued rows are deleted, no run.
   install_edited
+  reparse_dag sc4_stale
   local edited=false
   for _ in $(seq 1 150); do
     if [ "$(psql_q "select (asset_expression is null)::text from dag where dag_id = 'sc4_stale'")" = "true" ]; then

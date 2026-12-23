@@ -253,12 +253,13 @@ impl Scheduler {
 
         // The document is read by the version id just found, never by `dag_id` alone: a Dag
         // edited after it has runs stores several versions and the cache key must match.
-        let Some(data) = super::dag_version_document(&mut **tx, version).await? else {
-            return Ok(None);
+        let Some(data) = super::dag_document(&mut **tx, dag_id, version).await? else {
+            return Err(super::dag_data_error(
+                dag_id,
+                Some(version),
+                "serialized DAG data is missing",
+            ));
         };
-        if data.get("dag").unwrap_or(&Value::Null).is_null() {
-            return Ok(None);
-        }
 
         // Effective task settings, shared with the rest of the scheduler and keyed like the
         // facts; retries, trigger rules and past-dependency flags come from it, never from a
@@ -345,7 +346,11 @@ impl Scheduler {
         }
         let outcome: Result<usize, SchedulerError> = async {
             let Some(facts) = self.dag_facts(&mut tx, dag_id).await? else {
-                return Err(SchedulerError::MissingDag(dag_id.to_string()));
+                return Err(super::dag_data_error(
+                    dag_id,
+                    None,
+                    "no serialized DAG version",
+                ));
             };
             if facts.fail_fast {
                 // The real fail_fast lands with the executor integration (PR3); until then
@@ -509,7 +514,7 @@ impl Scheduler {
         if !missing.is_empty() {
             let latest = super::latest_dag_version(&mut **tx, dag_id).await?;
             let data = match &latest {
-                Some((version, _)) => super::dag_version_document(&mut **tx, version).await?,
+                Some((version, _)) => super::dag_document(&mut **tx, dag_id, version).await?,
                 None => None,
             };
             if let (Some((version, _)), Some(mut data)) = (latest, data) {
@@ -554,10 +559,12 @@ impl Scheduler {
                     }
                     Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => {
                         // The run cannot be decided with a task whose TI was not created;
-                        // fail it into backoff instead of finishing without that task.
-                        return Err(SchedulerError::Database(sqlx::Error::Protocol(format!(
-                            "dag {dag_id}: {err}"
-                        ))));
+                        // skip this Dag for the pass instead of finishing without that task.
+                        return Err(super::dag_data_error(
+                            dag_id,
+                            Some(&version),
+                            err.to_string(),
+                        ));
                     }
                 }
                 // The new rows take part in this pass's decision, not the next one.
@@ -1023,7 +1030,7 @@ impl Scheduler {
         let Some((version, _)) = super::latest_dag_version(&mut **tx, dag_id).await? else {
             return Ok(0);
         };
-        let Some(data) = super::dag_version_document(&mut **tx, &version).await? else {
+        let Some(data) = super::dag_document(&mut **tx, dag_id, &version).await? else {
             return Ok(0);
         };
         let dag = data.get("dag").unwrap_or(&Value::Null);
@@ -1572,11 +1579,10 @@ mod tests {
             )]
         );
         // By version id, not by dag_id: v1 is old and compressed.
-        let v1 =
-            crate::port::dag_version_document(&mut *tx, "00000000-0000-0000-0000-000000000001")
-                .await
-                .expect("document")
-                .expect("v1");
+        let v1 = crate::port::dag_document(&mut *tx, "d", "00000000-0000-0000-0000-000000000001")
+            .await
+            .expect("document")
+            .expect("v1");
         assert_eq!(v1["dag"]["tasks"][0]["__var"]["task_id"], "v1");
 
         let scheduler = Scheduler {

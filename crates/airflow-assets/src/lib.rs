@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 
 pub mod events;
+pub mod mappers;
 pub mod port;
 
 pub use port::{

@@ -16,7 +16,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::port::{
-    Scheduler, SchedulerError, dag_version_document, latest_dag_versions, resolved_bundle_version,
+    Scheduler, SchedulerError, dag_document, latest_dag_versions, resolved_bundle_version,
 };
 
 /// `DagRun.generate_run_id` for an asset-triggered run: no logical date, so the random suffix
@@ -322,20 +322,6 @@ fn parse_condition(value: &Value) -> Result<AssetCondition, ()> {
         }
         _ => Err(()),
     }
-}
-
-/// A serialized document that cannot be decoded or has an unexpected shape, as opposed to a
-/// real SQL error: the Dag is skipped and the pass goes on.
-fn unreadable_dag(err: &sqlx::Error) -> bool {
-    !matches!(
-        err,
-        sqlx::Error::Database(_)
-            | sqlx::Error::Io(_)
-            | sqlx::Error::Tls(_)
-            | sqlx::Error::PoolTimedOut
-            | sqlx::Error::PoolClosed
-            | sqlx::Error::WorkerCrashed
-    )
 }
 
 /// One `asset_dag_run_queue` row joined to its asset, with the 3.4.1 consumed-by-Dag check.
@@ -1024,6 +1010,7 @@ impl Scheduler {
     pub(crate) async fn asset_readiness(
         &self,
         tx: &mut Transaction<'_, Postgres>,
+        skipped: &mut HashSet<String>,
     ) -> Result<AssetReadiness, SchedulerError> {
         let mut readiness = AssetReadiness::default();
         crate::assets::delete_stale_queue_rows(tx).await?;
@@ -1055,11 +1042,11 @@ impl Scheduler {
         for (dag_id, version, hash) in versions {
             let facts = match self.dag_facts_for(tx, &dag_id, &version, &hash).await {
                 Ok(facts) => facts,
-                Err(SchedulerError::Database(err)) if unreadable_dag(&err) => {
+                Err(SchedulerError::DagData(err)) => {
                     // One unreadable Dag does not stop the pass; its queued rows stay.
-                    eprintln!(
-                        "airflow-scheduler: {dag_id}: unreadable serialized Dag ({err}); queued rows are kept"
-                    );
+                    if skipped.insert(err.dag_id.clone()) {
+                        eprintln!("airflow-scheduler: skipping {err}");
+                    }
                     continue;
                 }
                 Err(err) => return Err(err),
@@ -1225,7 +1212,7 @@ impl Scheduler {
         let Some(version) = readiness.versions.get(dag_id).cloned() else {
             return Ok(0);
         };
-        let Some(data) = dag_version_document(&mut **tx, &version).await? else {
+        let Some(data) = dag_document(&mut **tx, dag_id, &version).await? else {
             return Ok(0);
         };
         let mut created = 0;

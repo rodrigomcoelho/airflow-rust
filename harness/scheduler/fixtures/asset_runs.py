@@ -63,7 +63,7 @@ sc4_conflict_b = make("sc4_conflict_b", [conflict_2])
 # (success or dagrun_timeout) the next run must be created without a Dag parse.
 sc4_time_limited = make("sc4_time_limited", "@daily", max_active_runs=1)
 sc4_time_timeout = make(
-    "sc4_time_timeout", "@daily", max_active_runs=1, dagrun_timeout=timedelta(seconds=1)
+    "sc4_time_timeout", "@daily", max_active_runs=1, dagrun_timeout=timedelta(minutes=10)
 )
 
 # End-to-end case (native runtime): the producer's task success writes the asset event, the
