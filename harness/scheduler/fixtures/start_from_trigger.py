@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 
-from airflow.providers.standard.sensors.date_time import DateTimeSensor
+from airflow.providers.standard.sensors.date_time import DateTimeSensorAsync
 from airflow.sdk import DAG
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.triggers.base import BaseTrigger, StartTriggerArgs, TriggerEvent
@@ -66,7 +66,6 @@ class ValueTrigger(BaseTrigger):
 class StartOperator(BaseOperator):
     start_from_trigger = True
     template_fields = ("value",)
-    value = ""
     start_trigger_args = StartTriggerArgs(
         trigger_cls="start_from_trigger.ValueTrigger",
         trigger_kwargs={
@@ -78,6 +77,10 @@ class StartOperator(BaseOperator):
         next_method="execute_complete",
     )
 
+    def __init__(self, *, value="", **kwargs):
+        super().__init__(**kwargs)
+        self.value = value
+
     def execute(self, context):
         raise RuntimeError("a start_from_trigger task never runs in the worker")
 
@@ -86,7 +89,9 @@ class StartOperator(BaseOperator):
 
 
 class TemplatedStartOperator(StartOperator):
-    value = "t-{{ params.tag }}"
+    def __init__(self, *, value="t-{{ params.tag }}", **kwargs):
+        super().__init__(value=value, **kwargs)
+
     start_trigger_args = StartTriggerArgs(
         trigger_cls="start_from_trigger.ValueTrigger",
         trigger_kwargs={"value": "tpl-{{ params.tag }}", "name": "templated"},
@@ -107,7 +112,7 @@ class TimeoutStartOperator(StartOperator):
         trigger_cls="start_from_trigger.ValueTrigger",
         trigger_kwargs={"value": "timeout", "sleep": 3600, "name": "timeout"},
         next_method="execute_complete",
-        timeout=timedelta(seconds=20),
+        timeout=timedelta(seconds=60),
     )
 
 
@@ -124,7 +129,7 @@ with DAG(
     mapped = MappedStartOperator.partial(task_id="mapped").expand(value=["m0", "m1"])
     timeout = TimeoutStartOperator(task_id="timeout")
     # A real provider sensor: its start trigger kwargs carry a datetime.
-    date_time = DateTimeSensor(
+    date_time = DateTimeSensorAsync(
         task_id="date_time",
         target_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
         start_from_trigger=True,
