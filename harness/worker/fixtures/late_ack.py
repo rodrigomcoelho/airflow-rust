@@ -1,6 +1,6 @@
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import DAG
@@ -25,3 +25,13 @@ duplicate = single("late_ack_duplicate", "work", "duplicate")
 with DAG("late_ack_many", schedule=None, start_date=datetime(2026, 1, 1)) as many:
     for index in range(6):
         PythonOperator(task_id=f"work_{index}", python_callable=record, op_args=[f"many_{index}"])
+
+# One retry, with a long retry_delay so the harness can observe the up_for_retry attempt before
+# it is scheduled again.
+with DAG(
+    "late_ack_retry",
+    schedule=None,
+    start_date=datetime(2026, 1, 1),
+    default_args={"retries": 1, "retry_delay": timedelta(seconds=60)},
+) as retry:
+    PythonOperator(task_id="work", python_callable=record, op_args=["retry"])

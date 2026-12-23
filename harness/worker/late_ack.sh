@@ -38,10 +38,10 @@ cp harness/worker/fixtures/late_ack.py dags/late_ack.py
 rm -f "$SIDE_EFFECT"
 sh scripts/db-reset.sh >/dev/null
 for _ in $(seq 1 90); do
-  [ "$(psql_q "select count(*) from dag where dag_id in ('late_ack_kill','late_ack_restore','late_ack_duplicate','late_ack_many')")" = "4" ] && break
+  [ "$(psql_q "select count(*) from dag where dag_id in ('late_ack_kill','late_ack_restore','late_ack_duplicate','late_ack_many','late_ack_retry')")" = "5" ] && break
   sleep 2
 done
-[ "$(psql_q "select count(*) from dag where dag_id in ('late_ack_kill','late_ack_restore','late_ack_duplicate','late_ack_many')")" = "4" ] || {
+[ "$(psql_q "select count(*) from dag where dag_id in ('late_ack_kill','late_ack_restore','late_ack_duplicate','late_ack_many','late_ack_retry')")" = "5" ] || {
   echo "the dag-processor did not pick up the late-ack fixtures" >&2
   exit 1
 }
@@ -94,7 +94,8 @@ start_worker() {
     RUST_WORKER_CONCURRENCY="$concurrency" \
     LATE_ACK_FILE="$SIDE_EFFECT" LATE_ACK_SLEEP="$sleep_for" \
     target/debug/airflow-worker > "$WORKER_LOG" 2>&1 &
-  WORKER_PIDS+=("$!")
+  LAST_WORKER_PID=$!
+  WORKER_PIDS+=("$LAST_WORKER_PID")
   sleep 2
 }
 
@@ -221,19 +222,69 @@ redis_cli RPUSH default "$frame" >/dev/null
 wait_unacked_empty
 [ "$(grep -c duplicate "$SIDE_EFFECT" || true)" = "$count" ] || { echo "a failed TI ran from a late duplicate" >&2; exit 1; }
 
-# 4. A broker that refuses publishes is retried and the TI is failed, not left queued, and the
-# scheduler loop survives.
+# 4. SIGTERM with a message arriving: the warm shutdown finishes the running task and puts the
+# just-popped message back (a restore, not an ack); the next worker runs both exactly once.
+stop_worker
+before=$(grep -c kill "$SIDE_EFFECT" || true)
+submit late_ack_kill shutdown_late 2026-11-23T00:00:00Z
+for _ in $(seq 1 60); do
+  [ "$(redis_cli LLEN default)" = "1" ] && break
+  sleep 1
+done
+frame=$(redis_cli LPOP default)
+attempts=0
+restored=false
+for attempt in 1 2 3; do
+  attempts=$attempt
+  start_worker 3 2
+  submit late_ack_kill "shutdown_slow_$attempt" "2026-11-2$((attempt + 3))T00:00:00Z"
+  for _ in $(seq 1 120); do
+    [ "$(redis_cli HLEN unacked)" = "1" ] && break
+    sleep 0.5
+  done
+  [ "$(redis_cli HLEN unacked)" = "1" ] || { echo "the slow task was not tracked in unacked" >&2; exit 1; }
+  # The idle slot is blocked in BRPOP: pushing the held frame right after the signal makes it pop
+  # the message while shutting down, the path that must restore instead of ack. If it had just
+  # timed out (1 s BRPOP), the frame is simply still queued and the attempt repeats.
+  kill -TERM "$LAST_WORKER_PID"
+  redis_cli RPUSH default "$frame" >/dev/null
+  code=0; wait "$LAST_WORKER_PID" || code=$?
+  [ "$code" = "0" ] || { echo "the warm shutdown did not exit 0 (code $code)" >&2; exit 1; }
+  [ "$(redis_cli HLEN unacked)" = "0" ] || { echo "the warm shutdown left unacked entries" >&2; exit 1; }
+  [ "$(redis_cli LLEN default)" = "1" ] || { echo "the message popped during the shutdown was lost" >&2; exit 1; }
+  redelivered=$(redis_cli LINDEX default 0 | python3 -c 'import json,sys; print(json.load(sys.stdin)["headers"].get("redelivered", False))')
+  if [ "$redelivered" = "True" ]; then restored=true; break; fi
+  frame=$(redis_cli LPOP default)
+done
+[ "$restored" = true ] || { echo "the shutdown pop was never exercised" >&2; exit 1; }
+start_worker
+for attempt in $(seq 1 "$attempts"); do
+  wait_run late_ack_kill "shutdown_slow_$attempt" success
+done
+wait_run late_ack_kill shutdown_late success
+[ "$(grep -c kill "$SIDE_EFFECT" || true)" = "$((before + attempts + 1))" ] || { echo "a shutdown task did not end exactly once" >&2; exit 1; }
+wait_unacked_empty
+
+# 5. A broker that refuses publishes follows handle_failure: a retries=0 task is failed, a
+# retries=1 task becomes up_for_retry (not failed), and the scheduler loop survives.
 stop_worker
 kill_own "target/debug/airflow-scheduler"
 (RUST_SCHEDULER_REDIS_URL=redis://127.0.0.1:1/0 sh scripts/run-rust-scheduler.sh > /tmp/late-ack-scheduler-down.log 2>&1 &)
 sleep 2
 submit late_ack_many many_down 2026-11-19T00:00:00Z
+submit late_ack_retry retry_down 2026-11-19T00:00:00Z
 for _ in $(seq 1 90); do
-  [ "$(psql_q "select count(*) from task_instance where dag_id='late_ack_many' and run_id='many_down' and state='failed'")" = "6" ] && break
+  [ "$(psql_q "select count(*) from task_instance where dag_id='late_ack_many' and run_id='many_down' and state='failed'")" = "6" ] \
+    && [ "$(psql_q "select count(*) from task_instance where dag_id='late_ack_retry' and run_id='retry_down' and state='up_for_retry' and working_set")" = "1" ] && break
   sleep 1
 done
 [ "$(psql_q "select count(*) from task_instance where dag_id='late_ack_many' and run_id='many_down' and state='failed'")" = "6" ] || {
   echo "a refused publish did not fail the queued task instances" >&2
+  tail -20 /tmp/late-ack-scheduler-down.log >&2
+  exit 1
+}
+[ "$(psql_q "select count(*) from task_instance where dag_id='late_ack_retry' and run_id='retry_down' and state='up_for_retry' and working_set and try_number = 2")" = "1" ] || {
+  echo "a refused publish did not open a retry for a task with retries left" >&2
   tail -20 /tmp/late-ack-scheduler-down.log >&2
   exit 1
 }

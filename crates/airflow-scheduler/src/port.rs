@@ -381,10 +381,11 @@ fn effective_cached<'a>(
 }
 
 /// `prepare_db_for_next_try` for an adopted-nowhere attempt: archive it, successor state NULL.
+/// Returns the id of the new attempt.
 async fn reset_attempt(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     old_id: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<String, sqlx::Error> {
     let old_try: i32 =
         sqlx::query_scalar("select try_number from task_instance where id = $1::uuid")
             .bind(old_id)
@@ -406,6 +407,7 @@ async fn reset_attempt(
     .bind(old_id)
     .execute(&mut **tx)
     .await?;
+    let new_id = uuid::Uuid::now_v7().to_string();
     sqlx::query(
         r#"
         insert into task_instance (
@@ -426,12 +428,12 @@ async fn reset_attempt(
         from task_instance ti where ti.id = $3::uuid
         "#,
     )
-    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&new_id)
     .bind(old_try + 1)
     .bind(old_id)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(new_id)
 }
 
 /// `Log(event=…, task_instance=…, extra=…)`: the coordinates come from the TI row.
@@ -638,12 +640,59 @@ impl Scheduler {
     /// `try_number <= max_tries`. Timer 10 s (`SJR:2014-2017`), timeout 300 s
     /// (`[scheduler] task_instance_heartbeat_timeout`).
     async fn purge_tasks_without_heartbeats(&self) -> Result<usize, SchedulerError> {
-        let timeout = airflow_config::get("scheduler", "task_instance_heartbeat_timeout")
+        let timeout = self.heartbeat_timeout_secs();
+        let ids: Vec<String> = sqlx::query_scalar(
+            r#"
+            select ti.id::text
+              from task_instance ti
+             where ti.state in ('running', 'restarting')
+               and ti.working_set
+               and ti.queued_by_job_id = $1
+               and ti.last_heartbeat_at < now() - make_interval(secs => $2)
+            "#,
+        )
+        .bind(self.job_id)
+        .bind(timeout)
+        .fetch_all(self.pool)
+        .await?;
+        let msg = format!(
+            "Task did not emit heartbeat within time limit ({timeout} seconds) and will be \
+             terminated. See https://airflow.apache.org/docs/apache-airflow/stable/\
+             core-concepts/tasks.html#task-instance-heartbeat-timeout"
+        );
+        let mut actions = 0;
+        for id in &ids {
+            if self
+                .handle_attempt_failure(id, &["running", "restarting"], &msg)
+                .await?
+            {
+                actions += 1;
+            }
+        }
+        Ok(actions)
+    }
+
+    fn heartbeat_timeout_secs(&self) -> f64 {
+        airflow_config::get("scheduler", "task_instance_heartbeat_timeout")
             .and_then(|value| value.trim().parse::<f64>().ok())
-            .unwrap_or(300.0);
-        let rows = sqlx::query(
+            .unwrap_or(300.0)
+    }
+
+    /// `handle_failure` for one attempt this scheduler owns (`SJR:1690-1830`): in one locked
+    /// transaction, archive the attempt and open the next try (`up_for_retry`, so `retry_delay`
+    /// applies) or fail it, then queue the dag-processor callback and write the log row.
+    /// `expected` is the state set the caller read: a row that changed since is left alone.
+    async fn handle_attempt_failure(
+        &self,
+        id: &str,
+        expected: &[&str],
+        msg: &str,
+    ) -> Result<bool, SchedulerError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
             r#"
             select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.try_number, ti.max_tries,
+                   ti.state, ti.working_set,
                    coalesce(
                        ti.dag_version_id,
                        dr.created_dag_version_id,
@@ -661,114 +710,109 @@ impl Scheduler {
               join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
               join dag d on d.dag_id = ti.dag_id
               left join dag_run_note n on n.dag_run_id = dr.id
-             where ti.state in ('running', 'restarting')
-               and ti.working_set
-               and ti.queued_by_job_id = $1
-               and ti.last_heartbeat_at < now() - make_interval(secs => $2)
+             where ti.id = $1::uuid
+             for update of ti
             "#,
         )
-        .bind(self.job_id)
-        .bind(timeout)
-        .fetch_all(self.pool)
+        .bind(id)
+        .fetch_optional(&mut *tx)
         .await?;
-        let mut actions = 0;
-        for row in &rows {
-            let id: String = row.get("id");
-            let try_number: i32 = row.get("try_number");
-            let max_tries: i32 = row.get("max_tries");
-            let mut tx = self.pool.begin().await?;
-            if try_number <= max_tries {
-                reset_attempt(&mut tx, &id).await?;
-                sqlx::query(
-                    "update task_instance set state = 'up_for_retry' where dag_id = $1 and run_id = $2 and task_id = $3 and working_set",
-                )
-                .bind(row.get::<String, _>("dag_id"))
-                .bind(row.get::<String, _>("run_id"))
-                .bind(row.get::<String, _>("task_id"))
-                .execute(&mut *tx)
-                .await?;
-            } else {
-                sqlx::query(
-                    r#"
-                    update task_instance
-                       set state = 'failed', end_date = now(),
-                           duration = case when start_date is not null
-                                           then extract(epoch from (now() - start_date))
-                                           else duration end,
-                           next_method = null, next_kwargs = null, trigger_id = null
-                     where id = $1::uuid
-                    "#,
-                )
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
-            }
-            // `TaskCallbackRequest` (`SJR:4120-4170`): the killed task's callback is queued for the
-            // dag-processor while `handle_failure` moves the TI out of `running`.
-            let callback_type = if try_number <= max_tries {
-                "up_for_retry"
-            } else {
-                "failed"
-            };
-            let dag_id: String = row.get("dag_id");
-            let run_id: String = row.get("run_id");
-            let context_from_server = json!({
-                "dag_run": run_json(row, &dag_id, &run_id),
-                "max_tries": max_tries,
-                "variables": [],
-                "connections": [],
-                "xcom_keys_to_clear": [],
-            });
-            let request = json!({
-                "filepath": row.get::<Option<String>, _>("relative_fileloc").unwrap_or_default(),
-                "bundle_name": row.get::<Option<String>, _>("bundle_name"),
-                "bundle_version": row.get::<Option<String>, _>("bundle_version"),
-                "version_data": Value::Null,
-                "msg": format!(
-                    "Task did not emit heartbeat within time limit ({timeout} seconds) and will be \
-                     terminated. See https://airflow.apache.org/docs/apache-airflow/stable/\
-                     core-concepts/tasks.html#task-instance-heartbeat-timeout"
-                ),
-                "ti": ti_json(row),
-                "task_callback_type": callback_type,
-                "context_from_server": context_from_server,
-                "type": "TaskCallbackRequest",
-            });
-            let data = json!({
-                "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
-                "__type": "dict",
-            });
-            sqlx::query(
-                r#"
-                insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
-                values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
-                "#,
-            )
-            .bind(uuid::Uuid::new_v4().to_string())
-            .bind(sqlx::types::Json(data))
-            .bind(row.get::<Option<String>, _>("bundle_name"))
-            .execute(&mut *tx)
-            .await?;
-            // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
-            sqlx::query(
-                r#"
-                insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
-                                 try_number, logical_date, owner, extra)
-                select now(), 'failed', ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index,
-                       ti.try_number, dr.logical_date, d.owners, null
-                from task_instance ti
-                join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-                join dag d on d.dag_id = ti.dag_id
-                where ti.id = $1::uuid
-                "#,
-            )
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            actions += 1;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let state: Option<String> = row.get("state");
+        let working_set: bool = row.get("working_set");
+        if !working_set
+            || !state
+                .as_deref()
+                .is_some_and(|state| expected.contains(&state))
+        {
+            return Ok(false);
         }
-        Ok(actions)
+        let try_number: i32 = row.get("try_number");
+        let max_tries: i32 = row.get("max_tries");
+        if try_number <= max_tries {
+            let next_id = reset_attempt(&mut tx, id).await?;
+            sqlx::query("update task_instance set state = 'up_for_retry' where id = $1::uuid")
+                .bind(&next_id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query(
+                r#"
+                update task_instance
+                   set state = 'failed', end_date = now(),
+                       duration = case when start_date is not null
+                                       then extract(epoch from (now() - start_date))
+                                       else duration end,
+                       next_method = null, next_kwargs = null, trigger_id = null
+                 where id = $1::uuid
+                "#,
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        // `TaskCallbackRequest` (`SJR:4120-4170`): the killed task's callback is queued for the
+        // dag-processor while `handle_failure` moves the TI out of its state.
+        let callback_type = if try_number <= max_tries {
+            "up_for_retry"
+        } else {
+            "failed"
+        };
+        let dag_id: String = row.get("dag_id");
+        let run_id: String = row.get("run_id");
+        let context_from_server = json!({
+            "dag_run": run_json(&row, &dag_id, &run_id),
+            "max_tries": max_tries,
+            "variables": [],
+            "connections": [],
+            "xcom_keys_to_clear": [],
+        });
+        let request = json!({
+            "filepath": row.get::<Option<String>, _>("relative_fileloc").unwrap_or_default(),
+            "bundle_name": row.get::<Option<String>, _>("bundle_name"),
+            "bundle_version": row.get::<Option<String>, _>("bundle_version"),
+            "version_data": Value::Null,
+            "msg": msg,
+            "ti": ti_json(&row),
+            "task_callback_type": callback_type,
+            "context_from_server": context_from_server,
+            "type": "TaskCallbackRequest",
+        });
+        let data = json!({
+            "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
+            "__type": "dict",
+        });
+        sqlx::query(
+            r#"
+            insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
+            values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
+            "#,
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(sqlx::types::Json(data))
+        .bind(row.get::<Option<String>, _>("bundle_name"))
+        .execute(&mut *tx)
+        .await?;
+        // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
+        sqlx::query(
+            r#"
+            insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
+                             try_number, logical_date, owner, extra)
+            select now(), 'failed', ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index,
+                   ti.try_number, dr.logical_date, d.owners, null
+            from task_instance ti
+            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+            join dag d on d.dag_id = ti.dag_id
+            where ti.id = $1::uuid
+            "#,
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// `_finalize_draining_dags` (`SJR:1918-1957`): a draining dag with no unfinished run becomes
@@ -1172,21 +1216,24 @@ impl Scheduler {
         .fetch_one(self.pool)
         .await?;
         if stuck < self.config.stuck_retries {
-            sqlx::query(
+            let updated = sqlx::query(
                 "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now() where id = $1::uuid and state = 'queued' and working_set",
             )
             .bind(id)
             .execute(self.pool)
-            .await?;
-            insert_event_for(
-                self.pool,
-                id,
-                "stuck in queued reschedule",
-                reschedule_extra,
-            )
-            .await?;
+            .await?
+            .rows_affected();
+            if updated == 1 {
+                insert_event_for(
+                    self.pool,
+                    id,
+                    "stuck in queued reschedule",
+                    reschedule_extra,
+                )
+                .await?;
+            }
         } else {
-            sqlx::query(
+            let updated = sqlx::query(
                 r#"
                 update task_instance
                    set state = 'failed', end_date = now(),
@@ -1198,14 +1245,17 @@ impl Scheduler {
             )
             .bind(id)
             .execute(self.pool)
-            .await?;
-            insert_event_for(
-                self.pool,
-                id,
-                "stuck in queued tries exceeded",
-                failed_extra,
-            )
-            .await?;
+            .await?
+            .rows_affected();
+            if updated == 1 {
+                insert_event_for(
+                    self.pool,
+                    id,
+                    "stuck in queued tries exceeded",
+                    failed_extra,
+                )
+                .await?;
+            }
         }
         Ok(())
     }
@@ -1628,6 +1678,7 @@ impl Scheduler {
         tx.commit().await?;
 
         let mut broker_down = false;
+        let mut last_heartbeat = std::time::Instant::now();
         for (((value, label), queue), id) in frames.iter().zip(labels).zip(queues).zip(ids) {
             // Once one publish has used up its retries, do not pay the full cost for the rest of
             // the batch: one cheap attempt each, and a success closes the breaker again.
@@ -1644,22 +1695,22 @@ impl Scheduler {
                 Err(err) => {
                     broker_down = true;
                     eprintln!("airflow-scheduler: cannot publish {label}: {err}");
-                    // 3.4.1 turns the executor's FAILED event into a retry or a failure; reuse
-                    // the stuck-in-queued path instead of dropping the TI.
-                    self.requeue_or_fail_stuck(
+                    // 3.4.1 turns the executor's FAILED event into `handle_failure`: a retry while
+                    // tries are left, otherwise a failure with its callback.
+                    self.handle_attempt_failure(
                         &id,
-                        &format!(
-                            "Task could not be published to the broker ({err}); task state will be set back to scheduled."
-                        ),
-                        &format!(
-                            "Task could not be published to the broker after retries ({err}) and will be failed."
-                        ),
+                        &["queued"],
+                        &format!("Task could not be published to the broker ({err})."),
                     )
                     .await?;
                 }
             }
-            // The publish attempts can take seconds; keep the scheduler job alive meanwhile.
-            self.heartbeat().await?;
+            // The publish attempts can take seconds; keep the scheduler job alive meanwhile, but
+            // do not pay an UPDATE on the job row for every task of a batch.
+            if last_heartbeat.elapsed().as_secs_f64() >= self.heartbeat_secs() {
+                self.heartbeat().await?;
+                last_heartbeat = std::time::Instant::now();
+            }
         }
         Ok(frames.len())
     }
@@ -1830,6 +1881,87 @@ mod tests {
         assert!(result.is_err());
         // Four attempts (default max retries 3) with a pause between them.
         assert!(started.elapsed() >= std::time::Duration::from_millis(400));
+    }
+
+    /// One mapped sibling stops heartbeating: only its attempt is archived and retried. A write
+    /// keyed by `(dag_id, run_id, task_id)` would also reset the healthy sibling.
+    #[tokio::test]
+    #[ignore = "needs a migrated scratch database in AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"]
+    async fn a_stale_mapped_attempt_does_not_touch_its_sibling() {
+        let mut config = SchedulerConfig::from_config();
+        config.redis_url = String::new();
+        let scheduler = Scheduler::start(config).await.expect("scheduler start");
+        let pool = scheduler.pool;
+        sqlx::query("truncate dag cascade")
+            .execute(pool)
+            .await
+            .expect("truncate");
+        sqlx::raw_sql(
+            r#"
+            delete from callback;
+            insert into dag_bundle (name, active, template_params)
+            values ('dags-folder', true, '{}') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_draining, is_stale, exceeds_max_non_backfill,
+                             bundle_name, fileloc, timetable_type, partition_mapper_info,
+                             max_active_tasks, max_active_runs, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, has_import_errors, fail_fast,
+                             timetable_asset_gated)
+            values ('sched_mapped', false, false, false, false, 'dags-folder',
+                    '/opt/airflow/dags/sched_mapped.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 16, 0, false, false,
+                    false, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            values (nextval('dag_run_id_seq'), 'sched_mapped', 'existing', 'manual', now(),
+                    'running', now());
+            insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
+                                       try_number, max_tries, pool, pool_slots, queue, state,
+                                       working_set, last_heartbeat_at)
+            values
+              ('00000000-0000-4000-8000-000000000021'::uuid, 'mapped', 'sched_mapped',
+               'existing', '00000000-0000-4000-8000-000000000020'::uuid, 0, 1, 1,
+               'default_pool', 1, 'default', 'running', true, now() - interval '1 hour'),
+              ('00000000-0000-4000-8000-000000000022'::uuid, 'mapped', 'sched_mapped',
+               'existing', '00000000-0000-4000-8000-000000000020'::uuid, 1, 1, 1,
+               'default_pool', 1, 'default', 'running', true, now());
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        sqlx::query("update task_instance set queued_by_job_id = $1 where dag_id = 'sched_mapped'")
+            .bind(scheduler.job_id)
+            .execute(pool)
+            .await
+            .expect("owner");
+
+        let purged = scheduler
+            .purge_tasks_without_heartbeats()
+            .await
+            .expect("purge");
+        assert_eq!(purged, 1, "only the stale sibling is handled");
+        let rows: Vec<(i32, Option<String>, Option<bool>, i32)> = sqlx::query_as(
+            "select region_index, state, working_set, try_number from task_instance \
+             where dag_id = 'sched_mapped' order by region_index, try_number",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("read back");
+        assert_eq!(
+            rows,
+            vec![
+                (0, Some("failed".to_string()), None, 1),
+                (0, Some("up_for_retry".to_string()), Some(true), 2),
+                (1, Some("running".to_string()), Some(true), 1),
+            ],
+            "the stale attempt retried; the healthy map index is untouched"
+        );
+        let callbacks: i64 =
+            sqlx::query_scalar("select count(*) from callback where type = 'dag_processor'")
+                .fetch_one(pool)
+                .await
+                .expect("callbacks");
+        assert_eq!(callbacks, 1);
+        scheduler.complete().await.expect("job complete");
     }
 
     #[test]

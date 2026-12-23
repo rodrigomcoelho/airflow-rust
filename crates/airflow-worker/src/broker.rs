@@ -185,7 +185,10 @@ fn restore_visible_locked(
         .arg(RESTORE_BATCH)
         .query(connection)?;
     for tag in tags {
-        restore_by_tag(connection, &tag, false, None)?;
+        // One corrupt entry must not block the others; the entry stays for a later pass.
+        if let Err(err) = restore_by_tag(connection, &tag, false, None) {
+            eprintln!("airflow-worker: cannot restore unacked message {tag}: {err}");
+        }
     }
     Ok(())
 }
@@ -226,11 +229,9 @@ pub fn restore_by_tag(
                     .ignore();
                 pipe.query(connection)
             }
-            Err(err) => {
-                // Keep the unacked entry: a later pass retries instead of losing the message.
-                eprintln!("airflow-worker: cannot restore unacked message {tag}: {err}");
-                Ok(Some(()))
-            }
+            // Keep the unacked entry (the transaction aborts): the caller reconnects and retries,
+            // or a later visibility pass does, instead of losing the message.
+            Err(err) => Err(err),
         }
     })
 }

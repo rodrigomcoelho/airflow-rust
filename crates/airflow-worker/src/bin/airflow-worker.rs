@@ -155,19 +155,27 @@ fn rotate_to_end(order: &mut Vec<String>, popped: &str) {
     }
 }
 
+/// What settling a delivery does with kombu's unacked entry.
+enum Settle {
+    /// The attempt ended, or the server already owns it: drop the entry.
+    Ack,
+    /// Put the message back on its queue; `Some` writes the requeue counter into the headers.
+    Restore(Option<u32>),
+}
+
 /// Settle a delivery on a connection that may have been idle for the whole task: reconnect and
 /// retry a few times instead of leaving the message unacked for the visibility timeout.
 fn settle(
     url: &str,
     con: &mut redis::Connection,
     delivery: &broker::Delivery,
-    requeues: Option<u32>,
+    action: Settle,
 ) -> Result<(), redis::RedisError> {
     let mut last = None;
     for _ in 0..3 {
-        let result = match requeues {
-            None => broker::ack(con, delivery),
-            Some(count) => broker::restore_by_tag(con, &delivery.tag, true, Some(count)),
+        let result = match action {
+            Settle::Ack => broker::ack(con, delivery),
+            Settle::Restore(requeues) => broker::restore_by_tag(con, &delivery.tag, true, requeues),
         };
         match result {
             Ok(()) => return Ok(()),
@@ -184,7 +192,7 @@ fn settle(
 }
 
 fn ack(url: &str, con: &mut redis::Connection, delivery: &broker::Delivery, slot: usize) {
-    if let Err(err) = settle(url, con, delivery, None) {
+    if let Err(err) = settle(url, con, delivery, Settle::Ack) {
         eprintln!("airflow-worker: slot {slot} cannot ack the delivery: {err}");
     }
 }
@@ -196,7 +204,7 @@ fn requeue(
     requeues: Option<u32>,
     slot: usize,
 ) {
-    if let Err(err) = settle(url, con, delivery, requeues) {
+    if let Err(err) = settle(url, con, delivery, Settle::Restore(requeues)) {
         eprintln!("airflow-worker: slot {slot} cannot requeue the delivery: {err}");
     }
 }
@@ -390,7 +398,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{connection, redact, rotate_to_end};
+    use super::{connection, redact, rotate_to_end, settle};
 
     /// The queue just served goes to the end so a busy queue cannot starve the others.
     #[test]
@@ -426,5 +434,37 @@ mod tests {
     #[test]
     fn an_unreachable_broker_is_an_error() {
         assert!(connection("redis://127.0.0.1:1/0").is_err());
+    }
+
+    /// The shutdown path restores a popped delivery without a requeue counter: it must go back on
+    /// its queue exactly once, not be acked away.
+    #[test]
+    #[ignore = "needs a scratch Redis on 16390"]
+    fn a_restore_without_a_counter_puts_the_message_back() {
+        use airflow_worker::broker::{self, Delivery, UNACKED_KEY};
+        const URL: &str = "redis://localhost:16390/0";
+        let mut con = connection(URL).expect("connection");
+        redis::cmd("FLUSHDB").exec(&mut con).expect("flush");
+        let message = serde_json::json!({
+            "body": "e30=",
+            "properties": {
+                "delivery_tag": "shutdown-tag",
+                "delivery_info": {"exchange": "", "routing_key": "default"},
+            },
+            "headers": {},
+        });
+        let delivery = Delivery::from_message("default", message.to_string());
+        broker::track(&mut con, &delivery).expect("track");
+        settle(URL, &mut con, &delivery, super::Settle::Restore(None)).expect("restore");
+        let queued: i64 = redis::cmd("LLEN")
+            .arg("default")
+            .query(&mut con)
+            .expect("llen");
+        assert_eq!(queued, 1, "the message is back on its queue once");
+        let unacked: i64 = redis::cmd("HLEN")
+            .arg(UNACKED_KEY)
+            .query(&mut con)
+            .expect("hlen");
+        assert_eq!(unacked, 0, "the unacked entry is gone");
     }
 }
