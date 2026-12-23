@@ -411,7 +411,8 @@ with DAG(dag_id="mapped_real_branch_probe", **DEFAULTS) as real_branch_dag:
     def group(number):
         @task.branch
         def gate(number):
-            return "left" if number == 1 else "right"
+            # Inside a group the branch returns the fully qualified task ids.
+            return "group.left" if number == 1 else "group.right"
 
         @task
         def left(number):
@@ -453,15 +454,16 @@ with DAG(dag_id="mapped_stale_branch_probe", **DEFAULTS) as stale_branch_dag:
 
     @task_group
     def group(number):
-        @task.branch(retries=1, retry_delay=timedelta(seconds=20))
+        @task.branch(retries=1, retry_delay=timedelta(seconds=60))
         def gate(number):
             ti = get_current_context()["ti"]
             if ti.try_number == 1:
                 ti.xcom_push(
-                    key="skipmixin_key", value={"followed": ["left"], "skipped": ["right"]}
+                    key="skipmixin_key",
+                    value={"followed": ["group.left"], "skipped": ["group.right"]},
                 )
                 raise ValueError("the first try leaves a stale decision")
-            return "right"
+            return "group.right"
 
         @task
         def left(number):
@@ -485,7 +487,7 @@ with DAG(dag_id="mapped_nested_branch_probe", **DEFAULTS) as nested_branch_dag:
         def inner(m):
             @task.branch
             def gate(n, m):
-                return "left" if n == 1 else "right"
+                return "outer.inner.left" if n == 1 else "outer.inner.right"
 
             @task
             def left(n, m):

@@ -188,6 +188,44 @@ fi
 
 echo "scheduler_job=$(P "select hostname || '|' || job_type || '|' || state from job where job_type = 'SchedulerJob' order by id desc limit 1")" >&2
 
+# A probe that never branches proves nothing even when both sides agree: require the state each
+# one exists to test, on the original side first. `try` is checked only when given.
+expect_ti() {
+  local dag="$1" run="$2" task="$3" index="$4" state="$5" try="${6:-}" actual actual_state actual_try
+  actual=$(P "select coalesce(state, 'null') || ':' || try_number from task_instance \
+     where dag_id = '$dag' and run_id = '$run' and task_id = '$task' \
+       and region_index = $index and working_set")
+  actual_state="${actual%%:*}"
+  actual_try="${actual#*:}"
+  [ "$actual_state" = "$state" ] && [ -z "$try" -o "$actual_try" = "$try" ] || {
+    echo "expected $dag/$run $task[$index] '$state' try '${try:-any}', got '$actual'" >&2
+    exit 1
+  }
+}
+
+# mapped_real_branch_probe: index 0 follows right, index 1 follows left.
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 0 success
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 0 skipped
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 1 success
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 1 skipped
+# mapped_nested_branch_probe: only the outer index decides; 0,1 follow right, 2,3 follow left.
+for index in 0 1; do
+  expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.right "$index" success
+  expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.left "$index" skipped
+done
+for index in 2 3; do
+  expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.left "$index" success
+  expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.right "$index" skipped
+done
+# mapped_stale_branch_probe: the retried gate finished and the second answer decided.
+expect_ti mapped_stale_branch_probe mapped_stale_branch_manual_1 group.gate 0 success 2
+expect_ti mapped_stale_branch_probe mapped_stale_branch_manual_1 group.right 0 success
+expect_ti mapped_stale_branch_probe mapped_stale_branch_manual_1 group.left 0 skipped
+# mapped_outside_branch_probe: the unmapped branch follows elsewhere, the in-group rows skip.
+expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 elsewhere -1 success
+expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 group.inside 0 skipped
+expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 group.inside 1 skipped
+
 dump() {
   local dag="$1" run="$2"
   printf '### %s/%s\n' "$dag" "$run"
