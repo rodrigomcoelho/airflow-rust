@@ -5,6 +5,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/host-env.sh
 
 BASE="${1:-http://localhost:8080}"
 TOKEN="${2:-$(cat .dev-token)}"

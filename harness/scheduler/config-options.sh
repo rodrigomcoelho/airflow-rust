@@ -47,7 +47,9 @@ rm -f config/airflow.cfg.orig
 # new default before the parse below.
 $COMPOSE restart airflow-dag-processor >/dev/null
 sh scripts/db-reset.sh >/dev/null
-for _ in $(seq 1 90); do
+# The reference dag-processor re-parses the corpus after the reset: a loaded machine needs more
+# than the default three minutes. DAGPROC_REFERENCE_WAIT is in seconds.
+for _ in $(seq 1 $(( ${DAGPROC_REFERENCE_WAIT:-180} / 2 ))); do
   [ "$(psql_q "select count(*) from dag where dag_id = 'config_options'")" = "1" ] && break
   sleep 2
 done
