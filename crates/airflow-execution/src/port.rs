@@ -260,10 +260,9 @@ pub async fn run_task_instance(
     })?;
 
     let mut tx = pool.begin().await?;
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let row = sqlx::query(
         r#"
         select ti.state, ti.dag_id, ti.run_id, ti.task_id, ti.region_id, ti.region_index,
-               {PUBLIC_MAP_INDEX} as public_map_index,
                ti.try_number, ti.max_tries, ti.start_date as ti_start_date, ti.next_method, ti.next_kwargs,
                ti.hostname, ti.unixname, ti.pid, ti.dag_version_id, ti.is_stub,
                dr.id as dag_run_id, dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
@@ -281,8 +280,7 @@ pub async fn run_task_instance(
         where ti.id = $1
         for update of ti
         "#,
-        PUBLIC_MAP_INDEX = crate::mapped::PUBLIC_MAP_INDEX,
-    )))
+    )
     .bind(ti_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -582,6 +580,13 @@ fn is_deadlock(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(database) if database.code().as_deref() == Some("40P01"))
 }
 
+/// A `DataError` (SQLSTATE class 22) is a client error: 3.4.1 lets it reach the 422 handler
+/// instead of marking the task failed (`api_fastapi/common/exceptions.py:139-152`).
+fn is_data_error(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database)
+        if database.code().is_some_and(|code| code.starts_with("22")))
+}
+
 pub async fn update_state(
     pool: &PgPool,
     id: &str,
@@ -627,9 +632,10 @@ pub async fn update_state(
     }
 
     let mut tx = pool.begin().await?;
-    let row = sqlx::query(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select ti.state, ti.working_set, ti.dag_id, ti.run_id, ti.task_id,
+               {PUBLIC_MAP_INDEX} as public_map_index,
                ti.region_index, ti.try_number, ti.max_tries, ti.hostname, ti.start_date,
                ti.next_method, ti.next_kwargs, ti.dag_version_id, ti.context_carrier,
                dr.logical_date, d.owners, dr.partition_key, dr.partition_date
@@ -639,7 +645,8 @@ pub async fn update_state(
         where ti.id = $1
         for update of ti
         "#,
-    )
+        PUBLIC_MAP_INDEX = crate::mapped::PUBLIC_MAP_INDEX,
+    )))
     .bind(ti_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -759,7 +766,7 @@ pub async fn update_state(
                 // deadlock, which answers 5xx so the Task SDK retries
                 // (`execution_api/routes/task_instances.py:692-710`).
                 let mut registration = sqlx::Acquire::begin(&mut *tx).await?;
-                if let Err(err) = crate::asset_changes::register(
+                match crate::asset_changes::register(
                     &mut registration,
                     &task,
                     task_outlets,
@@ -767,15 +774,30 @@ pub async fn update_state(
                 )
                 .await
                 {
-                    registration.rollback().await?;
-                    if matches!(&err, ExecutionError::Database(error) if is_deadlock(error)) {
-                        return Err(err);
+                    Ok(()) => registration.commit().await?,
+                    Err(err) => {
+                        registration.rollback().await?;
+                        if matches!(&err, ExecutionError::Database(error) if is_deadlock(error)) {
+                            return Err(err);
+                        }
+                        if matches!(&err, ExecutionError::Database(error) if is_data_error(error)) {
+                            return Err(ExecutionError::InvalidPayload(json!({
+                                "reason": "Value rejected by database",
+                                "statement": Value::Null,
+                                "orig_error": Value::Null,
+                                "message": "Serious error when handling your request. Check logs for more details",
+                            })));
+                        }
+                        eprintln!(
+                            "airflow-execution: error updating the state of {}/{}/{}: {err:?}; setting the task to failed",
+                            task.dag_id, task.run_id, task.task_id
+                        );
+                        sqlx::query("update task_instance set state = 'failed' where id = $1")
+                            .bind(ti_id)
+                            .execute(&mut *tx)
+                            .await?;
+                        state = "failed";
                     }
-                    sqlx::query("update task_instance set state = 'failed' where id = $1")
-                        .bind(ti_id)
-                        .execute(&mut *tx)
-                        .await?;
-                    state = "failed";
                 }
             }
             if state == "up_for_retry" {
@@ -1911,5 +1933,14 @@ mod tests {
         let unique_violation = sqlx::Error::Database(Box::new(FakeDatabaseError("23505")));
         assert!(!is_deadlock(&unique_violation));
         assert!(!is_deadlock(&sqlx::Error::RowNotFound));
+    }
+
+    #[test]
+    fn only_a_class_22_sqlstate_is_a_client_error() {
+        let too_long = sqlx::Error::Database(Box::new(FakeDatabaseError("22001")));
+        assert!(is_data_error(&too_long));
+        let deadlock = sqlx::Error::Database(Box::new(FakeDatabaseError("40P01")));
+        assert!(!is_data_error(&deadlock));
+        assert!(!is_data_error(&sqlx::Error::RowNotFound));
     }
 }
