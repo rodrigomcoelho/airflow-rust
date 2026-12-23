@@ -110,7 +110,7 @@ fn producer_filter(include_prior_dates: bool, map_index: Option<i32>) -> String 
     );
     if include_prior_dates {
         format!(
-            "ti.dag_id = $1 and ti.task_id = $3 and {region} and x.key = $4
+            "ti.dag_id = $1 and ti.task_id = $3 and ti.working_set is true and {region} and x.key = $4
              and coalesce(dr.logical_date, dr.run_after) <=
                  (select coalesce(cur.logical_date, cur.run_after) from dag_run cur
                    where cur.dag_id = $1 and cur.run_id = $2){map}"
@@ -127,25 +127,41 @@ fn producer_filter(include_prior_dates: bool, map_index: Option<i32>) -> String 
 async fn guard_regions(
     pool: &PgPool,
     dag_id: &str,
-    run_id: Option<&str>,
+    run_id: &str,
     task_id: &str,
+    include_prior_dates: bool,
 ) -> Result<(), ExecutionError> {
-    let nested: bool = sqlx::query_scalar(
+    // With prior dates the read spans older runs only, so a newer loop run must not refuse it.
+    let sql = if include_prior_dates {
         r#"
         select exists(
             select 1 from task_instance ti
-             where ti.dag_id = $1 and ($2::text is null or ti.run_id = $2) and ti.task_id = $3
+              join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+             where ti.dag_id = $1 and ti.task_id = $3 and ti.working_set
+               and coalesce(dr.logical_date, dr.run_after) <=
+                   (select coalesce(cur.logical_date, cur.run_after) from dag_run cur
+                     where cur.dag_id = $1 and cur.run_id = $2)
+               and ti.region_id <> '00000000-0000-0000-0000-000000000000'
+               and not exists (select 1 from dynamic_region r
+                                where r.id = ti.region_id and r.parent_region_id is null))
+        "#
+    } else {
+        r#"
+        select exists(
+            select 1 from task_instance ti
+             where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
                and ti.working_set
                and ti.region_id <> '00000000-0000-0000-0000-000000000000'
                and not exists (select 1 from dynamic_region r
                                 where r.id = ti.region_id and r.parent_region_id is null))
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .fetch_one(pool)
-    .await?;
+        "#
+    };
+    let nested: bool = sqlx::query_scalar(sql)
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await?;
     if nested {
         return Err(unported("a loop or nested region"));
     }
@@ -170,7 +186,7 @@ async fn check_previous_iteration(
             "previous_iteration cannot be combined with prior dates".to_string(),
         ));
     }
-    guard_regions(pool, dag_id, Some(run_id), task_id).await?;
+    guard_regions(pool, dag_id, run_id, task_id, false).await?;
     Err(ExecutionError::BadRequest(
         "Previous-iteration lookup requires a shared loop scope".to_string(),
     ))
@@ -184,10 +200,8 @@ fn slice_window(
     stop: Option<i64>,
     step: Option<i64>,
 ) -> Option<(i64, i64, i64)> {
-    let step = step.unwrap_or(1);
-    if step == 0 {
-        return None;
-    }
+    // `step = params.step or 1`: a 0 step is the default step in the reference route.
+    let step = step.filter(|step| *step != 0).unwrap_or(1);
     if step > 0 {
         let normalize = |value: i64| {
             if value < 0 {
@@ -277,7 +291,13 @@ async fn page(
         .bind(limit)
         .fetch_all(pool)
         .await?;
-    rows.iter().map(|row| Ok(row.try_get("value")?)).collect()
+    rows.iter()
+        .map(|row| {
+            Ok(row
+                .try_get::<Option<Value>, _>("value")?
+                .unwrap_or(Value::Null))
+        })
+        .collect()
 }
 
 /// `GET /execution/xcoms/.../{key}`: one value, or one element of the sequence when `offset` is
@@ -305,17 +325,7 @@ pub async fn get(
         include_prior_dates,
     )
     .await?;
-    guard_regions(
-        pool,
-        dag_id,
-        if include_prior_dates {
-            None
-        } else {
-            Some(run_id)
-        },
-        task_id,
-    )
-    .await?;
+    guard_regions(pool, dag_id, run_id, task_id, include_prior_dates).await?;
     if offset.is_none() && !include_prior_dates {
         // The archived-attempt check runs before any read, on the caller's own row.
         let caller = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -363,7 +373,7 @@ pub async fn get(
         "select x.value{FROM} where {} order by dr.logical_date desc, x.timestamp desc limit 1",
         producer_filter(include_prior_dates, Some(map_index))
     );
-    let value: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+    let value: Option<Option<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)
@@ -372,7 +382,7 @@ pub async fn get(
         .fetch_optional(pool)
         .await?;
     match value {
-        Some(value) => Ok(serde_json::json!({ "key": key, "value": value })),
+        Some(value) => Ok(serde_json::json!({ "key": key, "value": value.unwrap_or(Value::Null) })),
         None => Err(not_found(
             key,
             &format!("map_index={map_index}"),
@@ -395,7 +405,7 @@ pub async fn get_item(
     previous_iteration: bool,
 ) -> Result<Value, ExecutionError> {
     check_previous_iteration(pool, dag_id, run_id, task_id, previous_iteration, false).await?;
-    guard_regions(pool, dag_id, Some(run_id), task_id).await?;
+    guard_regions(pool, dag_id, run_id, task_id, false).await?;
     let descending = offset < 0;
     let index = if descending { -1 - offset } else { offset };
     let values = page(
@@ -426,7 +436,7 @@ pub async fn head_count(
         })));
     }
     check_previous_iteration(pool, dag_id, run_id, task_id, previous_iteration, false).await?;
-    guard_regions(pool, dag_id, Some(run_id), task_id).await?;
+    guard_regions(pool, dag_id, run_id, task_id, false).await?;
     count(pool, dag_id, run_id, task_id, key, false).await
 }
 
@@ -453,17 +463,7 @@ pub async fn get_slice(
         include_prior_dates,
     )
     .await?;
-    guard_regions(
-        pool,
-        dag_id,
-        if include_prior_dates {
-            None
-        } else {
-            Some(run_id)
-        },
-        task_id,
-    )
-    .await?;
+    guard_regions(pool, dag_id, run_id, task_id, include_prior_dates).await?;
     let length = count(pool, dag_id, run_id, task_id, key, include_prior_dates).await?;
     let Some((first, last, step)) = slice_window(length, start, stop, step) else {
         return Ok(Value::Array(Vec::new()));
@@ -688,7 +688,7 @@ mod tests {
         assert_eq!(sliced(3, Some(1), Some(-10), Some(-1)), vec![1, 0]);
         assert_eq!(sliced(3, Some(-1), Some(-3), Some(-1)), vec![2, 1]);
         assert_eq!(sliced(3, Some(-100), None, Some(-1)), Vec::<i64>::new());
-        assert_eq!(sliced(3, None, None, Some(0)), Vec::<i64>::new());
+        assert_eq!(sliced(3, None, None, Some(0)), vec![0, 1, 2]);
         assert_eq!(sliced(0, None, None, None), Vec::<i64>::new());
     }
 

@@ -869,7 +869,12 @@ async fn head_xcom(
     .await
     {
         Ok(count) => {
-            let mut response = StatusCode::OK.into_response();
+            let mut response = (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                "",
+            )
+                .into_response();
             if let Ok(value) = axum::http::HeaderValue::from_str(&format!("map_indexes {count}")) {
                 response.headers_mut().insert(header::CONTENT_RANGE, value);
             }
