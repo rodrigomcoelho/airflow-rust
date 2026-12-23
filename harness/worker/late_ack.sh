@@ -34,6 +34,8 @@ cleanup() {
   if [ "$status" = 0 ]; then
     rm -rf "$HOME_DIR"
   else
+    # The workflow uploads every /tmp/*.log, so the worker log travels with the artifact.
+    cp "$WORKER_LOG" /tmp/late-ack-worker.log 2>/dev/null || true
     echo "a case failed: the worker and task logs are kept in $HOME_DIR" >&2
   fi
 }
@@ -107,9 +109,17 @@ start_worker() {
 stop_worker() {
   kill_own "target/debug/airflow-worker"
   for _ in $(seq 1 100); do
-    pgrep -f "target/debug/airflow-worker" >/dev/null || break
+    pgrep -f "target/debug/airflow-worker" >/dev/null || return 0
     sleep 0.1
   done
+  # Never go on in silence: a worker that survived keeps popping messages from the queue.
+  echo "a worker is still alive 10 s after SIGTERM:" >&2
+  for pid in $(pgrep -f "target/debug/airflow-worker"); do
+    ps -o pid,ppid,stat,etime,command -p "$pid" >&2 || true
+    echo "  cwd: $(readlink "/proc/$pid/cwd" 2>/dev/null || lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" >&2
+  done
+  tail -20 "$WORKER_LOG" >&2 || true
+  return 1
 }
 
 wait_unacked_empty() {
@@ -132,6 +142,13 @@ park_unacked() {
     sleep 1
   done
   frame=$(redis_cli LINDEX default 0)
+  if [ -z "$frame" ]; then
+    echo "no message to park after 60 s: default=$(redis_cli LLEN default) unacked=$(redis_cli HLEN unacked)" >&2
+    pids=$(pgrep -f "target/debug/airflow-worker" || true)
+    [ -z "$pids" ] || ps -o pid,ppid,stat,etime,command -p "$(echo $pids | tr ' ' ,)" >&2 || true
+    tail -20 "$WORKER_LOG" >&2 || true
+    return 1
+  fi
   redis_cli LPOP default >/dev/null
   tag=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["properties"]["delivery_tag"])' "$frame")
   payload=$(python3 -c 'import json,sys; m=json.loads(sys.argv[1]); i=m["properties"]["delivery_info"]; print(json.dumps([m, i["exchange"], i["routing_key"]]))' "$frame")
@@ -245,9 +262,11 @@ held_states() {
   length=$(redis_cli LLEN default)
   while [ "$index" -lt "$length" ]; do
     redis_cli LINDEX default "$index" | python3 -c 'import json,sys
-m = json.load(sys.stdin)
-if m["properties"]["delivery_tag"] == sys.argv[1]:
-    print(m["headers"].get("redelivered", False))' "$tag"
+text = sys.stdin.read()
+if text:
+    m = json.loads(text)
+    if m["properties"]["delivery_tag"] == sys.argv[1]:
+        print(m["headers"].get("redelivered", False))' "$tag"
     index=$((index + 1))
   done
 }
