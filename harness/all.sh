@@ -376,6 +376,7 @@ step "execution/state-store" sh harness/execution/state-store.sh
 step "execution/asset-state-store" sh harness/execution/asset-state-store.sh
 step "execution/assets" sh harness/execution/assets.sh
 step "execution/asset-events" sh harness/execution/asset-events.sh
+step "execution/asset-changes" sh harness/execution/asset-changes.sh
 step "execution/dag-runs" sh harness/execution/dag-runs.sh
 step "execution/reschedules" sh harness/execution/reschedules.sh
 step "execution/supervisor-states" sh harness/execution/supervisor-states.sh
@@ -435,6 +436,7 @@ step "worker/secrets" sh harness/worker/secrets.sh
 step "worker/hardening" sh harness/worker/hardening.sh
 step "worker/queues" sh harness/worker/queues.sh
 step "worker/late_ack" sh harness/worker/late_ack.sh
+step "worker/warm_shutdown" sh harness/worker/warm_shutdown.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
