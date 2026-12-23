@@ -105,10 +105,10 @@ async fn a_terminal_row_is_matched_to_its_live_attempt_only() {
     // The old row of the same attempt (before it was requeued) and a terminal row of another TI.
     store(pool, "celery-old", "SUCCESS").await;
     store(pool, "celery-other", "FAILURE").await;
-    assert_eq!(poll(pool).await.unwrap(), vec![]);
+    assert_eq!(poll(pool, pool).await.unwrap(), vec![]);
 
     store(pool, "celery-live", "FAILURE").await;
-    let events = poll(pool).await.unwrap();
+    let events = poll(pool, pool).await.unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].id, TI);
     assert_eq!(events[0].celery_state, "FAILURE");
@@ -118,7 +118,7 @@ async fn a_terminal_row_is_matched_to_its_live_attempt_only() {
 
     // A STARTED row is not a terminal event.
     store(pool, "celery-started", "STARTED").await;
-    assert_eq!(poll(pool).await.unwrap().len(), 1);
+    assert_eq!(poll(pool, pool).await.unwrap().len(), 1);
 }
 
 /// A sensor that rescheduled twice or a resumed deferral still points at an old SUCCESS row
@@ -134,7 +134,7 @@ async fn a_rescheduled_sensor_or_resumed_deferral_is_not_failed_by_an_old_succes
     store(pool, "celery-sensor", "SUCCESS").await;
     store(pool, "celery-defer", "SUCCESS").await;
 
-    let events = poll(pool).await.unwrap();
+    let events = poll(pool, pool).await.unwrap();
     assert_eq!(events.len(), 1, "a scheduled attempt is never polled");
     assert_eq!(events[0].id, OTHER_TI);
     assert!(
@@ -152,7 +152,7 @@ async fn a_requeued_attempt_is_not_failed_by_the_old_event() {
     let pool = scratch.pool();
     seed(pool, TI, "queued", "celery-old", None).await;
     store(pool, "celery-old", "FAILURE").await;
-    let events = poll(pool).await.unwrap();
+    let events = poll(pool, pool).await.unwrap();
     assert_eq!(events.len(), 1);
 
     sqlx::query("update task_instance set external_executor_id = 'celery-new' where id = $1::uuid")
@@ -229,7 +229,7 @@ async fn a_retryable_attempt_opens_the_next_try() {
         .await
         .unwrap();
     store(pool, "celery-retry", "FAILURE").await;
-    let events = poll(pool).await.unwrap();
+    let events = poll(pool, pool).await.unwrap();
     assert!(
         apply(pool, JOB, "CeleryExecutor", &events[0])
             .await
@@ -260,7 +260,7 @@ async fn a_bad_event_does_not_block_the_later_ones() {
     let pool = scratch.pool();
     seed(pool, TI, "queued", "celery-good", None).await;
     store(pool, "celery-good", "FAILURE").await;
-    let good = poll(pool).await.unwrap().pop().unwrap();
+    let good = poll(pool, pool).await.unwrap().pop().unwrap();
 
     let bad = event("not-a-uuid", "celery-bad", "queued", "FAILURE", None);
     assert!(apply(pool, JOB, "CeleryExecutor", &bad).await.is_err());
@@ -275,7 +275,7 @@ async fn a_missing_result_table_is_a_database_error() {
     // No Celery schema here: Celery creates it lazily, on first use.
     let database = ScratchDatabase::migrated(&dsn).await;
     seed(database.pool(), TI, "queued", "celery-missing", None).await;
-    let err = poll(database.pool()).await.unwrap_err();
+    let err = poll(database.pool(), database.pool()).await.unwrap_err();
     let code = err
         .as_database_error()
         .and_then(|error| error.code())
@@ -318,7 +318,7 @@ async fn ten_thousand_queued_attempts_are_two_batch_queries() {
     .expect("10,000 attempts");
 
     let start = std::time::Instant::now();
-    let events = poll(pool).await.unwrap();
+    let events = poll(pool, pool).await.unwrap();
     println!(
         "poll: {} events from 10,000 queued attempts in {:?}",
         events.len(),
@@ -354,4 +354,48 @@ async fn a_restarting_attempt_completes_its_restart_from_the_event() {
 
     // A second event for the same attempt finds nothing to complete.
     assert!(!complete_restart(pool, TI, "celery-restart").await.unwrap());
+}
+
+/// The result rows may live in another database than the attempts: the poll reads attempts from
+/// the metadata pool and rows from the result pool, and the repair always changes the metadata.
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+async fn a_row_in_a_second_database_repairs_the_metadata_attempt() {
+    let metadata = scratch().await;
+    let result = scratch().await;
+    seed(metadata.pool(), TI, "queued", "celery-elsewhere", None).await;
+    // Only the second database has the row.
+    store(result.pool(), "celery-elsewhere", "FAILURE").await;
+
+    let events = poll(metadata.pool(), result.pool()).await.unwrap();
+    assert_eq!(events.len(), 1, "the row comes from the result database");
+    assert!(
+        apply(metadata.pool(), JOB, "CeleryExecutor", &events[0])
+            .await
+            .unwrap()
+    );
+
+    let state: String = sqlx::query_scalar("select state from task_instance where id = $1::uuid")
+        .bind(TI)
+        .fetch_one(metadata.pool())
+        .await
+        .unwrap();
+    assert_eq!(state, "failed");
+    assert_eq!(
+        count(
+            metadata.pool(),
+            "select count(*) from log where event = 'state mismatch'"
+        )
+        .await,
+        1
+    );
+    // Nothing is written into the result database.
+    assert_eq!(
+        count(
+            result.pool(),
+            "select count(*) from log where event = 'state mismatch'"
+        )
+        .await,
+        0
+    );
 }

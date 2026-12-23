@@ -109,8 +109,9 @@ impl Event {
 }
 
 /// The live attempts that carry a Celery task id, joined with their terminal result rows:
-/// two queries, one round trip each, no query per task.
-pub async fn poll(pool: &PgPool) -> Result<Vec<Event>, sqlx::Error> {
+/// two queries, one round trip each, no query per task. The attempts come from the metadata
+/// database; only the result rows may live in another one (`[celery] result_backend`).
+pub async fn poll(live_pool: &PgPool, result_pool: &PgPool) -> Result<Vec<Event>, sqlx::Error> {
     let live = sqlx::query(
         r#"
         select id::text as id, external_executor_id, dag_id, task_id, run_id, try_number,
@@ -121,7 +122,7 @@ pub async fn poll(pool: &PgPool) -> Result<Vec<Event>, sqlx::Error> {
            and external_executor_id is not null
         "#,
     )
-    .fetch_all(pool)
+    .fetch_all(live_pool)
     .await?;
     if live.is_empty() {
         return Ok(Vec::new());
@@ -130,7 +131,7 @@ pub async fn poll(pool: &PgPool) -> Result<Vec<Event>, sqlx::Error> {
         .iter()
         .map(|row| row.get("external_executor_id"))
         .collect();
-    let terminal: HashMap<String, TerminalStatus> = airflow_executor::poll_many(pool, &ids)
+    let terminal: HashMap<String, TerminalStatus> = airflow_executor::poll_many(result_pool, &ids)
         .await?
         .into_iter()
         .map(|row| (row.task_id.clone(), row))

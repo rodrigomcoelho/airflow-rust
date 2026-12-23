@@ -1163,13 +1163,13 @@ impl Scheduler {
         if let Ok(mut last) = self.last_executor_events.lock() {
             *last = Some(std::time::Instant::now());
         }
-        let Some(pool) = self.result_source.pool(self.pool) else {
+        let Some(result_pool) = self.result_source.pool(self.pool) else {
             return Ok(0);
         };
         if self.result_events_down() {
             return Ok(0);
         }
-        let events = match crate::executor_events::poll(pool).await {
+        let events = match crate::executor_events::poll(self.pool, result_pool).await {
             Ok(events) => {
                 if let Ok(mut down) = self.executor_events_down.lock() {
                     *down = None;
@@ -1186,7 +1186,7 @@ impl Scheduler {
             .unwrap_or_else(|| "CeleryExecutor".to_string());
         let mut actions = 0;
         for event in events {
-            match crate::executor_events::apply(pool, self.job_id, &executor, &event).await {
+            match crate::executor_events::apply(self.pool, self.job_id, &executor, &event).await {
                 Ok(true) => actions += 1,
                 Ok(false) => {}
                 // One bad event must not end the pass or block the later ones.
