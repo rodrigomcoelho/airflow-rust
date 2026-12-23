@@ -9,6 +9,7 @@ import asyncio
 import importlib
 import inspect
 import json
+import os
 import signal
 import sys
 import threading
@@ -53,10 +54,23 @@ def qualname(cls):
 
 def emit(record):
     try:
-        print(json.dumps(record, separators=(",", ":")), flush=True)
+        _protocol_out.write(json.dumps(record, separators=(",", ":")) + "\n")
+        _protocol_out.flush()
     except (BrokenPipeError, ValueError):
         # The parent is gone (SIGKILL): stdin EOF is already ending the runner.
         pass
+
+
+# The parent reads records from fd 1; user code must never write there.
+_protocol_out = sys.stdout
+
+
+def protect_stdout():
+    """Keep the protocol pipe private: user prints go to stderr (worker_zygote.py does the same)."""
+    global _protocol_out
+    _protocol_out = os.fdopen(os.dup(1), "w", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
 
 
 def accepts_context(callback):
@@ -207,14 +221,19 @@ class Runner:
                     self.run_callback(trigger_id, command["callback_path"], kwargs)
                 )
             else:
+                # Loading the class can be expensive; let the other triggers run.
+                await asyncio.sleep(0)
                 trigger_class = self.get_trigger_by_classpath(command["classpath"])
+                await asyncio.sleep(0)
                 trigger = trigger_class(**kwargs)
                 trigger.trigger_id = trigger_id
                 trigger.triggerer_job_id = self.job_id
                 timeout_after = parse_timeout(command.get("timeout_after"))
                 trigger.timeout_after = timeout_after
                 task = asyncio.create_task(self.run_trigger(trigger_id, trigger, timeout_after))
-        except Exception:
+        except BaseException:
+            # A trigger module that raises SystemExit (or anything else) at import must fail
+            # only its own trigger, never end the shared runner.
             emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
             emit({"type": "finished", "id": trigger_id})
             return
@@ -254,6 +273,7 @@ def start_stdin_reader(loop, commands):
 
 
 async def main():
+    protect_stdout()
     loop = asyncio.get_running_loop()
     commands = asyncio.Queue()
     start_stdin_reader(loop, commands)

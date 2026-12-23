@@ -69,6 +69,21 @@ with DAG(
         trigger_name="BlockingTrigger",
         trigger_kwargs={"seconds": 20},
     )
-    healthy = DeferOperator(
-        task_id="healthy", scenario="blocking", trigger_name="HealthyTrigger"
+    healthy_blocking = DeferOperator(
+        task_id="healthy_blocking", scenario="blocking", trigger_name="HealthyTrigger"
+    )
+    printing = DeferOperator(
+        task_id="printing", scenario="printing", trigger_name="PrintingTrigger"
+    )
+    no_event = DeferOperator(
+        task_id="no_event", scenario="no-event", trigger_name="NoEventTrigger"
+    )
+    bad_import = DeferOperator(
+        task_id="bad_import", scenario="bad-import", trigger_name="BadImportTrigger"
+    )
+    healthy_import = DeferOperator(
+        task_id="healthy_import",
+        scenario="bad-import",
+        trigger_name="HealthyTrigger",
+        trigger_kwargs={"name": "healthy-import"},
     )

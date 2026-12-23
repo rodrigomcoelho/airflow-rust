@@ -42,6 +42,18 @@ wait_marker() {
   echo "timed out waiting for marker $name (have: $(tr '\n' ' ' < "$MARKERS" 2>/dev/null))" >&2
   return 1
 }
+ti_state() {
+  psql_q "select state from task_instance where dag_id = 'trigger_semantics' and task_id = '$1' order by id desc limit 1"
+}
+wait_ti_state() {
+  local task="$1" want="$2" timeout="${3:-120}"
+  for _ in $(seq 1 "$timeout"); do
+    [ "$(ti_state "$task")" = "$want" ] && return 0
+    sleep 1
+  done
+  echo "timed out waiting for $task=$want (have $(ti_state "$task"))" >&2
+  return 1
+}
 
 # Multi-event: the runner stays alive after the first event and still runs cleanup.
 trigger_run multi
@@ -64,6 +76,29 @@ psql_q "update task_instance set state = 'failed'
 wait_marker user-on-kill 90
 wait_marker user-cleanup 90
 printf 'user: on-kill=%s cleanup=%s\n' "$(yes_no has user-on-kill)" "$(yes_no has user-cleanup)"
+
+# User stdout must not corrupt the protocol record: the task still completes.
+trigger_run printing
+wait_ti_state printing success 120
+printf 'printing: task=success marker=%s\n' "$(yes_no has printing-event)"
+
+# A trigger that ends without an event fails its task instead of being re-created forever.
+trigger_run no-event
+wait_ti_state no_event failed 120
+printf 'no-event: task=failed\n'
+
+# A module that exits on import fails only its trigger; the healthy one still runs.
+trigger_run bad-import
+wait_ti_state bad_import failed 120
+wait_ti_state healthy_import success 180
+printf 'bad-import: task=failed healthy=success\n'
+
+# A blocking trigger delays the loop, but both tasks still complete.
+trigger_run blocking
+rm -f "$PWD/logs/trigger_fixture/blocked-once"
+wait_ti_state blocking success 180
+wait_ti_state healthy_blocking success 180
+printf 'blocking: task=success healthy=success\n'
 
 # SIGTERM: graceful stop cancels with cleanup and without on_kill.
 trigger_run sigterm

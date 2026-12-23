@@ -136,6 +136,35 @@ struct TriggerRun {
     timeout_at: Option<f64>,
     /// Events the runner produced and this process applied for this run.
     events: u32,
+    /// The runner already reported a failure for this run; do not fail it twice.
+    failed: bool,
+}
+
+/// Trigger ids that finished at a state generation. A reconcile that read the assignment before
+/// that generation must not re-create them from its stale list.
+#[derive(Default)]
+struct FinishedSince {
+    generation: u64,
+    at: HashMap<i32, u64>,
+}
+
+impl FinishedSince {
+    fn finish(&mut self, id: i32) {
+        self.generation += 1;
+        self.at.insert(id, self.generation);
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn finished_after(&self, id: i32, generation: u64) -> bool {
+        self.at.get(&id).is_some_and(|at| *at > generation)
+    }
+
+    fn retain(&mut self, assigned: &HashSet<i32>) {
+        self.at.retain(|id, _| assigned.contains(id));
+    }
 }
 
 /// The one runner subprocess of this triggerer.
@@ -150,6 +179,7 @@ struct RunnerHandle {
     /// Shutdown was requested (recycle or triggerer stop), so an exit is expected and the
     /// triggers are deliberately not released.
     planned: bool,
+    planned_at: Option<Instant>,
 }
 
 struct State {
@@ -157,6 +187,7 @@ struct State {
     runs: HashMap<i32, TriggerRun>,
     /// Triggers cancelled for timeout: not re-created while their row stays with this job.
     suppressed: HashSet<i32>,
+    finished: FinishedSince,
     last_heartbeat: Option<Instant>,
 }
 
@@ -168,7 +199,8 @@ enum RunnerEvent {
 struct Assigned {
     id: i32,
     classpath: String,
-    kwargs: Result<Value, String>,
+    /// `None` when the trigger is already running (its kwargs were decrypted on creation).
+    kwargs: Option<Result<Value, String>>,
     timeout_at: Option<f64>,
 }
 
@@ -221,6 +253,7 @@ impl Triggerer {
             runner: None,
             runs: HashMap::new(),
             suppressed: HashSet::new(),
+            finished: FinishedSince::default(),
             last_heartbeat: Some(Instant::now()),
         }));
         let dispatcher_state = state.clone();
@@ -256,8 +289,17 @@ impl Triggerer {
         self.check_runner().await;
         self.assign_unassigned().await?;
         clean_unused(self.pool).await?;
-        let assigned = self.assigned().await?;
-        self.reconcile(assigned).await;
+        // The generation is read before the assignment query: a trigger that finishes while the
+        // query runs is still in its result and must not be created again from that stale list.
+        let (running, generation) = {
+            let state = self.state.lock().await;
+            (
+                state.runs.keys().copied().collect::<HashSet<_>>(),
+                state.finished.generation(),
+            )
+        };
+        let assigned = self.assigned(&running).await?;
+        self.reconcile(assigned, generation).await;
         Ok(())
     }
 
@@ -282,6 +324,7 @@ impl Triggerer {
         enum Action {
             Spawn,
             Kill,
+            KillStuck,
             Recycle,
             None,
         }
@@ -290,7 +333,19 @@ impl Triggerer {
             let runs_empty = state.runs.is_empty();
             match state.runner.as_mut() {
                 None => Action::Spawn,
-                Some(runner) if runner.planned => Action::None,
+                Some(runner) if runner.planned => {
+                    // A planned shutdown that never exits must not leave the triggerer without a
+                    // runner forever.
+                    if runner.kill.is_some()
+                        && runner.planned_at.is_some_and(|at| {
+                            at.elapsed().as_secs_f64() > self.config.on_kill_timeout_secs + 5.0
+                        })
+                    {
+                        Action::KillStuck
+                    } else {
+                        Action::None
+                    }
+                }
                 Some(runner)
                     if runner.kill.is_some()
                         && runner.last_message.elapsed().as_secs_f64()
@@ -322,10 +377,22 @@ impl Triggerer {
                     let _ = kill.send(());
                 }
             }
+            Action::KillStuck => {
+                let mut state = self.state.lock().await;
+                if let Some(runner) = state.runner.as_mut()
+                    && let Some(kill) = runner.kill.take()
+                {
+                    eprintln!("airflow-triggerer: runner did not stop after shutdown; killing it");
+                    // The exit is no longer expected: its triggers are released and reassigned.
+                    runner.planned = false;
+                    let _ = kill.send(());
+                }
+            }
             Action::Recycle => {
                 let mut state = self.state.lock().await;
                 if let Some(runner) = state.runner.as_mut() {
                     runner.planned = true;
+                    runner.planned_at = Some(Instant::now());
                     let _ = runner.outbox.send("{\"type\":\"shutdown\"}\n".to_string());
                 }
             }
@@ -389,6 +456,7 @@ impl Triggerer {
             last_message: Instant::now(),
             handled: 0,
             planned: false,
+            planned_at: None,
         });
     }
 
@@ -428,7 +496,9 @@ impl Triggerer {
         Ok(())
     }
 
-    async fn assigned(&self) -> Result<Vec<Assigned>, TriggererError> {
+    /// `Trigger.ids_for_triggerer` rows. `running` triggers keep the kwargs they were created
+    /// with: Fernet-decrypting every assigned trigger every loop is wasted work.
+    async fn assigned(&self, running: &HashSet<i32>) -> Result<Vec<Assigned>, TriggererError> {
         let rows = sqlx::query(
             r#"
             select t.id, t.classpath, t.kwargs,
@@ -448,6 +518,16 @@ impl Triggerer {
         for row in &rows {
             let id: i32 = row.get("id");
             let classpath: String = row.get("classpath");
+            let timeout_at = row.get("timeout_at");
+            if running.contains(&id) {
+                assigned.push(Assigned {
+                    id,
+                    classpath,
+                    kwargs: None,
+                    timeout_at,
+                });
+                continue;
+            }
             let mut kwargs: String = row.get("kwargs");
             // Persist legacy plaintext rows encrypted at rest when picked up, then decrypt the
             // stored value for the runner.
@@ -473,8 +553,8 @@ impl Triggerer {
             assigned.push(Assigned {
                 id,
                 classpath,
-                kwargs: decrypt_kwargs(&kwargs, keys.as_deref()),
-                timeout_at: row.get("timeout_at"),
+                kwargs: Some(decrypt_kwargs(&kwargs, keys.as_deref())),
+                timeout_at,
             });
         }
         Ok(assigned)
@@ -496,8 +576,9 @@ impl Triggerer {
     }
 
     /// Diff the DB assignment against what the runner has: create new triggers, cancel gone ones
-    /// (user action vs reassignment), enforce `trigger_timeout`.
-    async fn reconcile(&self, assigned: Vec<Assigned>) {
+    /// (user action vs reassignment), enforce `trigger_timeout`. `generation` is the finished
+    /// state generation read before the assignment query.
+    async fn reconcile(&self, assigned: Vec<Assigned>, generation: u64) {
         let assigned_ids: HashSet<i32> = assigned.iter().map(|item| item.id).collect();
         let inspect: Vec<i32> = {
             let state = self.state.lock().await;
@@ -524,6 +605,7 @@ impl Triggerer {
         let mut running_callbacks: Vec<i32> = Vec::new();
         {
             let mut state = self.state.lock().await;
+            state.finished.retain(&assigned_ids);
             // Suppression lasts while an expired deadline is attached to the row: a timed-out
             // trigger must not be restarted, but once the sweep detaches the expired task
             // instance (deadline gone or in the future) another deferred task may still need it.
@@ -594,10 +676,15 @@ impl Triggerer {
                 if !can_create
                     || state.runs.contains_key(&item.id)
                     || state.suppressed.contains(&item.id)
+                    || state.finished.finished_after(item.id, generation)
                 {
                     continue;
                 }
-                let kwargs = match &item.kwargs {
+                let Some(kwargs) = &item.kwargs else {
+                    // Already running: its kwargs were decrypted when it was created.
+                    continue;
+                };
+                let kwargs = match kwargs {
                     Ok(kwargs) => kwargs,
                     Err(err) => {
                         failures.push((item.id, Some(err.clone())));
@@ -632,6 +719,7 @@ impl Triggerer {
                         status: RunStatus::Running,
                         timeout_at: item.timeout_at,
                         events: 0,
+                        failed: false,
                     },
                 );
                 commands.push(command);
@@ -661,6 +749,7 @@ impl Triggerer {
             let mut state = self.state.lock().await;
             if let Some(runner) = state.runner.as_mut() {
                 runner.planned = true;
+                runner.planned_at = Some(Instant::now());
                 let _ = runner.outbox.send("{\"type\":\"shutdown\"}\n".to_string());
             }
         }
@@ -697,7 +786,7 @@ fn spawn_reader(
 ) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
-        let stderr_task = tokio::spawn(async move {
+        let mut stderr_task = tokio::spawn(async move {
             let mut stderr = BufReader::new(stderr);
             let mut line = String::new();
             let mut tail = String::new();
@@ -715,11 +804,17 @@ fn spawn_reader(
             }
             tail
         });
+        let mut status = None;
         loop {
             tokio::select! {
                 biased;
                 _ = &mut kill_rx => {
                     let _ = child.start_kill();
+                    break;
+                }
+                exited = child.wait() => {
+                    // The process is gone even if a grandchild still holds the pipes open.
+                    status = exited.ok().and_then(|status| status.code());
                     break;
                 }
                 line = lines.next_line() => match line {
@@ -732,8 +827,27 @@ fn spawn_reader(
                 },
             }
         }
-        let status = child.wait().await.ok().and_then(|status| status.code());
-        let stderr = stderr_task.await.unwrap_or_default();
+        let status = match status {
+            Some(code) => Some(code),
+            None => child.wait().await.ok().and_then(|status| status.code()),
+        };
+        // Drain what the runner wrote before exiting, but never wait forever on a pipe a
+        // grandchild inherited.
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if sender.send(RunnerEvent::Line(line)).is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+        let stderr = match tokio::time::timeout(Duration::from_secs(5), &mut stderr_task).await {
+            Ok(result) => result.unwrap_or_default(),
+            Err(_) => {
+                stderr_task.abort();
+                String::new()
+            }
+        };
         let _ = sender.send(RunnerEvent::Exit { status, stderr });
     });
 }
@@ -784,32 +898,50 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
             callback_event(pool, id, &payload).await;
         }
         event::RunnerFrame::Failed { id, traceback } => {
-            let events = state.lock().await.runs.get(&id).map_or(0, |run| run.events);
-            if events == 0 {
+            let fail = {
+                let mut state = state.lock().await;
+                state.runs.get_mut(&id).is_some_and(|run| {
+                    run.failed = true;
+                    run.events == 0
+                })
+            };
+            if fail {
                 submit_failure(pool, job_id, id, traceback.as_deref()).await;
-            } else {
-                eprintln!(
-                    "airflow-triggerer: trigger {id} failed after an event: {}",
-                    traceback.as_deref().unwrap_or("")
-                );
+            } else if let Some(traceback) = traceback {
+                eprintln!("airflow-triggerer: trigger {id} failed after an event: {traceback}");
             }
         }
         event::RunnerFrame::Finished { id } => {
-            let mut state = state.lock().await;
-            if let Some(run) = state.runs.remove(&id)
-                && matches!(
-                    run.status,
-                    RunStatus::Cancelling {
-                        reason: CancelReason::Timeout,
-                        ..
+            let fail = {
+                let mut state = state.lock().await;
+                let mut fail = false;
+                if let Some(run) = state.runs.remove(&id) {
+                    match run.status {
+                        // `cleanup_finished_triggers` fails a trigger that exited without
+                        // yielding anything (including one that returned a TriggerEvent). The
+                        // row would stay deferred and be created again forever otherwise.
+                        RunStatus::Running if run.events == 0 && !run.failed => {
+                            fail = true;
+                            state.suppressed.insert(id);
+                        }
+                        RunStatus::Cancelling {
+                            reason: CancelReason::Timeout,
+                            ..
+                        } => {
+                            state.suppressed.insert(id);
+                        }
+                        _ => {}
                     }
-                )
-            {
-                state.suppressed.insert(id);
-            }
-            if let Some(runner) = state.runner.as_mut() {
-                runner.handled += 1;
-                runner.last_message = Instant::now();
+                    state.finished.finish(id);
+                }
+                if let Some(runner) = state.runner.as_mut() {
+                    runner.handled += 1;
+                    runner.last_message = Instant::now();
+                }
+                fail
+            };
+            if fail {
+                submit_failure(pool, job_id, id, None).await;
             }
         }
     }
@@ -1178,6 +1310,23 @@ mod tests {
         assert_eq!(CancelReason::User.as_str(), "user");
         assert_eq!(CancelReason::Release.as_str(), "release");
         assert_eq!(CancelReason::Timeout.as_str(), "timeout");
+    }
+
+    #[test]
+    fn a_trigger_finished_after_the_assignment_read_is_not_created_again() {
+        let mut finished = FinishedSince::default();
+        let read_at = finished.generation();
+        finished.finish(7);
+        // The assignment list read at `read_at` may still contain 7: never create it again.
+        assert!(finished.finished_after(7, read_at));
+        // A later read is fresh: the row is normally gone by then.
+        assert!(!finished.finished_after(7, finished.generation()));
+        assert!(!finished.finished_after(8, read_at));
+        // Entries survive while the row is assigned and are dropped with it.
+        finished.retain(&HashSet::from([7]));
+        assert!(finished.finished_after(7, read_at));
+        finished.retain(&HashSet::new());
+        assert!(!finished.finished_after(7, read_at));
     }
 
     #[test]

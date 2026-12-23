@@ -101,3 +101,44 @@ class HealthyTrigger(BaseTrigger):
         await asyncio.sleep(0.5)
         marker(f"{self.name}-event")
         yield TriggerEvent({"healthy": True})
+
+
+class NoEventTrigger(BaseTrigger):
+    """Ends without yielding: the dependent task must be failed."""
+
+    def serialize(self):
+        return ("trigger_fixtures.NoEventTrigger", {})
+
+    async def run(self):
+        marker("no-event-run")
+        return
+        yield TriggerEvent({})  # pragma: no cover
+
+    async def cleanup(self):
+        marker("no-event-cleanup")
+
+    async def on_kill(self):
+        marker("no-event-on-kill")
+
+
+class PrintingTrigger(BaseTrigger):
+    """Writes to stdout without a newline right before yielding, like a chatty provider."""
+
+    def serialize(self):
+        return ("trigger_fixtures.PrintingTrigger", {})
+
+    async def run(self):
+        marker("printing-event")
+        print("printing noise", end="")
+        yield TriggerEvent({"printed": True})
+
+
+class BadImportTrigger(BaseTrigger):
+    """Defers onto a module that calls sys.exit() when imported."""
+
+    def serialize(self):
+        return ("trigger_bad_import.BadTrigger", {})
+
+    async def run(self):
+        marker("bad-import-run")
+        yield TriggerEvent({})  # pragma: no cover
