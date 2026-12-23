@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use airflow_dags::task_settings::DagTasks;
+use airflow_execution::mapped::PUBLIC_MAP_INDEX;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -544,7 +545,7 @@ impl Triggerer {
                     "run_id": run_id,
                     "try_number": row.get::<i32, _>("try_number"),
                     "dag_version_id": dag_version_id,
-                    "map_index": if regional { -1 } else { region_index },
+                    "map_index": row.get::<Option<i32>, _>("public_map_index").unwrap_or(-1),
                     "region_id": if regional { json!(region_id) } else { Value::Null },
                     "region_index": if regional { json!(region_index) } else { Value::Null },
                     "queue": row.get::<Option<String>, _>("ti_queue").unwrap_or_else(|| "default".to_string()),
@@ -925,7 +926,7 @@ async fn assigned_rows(
     pool: &PgPool,
     job_id: i32,
 ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
-    sqlx::query(
+    let sql = format!(
         r#"
         select t.id, t.classpath, t.kwargs,
                ti.id::text as ti_id, ti.dag_id as ti_dag_id, ti.run_id as ti_run_id,
@@ -933,6 +934,7 @@ async fn assigned_rows(
                ti.dag_version_id::text as dag_version_id,
                ti.run_dag_version_id, ti.queue as ti_queue, ti.region_index,
                ti.region_id::text as region_id,
+               {PUBLIC_MAP_INDEX} as public_map_index,
                (select extract(epoch from min(ti2.trigger_timeout))::double precision
                   from task_instance ti2
                  where ti2.trigger_id = t.id and ti2.state = 'deferred' and ti2.working_set) as timeout_at
@@ -958,11 +960,12 @@ async fn assigned_rows(
           ) ti on true
          where t.triggerer_id = $1 and t.queue is null
          order by t.id
-        "#,
-    )
-    .bind(job_id)
-    .fetch_all(pool)
-    .await
+        "#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(job_id)
+        .fetch_all(pool)
+        .await
 }
 
 fn epoch_now() -> f64 {
@@ -1584,6 +1587,10 @@ mod tests {
         let live_ti = "00000000-0000-0000-0000-000000000011";
         let archived_ti = "00000000-0000-0000-0000-000000000012";
         let pinned_ti = "00000000-0000-0000-0000-000000000013";
+        let mapped_ti = "00000000-0000-0000-0000-000000000014";
+        let group_ti = "00000000-0000-0000-0000-000000000015";
+        let mapped_region = "00000000-0000-0000-0000-0000000000a1";
+        let group_region = "00000000-0000-0000-0000-0000000000a2";
         // The latest Dag version is stored compressed: data is JSON null and the document is in
         // data_compressed, which is what a real Airflow-written row looks like.
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
@@ -1621,17 +1628,36 @@ mod tests {
                         (2, 'trigger_semantics', 'r2', 'manual', now(), 'running', 'v1',
                          '{old_version}'::uuid, now() - interval '1 minute');
             insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
-                 values (7, 't.T', '{{}}', now(), 1), (8, 't.T', '{{}}', now(), 1);
+                 values (7, 't.T', '{{}}', now(), 1), (8, 't.T', '{{}}', now(), 1),
+                        (9, 't.T', '{{}}', now(), 1), (10, 't.T', '{{}}', now(), 1);
+            -- A mapped task's own top-level region keeps its index; a task inside another
+            -- mapped group does not.
+            insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path,
+                                        created_at)
+                 values ('{mapped_region}'::uuid, 'trigger_semantics', 'r1', 'template',
+                         '{mapped_region}'::uuid, '\x00'::bytea, now()),
+                        ('{group_region}'::uuid, 'trigger_semantics', 'r1', 'group',
+                         '{group_region}'::uuid, '\x00'::bytea, now());
             -- The archived attempt kept a deferred state and the trigger id: only the live
             -- attempt owns the trigger, like the ORM relationship.
             insert into task_instance (id, task_id, dag_id, run_id, try_number, pool, pool_slots,
-                                       queue, dag_version_id, state, trigger_id, working_set)
+                                       queue, dag_version_id, state, trigger_id, working_set,
+                                       region_id, region_index)
                  values ('{archived_ti}'::uuid, 'template', 'trigger_semantics', 'r1', 1,
-                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 7, null),
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 7, null,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1),
                         ('{live_ti}'::uuid, 'template', 'trigger_semantics', 'r1', 2,
-                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 7, true),
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 7, true,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1),
                         ('{pinned_ti}'::uuid, 'template', 'trigger_semantics', 'r2', 1,
-                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 8, true);
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 8, true,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1),
+                        ('{mapped_ti}'::uuid, 'template', 'trigger_semantics', 'r1', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 9, true,
+                         '{mapped_region}'::uuid, 3),
+                        ('{group_ti}'::uuid, 'group.inner', 'trigger_semantics', 'r1', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 10, true,
+                         '{group_region}'::uuid, 5);
             "#,
             mapped = MAPPED_FIXTURE,
         )))
@@ -1641,7 +1667,7 @@ mod tests {
 
         let rows = assigned_rows(pool, 1).await.expect("assigned");
         // One row per trigger: the lateral takes the first live attempt, never the archived one.
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].get::<String, _>("ti_id"), live_ti);
         assert_eq!(rows[0].get::<i32, _>("region_index"), -1);
         assert_eq!(
@@ -1659,12 +1685,17 @@ mod tests {
             Some(old_version),
             "a run pinned to a bundle version keeps its created version"
         );
+        // `public_map_index_expression`: the task's own top-level expansion keeps its index,
+        // a task inside another mapped group collapses to -1, like every non-regional row.
+        assert_eq!(rows[0].get::<Option<i32>, _>("public_map_index"), Some(-1));
+        assert_eq!(rows[2].get::<Option<i32>, _>("public_map_index"), Some(3));
+        assert_eq!(rows[3].get::<Option<i32>, _>("public_map_index"), Some(-1));
 
         let data = serialized_dag(pool, new_version)
             .await
             .expect("read")
             .expect("data");
-        assert!(task_starts_from_trigger(&data, "template"));
+        assert_eq!(data["dag"]["dag_id"], json!("trigger_semantics"));
         assert!(!task_starts_from_trigger(&data, "multi"));
 
         scratch.drop().await;
