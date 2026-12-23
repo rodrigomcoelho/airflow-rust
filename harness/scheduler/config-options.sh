@@ -15,7 +15,7 @@ WORK="$(mktemp -d)"
 RUST_PIDS=()
 ONE_OFF="cfg-original-scheduler"
 QUEUE="cfg_queue_probe"
-LOG_TEMPLATE="{dag_id}/{task_id}/{try_number}.log"
+LOG_TEMPLATE="{{ ti.dag_id }}/{{ ts }}/{{ try_number }}.log"
 
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 redis_cli() { $COMPOSE exec -T redis redis-cli -n 0 --raw "$@" < /dev/null | tr -d '\r'; }
@@ -113,6 +113,19 @@ print(f"queue={workload['ti']['queue']}")
 PY
 }
 
+# A run without a logical date renders its `run_after` as `ts`
+# (`prepare_task_log_contexts`, `task_log_address.py:258`). The Dag stays paused until the run
+# row is fixed, so the scheduler cannot queue it with the API date first.
+without_logical_date() {
+  local run="$1" log="$2"
+  psql_q "update dag set is_paused = true where dag_id = 'config_options'" >/dev/null
+  submit "$run" 2026-11-16T00:00:00Z
+  psql_q "update dag_run set logical_date = null, run_after = '2026-11-17 00:00:00+00' \
+          where dag_id = 'config_options' and run_id = '$run'" >/dev/null
+  psql_q "update dag set is_paused = false where dag_id = 'config_options'" >/dev/null
+  capture "$run" "$log"
+}
+
 # 1. The 3.4.1 scheduler, one-off with the changed options.
 $COMPOSE stop airflow-scheduler >/dev/null
 docker rm -f "$ONE_OFF" >/dev/null 2>&1 || true
@@ -121,6 +134,7 @@ $COMPOSE run --rm -d --no-deps --name "$ONE_OFF" \
   airflow-scheduler >/dev/null
 submit cfg_run_original 2026-11-18T00:00:00Z
 capture cfg_run_original /dev/null > "$WORK/original.txt"
+without_logical_date cfg_run_original_null /dev/null >> "$WORK/original.txt"
 docker rm -f "$ONE_OFF" >/dev/null
 
 # 2. The native scheduler with the same environment.
@@ -130,11 +144,13 @@ RUST_PIDS+=("$!")
 sleep 2
 submit cfg_run_rust 2026-11-19T00:00:00Z
 capture cfg_run_rust /tmp/config-options-scheduler.log > "$WORK/rust.txt"
+without_logical_date cfg_run_rust_null /tmp/config-options-scheduler.log >> "$WORK/rust.txt"
 
 echo "original:"; cat "$WORK/original.txt"
 echo "rust:"; cat "$WORK/rust.txt"
 diff -u "$WORK/original.txt" "$WORK/rust.txt"
-grep -qx "log_path=config_options/probe/1.log" "$WORK/rust.txt"
+grep -qx "log_path=config_options/2026-11-19T00:00:00+00:00/1.log" "$WORK/rust.txt"
+grep -qx "log_path=config_options/2026-11-17T00:00:00+00:00/1.log" "$WORK/rust.txt"
 grep -qx "token_lifetime=123" "$WORK/rust.txt"
 grep -qx "queue=$QUEUE" "$WORK/rust.txt"
 echo "CONFIG OPTIONS MATCH"

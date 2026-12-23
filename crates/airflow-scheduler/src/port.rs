@@ -61,7 +61,7 @@ pub(crate) fn ti_json(row: &sqlx::postgres::PgRow) -> Value {
 /// The workload `log_path` (`executors/workloads/task.py:111-119`): `[logging] log_filename_template`
 /// rendered for this try with the same renderer the API log reader uses. A template that cannot be
 /// rendered falls back to the built-in path with a visible warning.
-pub(crate) fn workload_log_path(row: &sqlx::postgres::PgRow) -> String {
+pub(crate) fn workload_log_path(row: &sqlx::postgres::PgRow) -> Result<String, sqlx::Error> {
     let dag_id: String = row.get("dag_id");
     let run_id: String = row.get("run_id");
     let task_id: String = row.get("task_id");
@@ -71,14 +71,12 @@ pub(crate) fn workload_log_path(row: &sqlx::postgres::PgRow) -> String {
     let built_in =
         || format!("dag_id={dag_id}/run_id={run_id}/task_id={task_id}/attempt={try_number}.log");
     let template = row
-        .try_get::<Option<String>, _>("log_template")
-        .ok()
-        .flatten()
+        .try_get::<Option<String>, _>("log_template")?
         .or_else(|| airflow_config::get("logging", "log_filename_template"))
         .unwrap_or_default()
         .replace("%%", "%");
     if template.trim().is_empty() {
-        return built_in();
+        return Ok(built_in());
     }
     let ti = json!({
         "dag_id": &dag_id,
@@ -87,19 +85,24 @@ pub(crate) fn workload_log_path(row: &sqlx::postgres::PgRow) -> String {
         "try_number": try_number,
         "map_index": map_index,
         "region_index": map_index,
-        "hostname": row.try_get::<Option<String>, _>("hostname").ok().flatten(),
-        "queue": row.try_get::<String, _>("queue").ok(),
-        "pool": row.try_get::<String, _>("pool").ok(),
-        "pool_slots": row.try_get::<Option<i32>, _>("pool_slots").ok().flatten(),
-        "priority_weight": row.try_get::<Option<i32>, _>("priority_weight").ok().flatten(),
-        "dag_version_id": row.try_get::<Option<String>, _>("dag_version_id").ok().flatten(),
+        "hostname": row.try_get::<Option<String>, _>("hostname")?,
+        "queue": row.try_get::<Option<String>, _>("queue")?,
+        "pool": row.try_get::<String, _>("pool")?,
+        "pool_slots": row.try_get::<Option<i32>, _>("pool_slots")?,
+        "priority_weight": row.try_get::<Option<i32>, _>("priority_weight")?,
+        "dag_version_id": row.try_get::<Option<String>, _>("dag_version_id")?,
     });
-    let when = |column: &str| {
-        let value = row
-            .try_get::<Option<DateTime<Utc>>, _>(column)
-            .ok()
-            .flatten();
-        isoformat_z(value).unwrap_or_default()
+    // `prepare_task_log_contexts` (`task_log_address.py:257-262`): a run without a logical date
+    // renders its `run_after` as `ts`, and a null interval bound renders empty.
+    let timestamp = |column: &str| -> Result<String, sqlx::Error> {
+        let value = row.try_get::<Option<DateTime<Utc>>, _>(column)?;
+        Ok(value
+            .map(airflow_dags::dags_write::python_isoformat)
+            .unwrap_or_default())
+    };
+    let logical_date = match row.try_get::<Option<DateTime<Utc>>, _>("logical_date")? {
+        Some(value) => airflow_dags::dags_write::python_isoformat(value),
+        None => timestamp("run_after")?,
     };
     let context = airflow_dags::log_template::Context {
         ti: &ti,
@@ -108,21 +111,23 @@ pub(crate) fn workload_log_path(row: &sqlx::postgres::PgRow) -> String {
         run_id: &run_id,
         try_number,
         map_index,
-        logical_date: when("logical_date"),
-        data_interval_start: when("data_interval_start"),
-        data_interval_end: when("data_interval_end"),
+        logical_date,
+        data_interval_start: timestamp("data_interval_start")?,
+        data_interval_end: timestamp("data_interval_end")?,
         // shortcut: loop-region position is not resolved here; upgrade with the shared
         // task-coordinate address when the scheduler has the region rows.
         log_position: "",
     };
-    match airflow_dags::log_template::render(&template, &context) {
-        Ok(path) if !path.is_empty() => path,
-        Ok(_) => built_in(),
-        Err(err) => {
-            warn_unrenderable_template(&template, &err);
-            built_in()
-        }
-    }
+    Ok(
+        match airflow_dags::log_template::render(&template, &context) {
+            Ok(path) if !path.is_empty() => path,
+            Ok(_) => built_in(),
+            Err(err) => {
+                warn_unrenderable_template(&template, &err);
+                built_in()
+            }
+        },
+    )
 }
 
 /// One warning per distinct template, not one per task.

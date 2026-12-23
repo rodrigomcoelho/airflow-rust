@@ -248,7 +248,7 @@ impl Candidate {
                 id: row.get("run_version_id"),
                 hash: row.get("run_version_hash"),
             },
-            log_path: crate::port::workload_log_path(row),
+            log_path: crate::port::workload_log_path(row)?,
         })
     }
 }
@@ -472,6 +472,8 @@ async fn queue_candidates(
                ti.dag_version_id::text as dag_version_id, ti.region_index, ti.queue,
                ti.pool, ti.pool_slots, ti.priority_weight, ti.hostname,
                ti.context_carrier, ti.state,
+               dr.logical_date, dr.data_interval_start, dr.data_interval_end,
+               dr.run_after,
                d.relative_fileloc, d.bundle_name, d.max_active_tasks,
                d.has_task_concurrency_limits,
                lt.filename as log_template,
