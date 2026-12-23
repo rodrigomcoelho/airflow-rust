@@ -46,6 +46,10 @@ pub struct Facts {
 pub enum WriteError {
     Serialize(serde_json::Error),
     Database(sqlx::Error),
+    /// A serialized document could not be projected (asset references, asset expression).
+    Project(crate::ProjectError),
+    /// An asset reference names an asset that was not collected in the same batch.
+    MissingAsset(String),
 }
 
 impl std::fmt::Display for WriteError {
@@ -53,6 +57,8 @@ impl std::fmt::Display for WriteError {
         match self {
             WriteError::Serialize(err) => write!(formatter, "cannot serialise a dag column: {err}"),
             WriteError::Database(err) => write!(formatter, "database error: {err}"),
+            WriteError::Project(err) => write!(formatter, "cannot read asset data: {err}"),
+            WriteError::MissingAsset(name) => write!(formatter, "asset {name} was not collected"),
         }
     }
 }
@@ -62,6 +68,12 @@ impl std::error::Error for WriteError {}
 impl From<sqlx::Error> for WriteError {
     fn from(err: sqlx::Error) -> Self {
         WriteError::Database(err)
+    }
+}
+
+impl From<crate::ProjectError> for WriteError {
+    fn from(err: crate::ProjectError) -> Self {
+        WriteError::Project(err)
     }
 }
 

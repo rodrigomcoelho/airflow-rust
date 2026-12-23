@@ -475,8 +475,9 @@ ADR-019). Escopo do primeiro scheduler (U5): `job` row + heartbeat, `_start_queu
 `update_state`/`_get_ready_tis`/`schedule_tis`, seção crítica (pool + advisory lock 2), publicação
 Celery. Ficam para as unidades seguintes: criação de runs agendados (U6), pools/concorrência (U7),
 retries/recuperação (U8) e higiene (U9). Fora do v1, com diff nomeado: assets, backfills,
-deadlines, HITL, multi-team, loops/regiões e expansão de mapped tasks — e o scheduler **recusa
-subir** se o bundle tiver DAG que precise de um deles, em vez de ignorar em silêncio. Prova: daemon
+deadlines, HITL, multi-team, loops/regiões e expansão de mapped tasks — e o scheduler segue
+com o subconjunto portado, registrando avisos e mantendo o inventário em
+`docs/FUNCTIONAL_GAPS_SCHEDULER.md`, em vez de recusar subir (correção 2026-12-22: ele nunca recusou). Prova: daemon
 one-shot (`--num-runs`, `--only-idle`) + dump do banco, e o canário para o caminho manual.
 
 ## ADR-034: `PATCH` de DagRun e de TaskInstance cobre o caminho comum; região/loop responde 501

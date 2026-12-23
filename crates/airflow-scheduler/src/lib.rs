@@ -3,8 +3,10 @@
 #![deny(unsafe_code)]
 
 mod callback;
+pub mod dag_cache;
 pub mod deadlines;
 pub mod port;
+pub mod state;
 
 pub use port::{
     ONLY_IDLE_ERROR, ONLY_IDLE_WARNING, ResolvedRun, RunActions, RunCounter, RunOptions, Scheduler,

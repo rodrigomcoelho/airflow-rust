@@ -488,7 +488,7 @@ fn asset_condition(var: &Map<String, Value>) -> Result<Value, ProjectError> {
 
 /// `SerializedAssetBase.as_expression()` (`serialization/definitions/assets.py:129-322`), without
 /// the ORM `id` that `update_dag_asset_expression` adds (`collection.py:850-907`).
-fn asset_expression(condition: &Value) -> Result<Value, ProjectError> {
+pub(crate) fn asset_expression(condition: &Value) -> Result<Value, ProjectError> {
     let kind = condition
         .get("__type")
         .and_then(Value::as_str)
