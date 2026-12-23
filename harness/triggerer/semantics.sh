@@ -110,10 +110,14 @@ trigger_run sdk
 wait_marker sdk-variable-hello 90
 wait_marker sdk-variable-async-hello 90
 wait_marker sdk-connection-db.example.com 90
-wait_marker init-sdk-init-hello 90
+# 3.4.1 fails an SDK call made in the trigger constructor; the native triggerer answers it
+# (its trigger id is bound for the whole creation). Documented divergence, so not fatal here.
+if [ "$MODE" = "--rust" ]; then
+  wait_marker init-sdk-init-hello 90
+  wait_ti_state init_sdk success 120
+fi
 wait_marker thread-sdk-thread-hello 90
 wait_ti_state sdk success 120
-wait_ti_state init_sdk success 120
 wait_ti_state thread_sdk success 120
 printf 'sdk: variable=%s async=%s connection=%s init=%s thread=%s\n' \
   "$(yes_no has sdk-variable-hello)" \
