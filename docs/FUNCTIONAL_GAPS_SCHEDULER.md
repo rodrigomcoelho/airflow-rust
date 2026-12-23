@@ -34,7 +34,7 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 | `start_from_trigger` | `DR:2719-2760`, `TI:2688` | fallback with a warning: the task stays queued to the worker | no own gate (warning in `dag_warning`) |
 | `fail_fast` / `max_consecutive_failed_dag_runs` | `DR:1440-1470` | pending (PR3); `fail_fast` writes a warning until then | DB test (`AIRFLOW_SCHEDULER_DSN`) |
 | `_are_premature_tis` | `DR:1867-1884` | ported on the common path: retry, reschedule and live states count as runnable | `core-state.sh` |
-| `expansion` of mapped tasks / regions / loops | `DR:1755-1850` | out of v1 (ADR-031/032) | documented refusal |
+| `expansion` of mapped tasks / regions / loops | `DR:1755-1850` | partial (SC2, ADR-126): a `-1` placeholder expands when ready (zero length → skipped, N → promoted + created, extras removed); unknown length defers instead of `upstream_failed`, a mapped XCom producer and re-expansion after clear are not resolved yet, loops keep their placeholder (SC5) | `harness/scheduler/mapped.sh` (success, failing instance, zero length) |
 | Dag and task callbacks | `DR:1607-1650`, `SJR:4120-4170` | ported | `harness/scheduler/callbacks.sh`, `task-callbacks.sh` |
 | orphan adoption/reset, stuck queued, trigger timeout, HITL sweep, draining | `SJR:3465-3990` | ported | `drain.sh`, `heartbeat.sh`, `reschedule.sh` |
 | pool + `core.parallelism` + `max_active_tasks` + advisory lock 2 | `SJR:690-1233` | ported | `harness/scheduler/run.sh` |

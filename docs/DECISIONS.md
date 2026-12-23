@@ -2337,3 +2337,23 @@ Consequences: `harness/api/mapped-creation.sh` compara, via API e backfill, as r
 abaixo de upstream, XCom, `expand_kwargs`, mapped group aninhado, segunda ordem, consumidor) contra a
 3.4.1: 125 linhas idênticas. A expansão posterior à criação (scheduler) é a metade seguinte desta
 mesma linha.
+
+## ADR-126: Expansão em tempo de execução das tasks mapped no scheduler
+
+Status: accepted (2026-12-23)
+Context: a 3.4.1 expande o placeholder `-1` em `_get_ready_tis` (`dagrun.py:1767-1830`) depois que as
+dependências passam: `TI.expand_mapped_task` (`taskinstance.py:3245-3446`) resolve o
+`get_mapped_ti_count`, marca o placeholder `skipped` num comprimento zero, `upstream_failed` quando
+não resolve, promove a índice 0 e cria os demais índices, e marca `removed` os índices além do
+comprimento. `_revise_map_indexes_if_mapped` (`dagrun.py:2575-2680`) revisa uma expansão já feita.
+Decision: `crates/airflow-scheduler/src/mapped.rs` porta a matemática (`map_length` = produto do
+expand input próprio por cada grupo mapped ancestral, com o comprimento de XCom de um produtor
+resolvido no banco; `ancestor_map_index`/`RelevantIndexes`/`unmap_index`/`flat_index`) e a expansão
+do placeholder; `DagFacts` carrega por task o expand input próprio e os dos grupos ancestrais
+(innermost first) e `schedule.rs` chama a expansão no braço `Ready`, antes de agendar. Nesta fatia:
+comprimento desconhecido adia em vez de `upstream_failed`; um produtor mapeado de XCom não é
+resolvido; a re-expansão depois de clear copia `try_number`; tasks dentro de loop ficam com o
+placeholder (SC5); `_revise_map_indexes_if_mapped` ainda não é portado.
+Consequences: `harness/scheduler/mapped.sh` A/B com três probes (expansão literal com sucesso e
+downstream, uma instância que falha com downstream `upstream_failed`, e comprimento zero no meio da
+Dag): as três linhas idênticas ao 3.4.1, `mid`/`after_mid` `skipped` e run `success` no caso vazio.
