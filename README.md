@@ -332,7 +332,7 @@ cargo test --workspace --locked
 cargo test -p airflow-auth
 ```
 
-Before pushing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets --locked -- -D warnings`; CI runs both on every pull request and on `main`.
+Before pushing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets --locked -- -D warnings`; CI runs both on every pull request and on `main`. A push to a pull request that only changes documentation or harness scripts skips the heavy jobs when the same code already passed (`.github/actions/light-change`).
 
 State and decisions: [`docs/MAP.md`](docs/MAP.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
