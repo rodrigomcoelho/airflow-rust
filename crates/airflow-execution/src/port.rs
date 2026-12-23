@@ -1124,7 +1124,10 @@ async fn stop_remaining_tasks(
         .map(|(task_id, _)| task_id.clone())
         .collect();
 
-    // The Log rows the reference adds before `set_state`: one per stopped attempt.
+    // The Log rows the reference adds before `set_state`: one per stopped attempt. Archived
+    // attempts are absent because `fetch_task_instances` eager-loads `TI.dag_run`
+    // (`lazy="joined", innerjoin=True`, `models/taskinstance.py:1274`) whose relationship
+    // filters `working_set is true` (`models/dagrun.py:377-384`): the inner join drops them.
     sqlx::query(
         r#"
         insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
