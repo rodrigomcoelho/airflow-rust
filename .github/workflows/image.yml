@@ -366,10 +366,10 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:${{ needs.meta.outputs.ref_name }}"
 
   # Unpublished builds test what they just built; a release build is tested by its caller. The
-  # test jobs only need `meta`: they set up while the build jobs run and wait for their artifacts.
+  # test jobs need the build jobs, so no runner is held while an artifact is still missing.
   quickstart:
     name: Quick start
-    needs: meta
+    needs: [meta, ui, server]
     if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true'
     uses: ./.github/workflows/quickstart.yml
     permissions:
