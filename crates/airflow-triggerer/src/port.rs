@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use airflow_dags::task_settings::DagTasks;
+use airflow_execution::mapped::PUBLIC_MAP_INDEX;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -18,6 +19,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::event;
+use crate::requests;
 
 const RUNNER: &str = include_str!("../../../scripts/triggerer_runner.py");
 
@@ -288,6 +290,15 @@ struct Assigned {
     /// `None` when the trigger is already running (its kwargs were decrypted on creation).
     kwargs: Option<Result<Value, String>>,
     timeout_at: Option<f64>,
+    /// The task instance the trigger runs for, as the SDK `TaskInstance` model.
+    ti: Option<Value>,
+    /// Set for a `start_from_trigger` task: the serialized DAG and its DagRun, which the runner
+    /// needs to build the runtime TI and its template context.
+    dag_data: Option<Value>,
+    dag_run_data: Option<Value>,
+    start_from_trigger: bool,
+    /// The Dag/DagRun of a `start_from_trigger` task could not be loaded: fail only this trigger.
+    context_error: Option<String>,
 }
 
 pub struct Triggerer {
@@ -600,43 +611,119 @@ impl Triggerer {
     }
 
     /// `Trigger.ids_for_triggerer` rows. `running` triggers keep the kwargs they were created
-    /// with: Fernet-decrypting every assigned trigger every loop is wasted work.
+    /// with: Fernet-decrypting every assigned trigger every loop is wasted work. The serialized
+    /// Dag of a `start_from_trigger` task is loaded once per Dag version per batch, not once per
+    /// trigger.
     async fn assigned(&self, running: &HashSet<i32>) -> Result<Vec<Assigned>, TriggererError> {
-        let rows = sqlx::query(
-            r#"
-            select t.id, t.classpath, t.kwargs,
-                   (select extract(epoch from min(ti.trigger_timeout))::double precision
-                      from task_instance ti
-                     where ti.trigger_id = t.id and ti.state = 'deferred'
-                       and ti.working_set) as timeout_at
-              from trigger t
-             where t.triggerer_id = $1
-               and (($2::text[] is null and t.queue is null) or t.queue = any($2::text[]))
-               and (not $3::bool or (($4::text is null and t.team_name is null) or t.team_name = $4::text))
-             order by t.id
-            "#,
-        )
-        .bind(self.job_id)
-        .bind(self.config.queues.as_deref().filter(|queues| !queues.is_empty()))
-        .bind(self.config.multi_team)
-        .bind(self.config.team_name.as_deref())
-        .fetch_all(self.pool)
-        .await?;
+        let rows = assigned_rows(self.pool, self.job_id, &self.config).await?;
         let keys = fernet_keys();
+        // One parse per Dag version for the whole batch, shared: the document is copied only
+        // for a task that actually starts from its trigger, and a normal trigger is one set
+        // lookup.
+        let mut dag_cache: HashMap<String, Option<CachedDag>> = HashMap::new();
         let mut assigned = Vec::with_capacity(rows.len());
         for row in &rows {
             let id: i32 = row.get("id");
             let classpath: String = row.get("classpath");
             let timeout_at = row.get("timeout_at");
+            let ti_id: Option<String> = row.get("ti_id");
+            let task_id: Option<String> = row.get("ti_task_id");
+            let dag_id: Option<String> = ti_id.as_ref().map(|_| row.get("ti_dag_id"));
+            let run_id: Option<String> = ti_id.as_ref().map(|_| row.get("ti_run_id"));
+            let dag_version_id: Option<String> = row.get("dag_version_id");
+            let region_index: i32 = row.get::<Option<i32>, _>("region_index").unwrap_or(-1);
+            let region_id: Option<String> = row.get("region_id");
+            let regional = region_id
+                .as_deref()
+                .is_some_and(|region| region != NO_REGION);
+            let ti = ti_id.as_ref().map(|ti_id| {
+                // `get_public_region` (`models/task_coordinates.py`): a row outside a dynamic
+                // region reports no region and its plain index; a regional row keeps both.
+                // A 2-to-3 upgrade TI may have no dag_version_id; the runner then fails that
+                // trigger with a validation error instead of running it without a DAG.
+                json!({
+                    "id": ti_id,
+                    "task_id": task_id,
+                    "dag_id": dag_id,
+                    "run_id": run_id,
+                    "try_number": row.get::<i32, _>("try_number"),
+                    "dag_version_id": dag_version_id,
+                    "map_index": row.get::<Option<i32>, _>("public_map_index").unwrap_or(-1),
+                    "region_id": if regional { json!(region_id) } else { Value::Null },
+                    "region_index": if regional { json!(region_index) } else { Value::Null },
+                    "queue": row.get::<Option<String>, _>("ti_queue").unwrap_or_else(|| "default".to_string()),
+                })
+            });
             if running.contains(&id) {
                 assigned.push(Assigned {
                     id,
                     classpath,
                     kwargs: None,
                     timeout_at,
+                    ti,
+                    dag_data: None,
+                    dag_run_data: None,
+                    start_from_trigger: false,
+                    context_error: None,
                 });
                 continue;
             }
+            // Only a `start_from_trigger` task is rendered from a template context, so only it
+            // needs the serialized DAG (`triggerer_job_runner.py:1013-1044`).
+            let (start_from_trigger, dag_data, dag_run_data, context_error) =
+                match (ti_id.as_ref(), task_id.as_deref()) {
+                    (Some(_), Some(task_id)) => {
+                        // The reference resolves the Dag for the run first, then the TI version
+                        // (`triggerer_job_runner.py:1000-1006`).
+                        let version = row
+                            .get::<Option<String>, _>("run_dag_version_id")
+                            .or_else(|| dag_version_id.clone());
+                        let data = match version {
+                            Some(version) => {
+                                if let Some(cached) = dag_cache.get(&version) {
+                                    cached.clone()
+                                } else {
+                                    let loaded =
+                                        serialized_dag(self.pool, &version).await?.map(|data| {
+                                            let starts = start_from_trigger_tasks(&data);
+                                            (Arc::new(data), starts)
+                                        });
+                                    dag_cache.insert(version, loaded.clone());
+                                    loaded
+                                }
+                            }
+                            None => None,
+                        };
+                        let starts = data.as_ref().is_some_and(|(_, ids)| ids.contains(task_id));
+                        match (starts, dag_id.as_deref(), run_id.as_deref()) {
+                            (true, Some(dag_id), Some(run_id)) => {
+                                match airflow_execution::dag_run(self.pool, dag_id, run_id).await {
+                                    Ok(run) => (
+                                        true,
+                                        data.map(|(data, _)| (*data).clone()),
+                                        Some(run),
+                                        None,
+                                    ),
+                                    // One bad row fails only its trigger, never the batch.
+                                    Err(err) => (
+                                        true,
+                                        None,
+                                        None,
+                                        Some(format!(
+                                            "cannot load DagRun {dag_id}/{run_id}: {}",
+                                            err.body()
+                                        )),
+                                    ),
+                                }
+                            }
+                            (true, _, _) => {
+                                (true, data.map(|(data, _)| (*data).clone()), None, None)
+                            }
+                            _ => (false, None, None, None),
+                        }
+                    }
+                    _ => (false, None, None, None),
+                };
             let mut kwargs: String = row.get("kwargs");
             // Persist legacy plaintext rows encrypted at rest when picked up, then decrypt the
             // stored value for the runner.
@@ -664,6 +751,11 @@ impl Triggerer {
                 classpath,
                 kwargs: Some(decrypt_kwargs(&kwargs, keys.as_deref())),
                 timeout_at,
+                ti,
+                dag_data,
+                dag_run_data,
+                start_from_trigger,
+                context_error,
             });
         }
         Ok(assigned)
@@ -789,6 +881,11 @@ impl Triggerer {
                 {
                     continue;
                 }
+                if let Some(err) = &item.context_error {
+                    failures.push((item.id, Some(err.clone())));
+                    state.suppressed.insert(item.id);
+                    continue;
+                }
                 let Some(kwargs) = &item.kwargs else {
                     // Already running: its kwargs were decrypted when it was created.
                     continue;
@@ -814,13 +911,22 @@ impl Triggerer {
                         }
                     }
                 } else {
-                    json!({
+                    let mut command = json!({
                         "type": "create",
                         "id": item.id,
                         "classpath": item.classpath,
                         "kwargs": kwargs,
                         "timeout_after": item.timeout_at,
-                    })
+                    });
+                    if let Some(ti) = &item.ti {
+                        command["ti"] = ti.clone();
+                    }
+                    if item.start_from_trigger {
+                        command["start_from_trigger"] = json!(true);
+                        command["dag_data"] = item.dag_data.clone().unwrap_or(Value::Null);
+                        command["dag_run_data"] = item.dag_run_data.clone().unwrap_or(Value::Null);
+                    }
+                    command
                 };
                 state.runs.insert(
                     item.id,
@@ -879,6 +985,40 @@ impl Triggerer {
     }
 }
 
+/// A task instance outside any dynamic region (`models/dynamic_region.py:55`).
+const NO_REGION: &str = "00000000-0000-0000-0000-000000000000";
+
+/// `SerializedDagModel.data` of one Dag version (`serialized_dag.dag_version_id`), decoding a
+/// row Airflow stored compressed (`data` is JSON null, the document is in `data_compressed`).
+async fn serialized_dag(pool: &PgPool, version: &str) -> Result<Option<Value>, sqlx::Error> {
+    let row = sqlx::query(
+        "select data, data_compressed from serialized_dag
+          where dag_version_id = $1::uuid limit 1",
+    )
+    .bind(version)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    // A compressed row stores JSON null, which is `Some(Value::Null)`, not SQL NULL.
+    match row.try_get::<Option<Value>, _>("data")? {
+        Some(Value::Null) | None => {}
+        Some(data) => return Ok(Some(data)),
+    }
+    let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
+    let Some(blob) = compressed else {
+        return Ok(None);
+    };
+    match airflow_db::decode_compressed_payload(&blob) {
+        Ok(data) => Ok(Some(data)),
+        Err(err) => {
+            eprintln!("airflow-triggerer: cannot decode a compressed Dag version {version}: {err}");
+            Ok(None)
+        }
+    }
+}
+
 fn cli_value(
     args: &[String],
     index: &mut usize,
@@ -899,6 +1039,79 @@ fn cli_value(
             Ok(value)
         }
     }
+}
+
+/// Task ids whose effective settings start from their trigger. The serialized task is wrapped
+/// as `{"__var": ..., "__type": "operator"}`, so read it through [`DagTasks`], the same fold the
+/// scheduler uses (wrapper removed, client defaults and mapped partial kwargs applied). Computed
+/// once per Dag version: folding every task per trigger would be quadratic.
+fn start_from_trigger_tasks(data: &Value) -> HashSet<String> {
+    DagTasks::from_data(data)
+        .tasks()
+        .iter()
+        .filter(|(_, task)| {
+            task.get("start_from_trigger")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .map(|(task_id, _)| task_id.clone())
+        .collect()
+}
+
+/// The one parsed Dag document of a version and the task ids that start from their trigger.
+type CachedDag = (Arc<Value>, HashSet<String>);
+
+/// The trigger rows this job owns, with their first deferred task instance (`ids_for_triggerer`).
+async fn assigned_rows(
+    pool: &PgPool,
+    job_id: i32,
+    config: &TriggererConfig,
+) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+    let sql = format!(
+        r#"
+        select t.id, t.classpath, t.kwargs,
+               ti.id::text as ti_id, ti.dag_id as ti_dag_id, ti.run_id as ti_run_id,
+               ti.task_id as ti_task_id, ti.try_number,
+               ti.dag_version_id::text as dag_version_id,
+               ti.run_dag_version_id, ti.queue as ti_queue, ti.region_index,
+               ti.region_id::text as region_id,
+               {PUBLIC_MAP_INDEX} as public_map_index,
+               (select extract(epoch from min(ti2.trigger_timeout))::double precision
+                  from task_instance ti2
+                 where ti2.trigger_id = t.id and ti2.state = 'deferred' and ti2.working_set) as timeout_at
+          from trigger t
+          left join lateral (
+              select * from (
+                  select ti.*,
+                         case when dr.bundle_version is not null
+                                   and dr.created_dag_version_id is not null
+                              then dr.created_dag_version_id
+                              else coalesce(
+                                  (select dv.id from dag_version dv
+                                    where dv.dag_id = dr.dag_id
+                                    order by dv.version_number desc limit 1),
+                                  dr.created_dag_version_id)
+                         end::text as run_dag_version_id
+                    from task_instance ti
+                    left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+                   where ti.trigger_id = t.id and ti.state = 'deferred' and ti.working_set
+                   order by ti.id
+                   limit 1
+              ) row
+          ) ti on true
+         where t.triggerer_id = $1
+           and (($2::text[] is null and t.queue is null) or t.queue = any($2::text[]))
+           and (not $3::bool or (($4::text is null and t.team_name is null) or t.team_name = $4::text))
+         order by t.id
+        "#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(job_id)
+        .bind(config.queues.as_deref().filter(|queues| !queues.is_empty()))
+        .bind(config.multi_team)
+        .bind(config.team_name.as_deref())
+        .fetch_all(pool)
+        .await
 }
 
 /// The three assignment passes of `Trigger.get_sorted_triggers` (`models/trigger.py:489-568`),
@@ -1106,6 +1319,23 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
             } else if let Some(traceback) = traceback {
                 eprintln!("airflow-triggerer: trigger {id} failed after an event: {traceback}");
             }
+        }
+        event::RunnerFrame::Request {
+            id,
+            trigger_id,
+            body,
+        } => {
+            // One task per request: a slow lookup must never delay another trigger's event or
+            // request on the shared pipe.
+            let pool = pool.clone();
+            let state = state.clone();
+            tokio::spawn(async move {
+                let response = requests::handle(&pool, trigger_id, &body).await;
+                let frame = json!({ "type": "response", "id": id, "body": response });
+                if let Some(runner) = state.lock().await.runner.as_mut() {
+                    let _ = runner.outbox.send(format!("{frame}\n"));
+                }
+            });
         }
         event::RunnerFrame::EventError { id, reason, error } => {
             if let Some(run) = state.lock().await.runs.get_mut(&id) {
@@ -1360,9 +1590,6 @@ impl EventTi {
         })
     }
 }
-
-/// A task instance outside any dynamic region (`models/dynamic_region.py:55`).
-const NO_REGION: &str = "00000000-0000-0000-0000-000000000000";
 
 fn ti_columns() -> String {
     format!(
@@ -2203,6 +2430,230 @@ mod tests {
         assert!(encrypt_plaintext(plaintext, Some("not-a-fernet-key")).is_err());
     }
 
+    /// A throwaway database for the ignored schema tests: the DSN's own database is never
+    /// touched, so a wrong variable cannot delete somebody's Airflow data.
+    struct ScratchDatabase {
+        admin: sqlx::PgPool,
+        name: String,
+        pool: sqlx::PgPool,
+    }
+
+    impl ScratchDatabase {
+        /// A new empty database: the DSN's own database is never touched.
+        async fn empty(dsn: &str) -> Self {
+            let admin = sqlx::PgPool::connect(dsn).await.expect("connect");
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let name = format!("tr2_{}_{unique}", std::process::id());
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("create database {name}")))
+                .execute(&admin)
+                .await
+                .expect("create scratch database");
+            let options: sqlx::postgres::PgConnectOptions = dsn.parse().expect("dsn");
+            let pool = sqlx::PgPool::connect_with(options.database(&name))
+                .await
+                .expect("connect scratch database");
+            Self { admin, name, pool }
+        }
+
+        async fn new(dsn: &str) -> Self {
+            let scratch = Self::empty(dsn).await;
+            let schema = format!(
+                "{}\nset search_path to public;\n",
+                include_str!("../../airflow-db/assets/schema.sql")
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
+                .execute(&scratch.pool)
+                .await
+                .expect("schema");
+            scratch
+        }
+
+        async fn drop(self) {
+            self.pool.close().await;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "drop database if exists {} with (force)",
+                self.name
+            )))
+            .execute(&self.admin)
+            .await
+            .expect("drop scratch database");
+        }
+    }
+
+    const TRIGGER_SEMANTICS: &str = include_str!("../tests/fixtures/trigger_semantics.json");
+    const TRIGGER_START: &str = include_str!("../tests/fixtures/trigger_start.json");
+    const MAPPED_FIXTURE: &str = include_str!("../tests/fixtures/mapped_fixture.json");
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn assigned_sql_reads_the_live_attempt_and_the_run_version_rule() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let scratch = ScratchDatabase::new(&dsn).await;
+        let pool = &scratch.pool;
+
+        let old_version = "00000000-0000-0000-0000-000000000001";
+        let new_version = "00000000-0000-0000-0000-000000000002";
+        let live_ti = "00000000-0000-0000-0000-000000000011";
+        let archived_ti = "00000000-0000-0000-0000-000000000012";
+        let pinned_ti = "00000000-0000-0000-0000-000000000013";
+        let mapped_ti = "00000000-0000-0000-0000-000000000014";
+        let group_ti = "00000000-0000-0000-0000-000000000015";
+        let mapped_region = "00000000-0000-0000-0000-0000000000a1";
+        let group_region = "00000000-0000-0000-0000-0000000000a2";
+        // The latest Dag version is stored compressed: data is JSON null and the document is in
+        // data_compressed, which is what a real Airflow-written row looks like.
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(TRIGGER_SEMANTICS.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let hex: String = compressed
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into dag_bundle (name, active) values ('b', true);
+            insert into dag (dag_id, is_paused, is_stale, timetable_type, partition_mapper_info,
+                             max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, bundle_name)
+                 values ('trigger_semantics', false, false, 't', '{{}}'::json, 16, 0, false, 'b');
+            insert into dag_version (id, version_number, dag_id, created_at, last_updated)
+                 values ('{old_version}'::uuid, 1, 'trigger_semantics', now(), now()),
+                        ('{new_version}'::uuid, 2, 'trigger_semantics', now(), now());
+            insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash,
+                                        dag_version_id)
+                 values (gen_random_uuid(), 'trigger_semantics', '{mapped}'::jsonb, now(), now(),
+                         'hash1', '{old_version}'::uuid);
+            insert into serialized_dag (id, dag_id, data, data_compressed, created_at, last_updated,
+                                        dag_hash, dag_version_id)
+                 values (gen_random_uuid(), 'trigger_semantics', 'null'::jsonb,
+                         decode('{hex}', 'hex'), now(), now(), 'hash2', '{new_version}'::uuid);
+            -- r1 is not pinned to a bundle version: the latest Dag version wins even though the
+            -- run was created on the old one. r2 is pinned: its created version wins.
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, bundle_version,
+                                 created_dag_version_id, logical_date)
+                 values (1, 'trigger_semantics', 'r1', 'manual', now(), 'running', null,
+                         '{old_version}'::uuid, now()),
+                        (2, 'trigger_semantics', 'r2', 'manual', now(), 'running', 'v1',
+                         '{old_version}'::uuid, now() - interval '1 minute');
+            insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+                 values (7, 't.T', '{{}}', now(), 1), (8, 't.T', '{{}}', now(), 1),
+                        (9, 't.T', '{{}}', now(), 1), (10, 't.T', '{{}}', now(), 1);
+            -- A mapped task's own top-level region keeps its index; a task inside another
+            -- mapped group does not.
+            insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path,
+                                        created_at)
+                 values ('{mapped_region}'::uuid, 'trigger_semantics', 'r1', 'template',
+                         '{mapped_region}'::uuid, '\x00'::bytea, now()),
+                        ('{group_region}'::uuid, 'trigger_semantics', 'r1', 'group',
+                         '{group_region}'::uuid, '\x00'::bytea, now());
+            -- The archived attempt kept a deferred state and the trigger id: only the live
+            -- attempt owns the trigger, like the ORM relationship.
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, pool, pool_slots,
+                                       queue, dag_version_id, state, trigger_id, working_set,
+                                       region_id, region_index)
+                 values ('{archived_ti}'::uuid, 'template', 'trigger_semantics', 'r1', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 7, null,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1),
+                        ('{live_ti}'::uuid, 'template', 'trigger_semantics', 'r1', 2,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 7, true,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1),
+                        ('{pinned_ti}'::uuid, 'template', 'trigger_semantics', 'r2', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 8, true,
+                         '00000000-0000-0000-0000-000000000000'::uuid, -1),
+                        ('{mapped_ti}'::uuid, 'template', 'trigger_semantics', 'r1', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 9, true,
+                         '{mapped_region}'::uuid, 3),
+                        ('{group_ti}'::uuid, 'group.inner', 'trigger_semantics', 'r1', 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', 10, true,
+                         '{group_region}'::uuid, 5);
+            "#,
+            mapped = MAPPED_FIXTURE,
+        )))
+        .execute(pool)
+        .await
+        .expect("fixtures");
+
+        let config = TriggererConfig {
+            capacity: 1,
+            heartbeat_secs: 1.0,
+            health_check_threshold_secs: 1.0,
+            runner_health_check_threshold_secs: 1.0,
+            on_kill_timeout_secs: 1.0,
+            idle_sleep_secs: 1.0,
+            max_trigger_to_select_per_loop: 1,
+            queues: None,
+            team_name: None,
+            multi_team: false,
+            queues_enabled: false,
+            python: String::new(),
+        };
+        let rows = assigned_rows(pool, 1, &config).await.expect("assigned");
+        // One row per trigger: the lateral takes the first live attempt, never the archived one.
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].get::<String, _>("ti_id"), live_ti);
+        assert_eq!(rows[0].get::<i32, _>("region_index"), -1);
+        assert_eq!(
+            rows[0]
+                .get::<Option<String>, _>("run_dag_version_id")
+                .as_deref(),
+            Some(new_version),
+            "an unpinned run resolves to the latest Dag version"
+        );
+        assert_eq!(rows[1].get::<String, _>("ti_id"), pinned_ti);
+        assert_eq!(
+            rows[1]
+                .get::<Option<String>, _>("run_dag_version_id")
+                .as_deref(),
+            Some(old_version),
+            "a run pinned to a bundle version keeps its created version"
+        );
+        // `public_map_index_expression`: the task's own top-level expansion keeps its index,
+        // a task inside another mapped group collapses to -1, like every non-regional row.
+        assert_eq!(rows[0].get::<Option<i32>, _>("public_map_index"), Some(-1));
+        assert_eq!(rows[2].get::<Option<i32>, _>("public_map_index"), Some(3));
+        assert_eq!(rows[3].get::<Option<i32>, _>("public_map_index"), Some(-1));
+
+        let data = serialized_dag(pool, new_version)
+            .await
+            .expect("read")
+            .expect("data");
+        assert_eq!(data["dag"]["dag_id"], json!("trigger_semantics"));
+        assert!(!start_from_trigger_tasks(&data).contains("multi"));
+
+        scratch.drop().await;
+    }
+
+    #[test]
+    fn start_from_trigger_is_read_from_a_real_serialized_dag() {
+        let data: Value = serde_json::from_str(TRIGGER_START).expect("fixture");
+        // Stored tasks are wrapped: no task_id at the top level.
+        assert!(data["dag"]["tasks"][0].get("task_id").is_none());
+        assert!(start_from_trigger_tasks(&data).contains("template"));
+        let plain: Value = serde_json::from_str(TRIGGER_SEMANTICS).expect("fixture");
+        assert!(!start_from_trigger_tasks(&plain).contains("multi"));
+        assert!(!start_from_trigger_tasks(&data).contains("missing"));
+        assert!(!start_from_trigger_tasks(&json!({})).contains("template"));
+    }
+
+    #[test]
+    fn start_from_trigger_follows_a_mapped_task_partial_kwargs() {
+        let data: Value = serde_json::from_str(MAPPED_FIXTURE).expect("fixture");
+        let tasks = DagTasks::from_data(&data);
+        // A mapped task keeps its own values in partial_kwargs; effective() folds them in over
+        // the outer payload (here queue: partial-q wins over the task's default).
+        let task = tasks.effective("mapped").expect("mapped task");
+        assert_eq!(task.get("queue").and_then(Value::as_str), Some("partial-q"));
+        assert!(!start_from_trigger_tasks(&data).contains("mapped"));
+    }
+
     #[tokio::test]
     #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
     async fn assignment_orders_sources_filters_queues_and_skips_locked_rows() {
@@ -2302,12 +2753,10 @@ mod tests {
             .rows_affected();
         assert_eq!(assigned, 0);
         tx.rollback().await.expect("rollback");
-        scratch.drop_db().await;
+        scratch.drop().await;
     }
 
-    const TRIGGER_SEMANTICS: &str = include_str!("../tests/fixtures/trigger_semantics.json");
     const TASK_END_SETTINGS: &str = include_str!("../tests/fixtures/task_end_settings.json");
-    const MAPPED_FIXTURE: &str = include_str!("../tests/fixtures/mapped_fixture.json");
 
     #[test]
     fn task_settings_are_read_from_real_serialized_tasks() {
@@ -2414,55 +2863,6 @@ mod tests {
         assert!(finished.finished_after(7, read_at));
         finished.retain(&HashSet::new());
         assert!(!finished.finished_after(7, read_at));
-    }
-
-    /// A throwaway database for the ignored schema test: the DSN's own database is never
-    /// touched, so a wrong variable cannot delete somebody's Airflow data.
-    struct ScratchDatabase {
-        admin: sqlx::PgPool,
-        name: String,
-        pool: sqlx::PgPool,
-    }
-
-    impl ScratchDatabase {
-        /// A new empty database: the DSN's own database is never touched.
-        async fn empty(dsn: &str) -> Self {
-            let admin = sqlx::PgPool::connect(dsn).await.expect("connect");
-            let name = format!("tr2_{}", uuid::Uuid::new_v4().simple());
-            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("create database {name}")))
-                .execute(&admin)
-                .await
-                .expect("create scratch database");
-            let options: sqlx::postgres::PgConnectOptions = dsn.parse().expect("dsn");
-            let pool = sqlx::PgPool::connect_with(options.database(&name))
-                .await
-                .expect("connect scratch database");
-            Self { admin, name, pool }
-        }
-
-        async fn new(dsn: &str) -> Self {
-            let scratch = Self::empty(dsn).await;
-            let schema = format!(
-                "{}\nset search_path to public;\n",
-                include_str!("../../airflow-db/assets/schema.sql")
-            );
-            sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
-                .execute(&scratch.pool)
-                .await
-                .expect("schema");
-            scratch
-        }
-
-        async fn drop_db(self) {
-            self.pool.close().await;
-            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                "drop database if exists {} with (force)",
-                self.name
-            )))
-            .execute(&self.admin)
-            .await
-            .expect("drop scratch database");
-        }
     }
 
     #[tokio::test]
@@ -2795,7 +3195,7 @@ mod tests {
             .expect("triggers");
         assert!(left.is_empty(), "the retried trigger rows are deletable");
 
-        scratch.drop_db().await;
+        scratch.drop().await;
     }
 
     #[tokio::test]

@@ -114,12 +114,17 @@ probe_hash() {
 write_probe "revision 0"
 rm -f "$ADDED"
 sh scripts/db-reset.sh >/dev/null
-for _ in $(seq 1 180); do
+# DAGPROC_REFERENCE_WAIT is in seconds: a loaded machine needs more than the default three minutes.
+for _ in $(seq 1 "${DAGPROC_REFERENCE_WAIT:-180}"); do
   [ "$(psql_q "select count(*) from dag where dag_id = 'incremental_probe' and not is_stale")" = "1" ] && break
   sleep 1
 done
 [ "$(psql_q "select count(*) from dag where dag_id = 'incremental_probe' and not is_stale")" = "1" ] || {
   echo "the reference stack did not parse incremental_probe" >&2
+  psql_q "select dag_id || ' stale=' || is_stale || ' parsed=' || coalesce(last_parsed_time::text, 'never')
+             from dag where dag_id = 'incremental_probe'" >&2
+  psql_q "select 'dags=' || count(*) || ' fresh=' || count(*) filter (where last_parsed_time > now() - interval '3 minutes')
+             from dag where is_stale = false" >&2
   exit 1
 }
 $COMPOSE stop airflow-dag-processor >/dev/null

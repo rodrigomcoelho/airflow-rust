@@ -36,3 +36,6 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time", "process", "io-util"] }
 uuid = { workspace = true, features = ["v4", "v7"] }
+
+[dev-dependencies]
+airflow-db = { workspace = true, features = ["test-support"] }
