@@ -237,6 +237,35 @@ pub fn docker_bridge_ipv4() -> Option<std::net::Ipv4Addr> {
     }
 }
 
+/// Move the protocol pipes out of the process's stdin/stdout: duplicate them to private
+/// close-on-exec descriptors, then point stdout at stderr and stdin at /dev/null. Logs, the
+/// Python child and user code keep fd 0/1 and can neither break nor forge a protocol line.
+pub fn private_protocol_pipes() -> io::Result<(OwnedFd, OwnedFd)> {
+    unsafe {
+        let input = libc::fcntl(libc::STDIN_FILENO, libc::F_DUPFD_CLOEXEC, 3);
+        if input < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let output = libc::fcntl(libc::STDOUT_FILENO, libc::F_DUPFD_CLOEXEC, 3);
+        if output < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY);
+        if devnull < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let rc = libc::dup2(devnull, libc::STDIN_FILENO);
+        libc::close(devnull);
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((OwnedFd::from_raw_fd(input), OwnedFd::from_raw_fd(output)))
+    }
+}
+
 pub fn unix_socketpair() -> io::Result<(UnixStream, UnixStream)> {
     let mut fds = [0 as libc::c_int; 2];
     let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };

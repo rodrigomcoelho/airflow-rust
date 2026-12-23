@@ -3,14 +3,20 @@
 //!
 //! Inbound lines carry one workload and the external executor id of its attempt; outbound lines
 //! report how that attempt ended. The framing is newline-delimited JSON: a workload is already a
-//! JSON value (its strings are escaped), so a line is one message and the reader never needs a
-//! length prefix.
+//! JSON value (its strings are escaped), so a line is one message and the reader needs no length
+//! prefix.
+//!
+//! The protocol owns private descriptors: at start fd 0/1 are duplicated away and stdin/stdout
+//! are pointed at /dev/null and stderr, so a log line, the Python child or user code can neither
+//! break nor forge a message.
 //!
 //! The process ends by itself when the scheduler closes the pipe: EOF on the input, or a broken
-//! pipe on the next result. That is what makes a SIGKILL of the scheduler leak no supervisor.
+//! pipe on the next result. Running tasks are allowed to finish first, like `LocalExecutor.end`
+//! (`local_executor.py:281-318`); no task is started from a line buffered after that EOF.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,9 +29,16 @@ pub fn is_local(args: &[String]) -> bool {
 }
 
 /// `airflow-worker --local-executor [--slots N]`: the scheduler's private supervisor process.
-/// Workloads arrive on stdin and results leave on stdout; stderr stays the log.
+/// Workloads arrive on the protocol pipe, results leave on it; stderr stays the log.
 pub fn run_local(args: &[String]) -> i32 {
     let slots = slots_from_args(args);
+    let (input, output) = match crate::sys::private_protocol_pipes() {
+        Ok((input, output)) => (input, output),
+        Err(err) => {
+            eprintln!("airflow-worker: cannot separate the protocol pipes: {err}");
+            return 1;
+        }
+    };
     let runtime = match WorkerRuntime::new(slots) {
         Ok(runtime) => Arc::new(runtime),
         Err(err) => {
@@ -33,10 +46,13 @@ pub fn run_local(args: &[String]) -> i32 {
             return 1;
         }
     };
-    println!("airflow-worker: local executor with {slots} slot(s)");
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let result = run(Arc::clone(&runtime), slots, stdin, stdout);
+    eprintln!("airflow-worker: local executor with {slots} slot(s)");
+    let result = run(
+        Arc::clone(&runtime),
+        slots,
+        std::fs::File::from(input),
+        std::fs::File::from(output),
+    );
     runtime.shutdown();
     match result {
         Ok(()) => 0,
@@ -134,6 +150,16 @@ impl Outbound {
         }
         out
     }
+
+    /// The id of a line that does not decode, when the envelope still carries one: that attempt
+    /// can be answered instead of staying queued until its timeout.
+    fn external_id_of(line: &str) -> Option<String> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        value
+            .get("external_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
 }
 
 impl Inbound {
@@ -158,33 +184,58 @@ impl Outbound {
     }
 }
 
+/// What a slot runs; the real supervisor, or a test double.
+trait Runner: Send + Sync {
+    fn run(&self, workload: &Value) -> Result<i32, TaskRunError>;
+}
+
+impl Runner for WorkerRuntime {
+    fn run(&self, workload: &Value) -> Result<i32, TaskRunError> {
+        self.run_task(workload, &mut |_| {})
+    }
+}
+
 /// Run `slots` attempts at a time until the input ends or the result pipe breaks.
 ///
 /// Every slot owns one line at a time, so at most `slots` workloads are in memory. A panic in the
 /// task supervisor is caught and reported as a failure: it must never take this process (and the
 /// scheduler's executor) down.
-pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(
+pub fn run<W: Write + Send + 'static>(
     runtime: Arc<WorkerRuntime>,
     slots: usize,
-    input: R,
+    input: impl Read + Send + 'static,
+    output: W,
+) -> std::io::Result<()> {
+    run_with(runtime, slots, input, output)
+}
+
+fn run_with<R: Runner + 'static, W: Write + Send + 'static>(
+    runner: Arc<R>,
+    slots: usize,
+    input: impl Read + Send + 'static,
     output: W,
 ) -> std::io::Result<()> {
     let input = Arc::new(Mutex::new(BufReader::new(input)));
     let output = Arc::new(Mutex::new(output));
+    let closed = Arc::new(AtomicBool::new(false));
     let slots = slots.max(1);
     let mut threads = Vec::with_capacity(slots);
     for _ in 0..slots {
         let input = Arc::clone(&input);
         let output = Arc::clone(&output);
-        let runtime = Arc::clone(&runtime);
-        threads.push(std::thread::spawn(move || slot(&runtime, &input, &output)));
+        let closed = Arc::clone(&closed);
+        let runner = Arc::clone(&runner);
+        threads.push(std::thread::spawn(move || {
+            slot(&*runner, &input, &output, &closed)
+        }));
     }
+    // Like `LocalExecutor.end`: wait for every running task, report the first broken pipe.
     let mut broken = None;
     for thread in threads {
         match thread.join() {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => broken = Some(err),
-            Err(_) => broken = Some(std::io::Error::other("a supervisor slot panicked")),
+            Ok(Err(err)) => broken = broken.or(Some(err)),
+            Err(_) => broken = broken.or(Some(std::io::Error::other("a supervisor slot panicked"))),
         }
     }
     match broken {
@@ -193,34 +244,68 @@ pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(
     }
 }
 
-fn slot(
-    runtime: &WorkerRuntime,
+fn write_out<W: Write>(output: &Mutex<W>, outbound: &Outbound) -> std::io::Result<()> {
+    let mut line = outbound.line();
+    line.push('\n');
+    let mut output = output.lock().unwrap_or_else(PoisonError::into_inner);
+    output.write_all(line.as_bytes())?;
+    output.flush()
+}
+
+fn slot<R: Runner, W: Write>(
+    runner: &R,
     input: &Mutex<BufReader<impl Read>>,
-    output: &Mutex<impl Write>,
+    output: &Mutex<W>,
+    closed: &AtomicBool,
 ) -> std::io::Result<()> {
     loop {
         let mut line = String::new();
         let read = {
-            let mut input = input.lock().expect("input");
+            let mut input = input.lock().unwrap_or_else(PoisonError::into_inner);
             input.read_line(&mut line)
         };
         match read {
-            Ok(0) => return Ok(()),
+            Ok(0) => {
+                // The scheduler is gone: finish running tasks, start nothing new.
+                closed.store(true, Ordering::SeqCst);
+                return Ok(());
+            }
             Ok(_) => {}
-            Err(err) => return Err(err),
+            Err(err) => {
+                closed.store(true, Ordering::SeqCst);
+                return Err(err);
+            }
         }
         if line.trim().is_empty() {
             continue;
         }
+        // A line that was buffered before the EOF must not start a task nobody owns anymore.
+        if closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let inbound = match Inbound::parse(&line) {
             Ok(inbound) => inbound,
             Err(err) => {
-                eprintln!("airflow-worker: {err}");
+                let Some(external_id) = Outbound::external_id_of(&line) else {
+                    // Without an id the scheduler could never learn about this attempt.
+                    closed.store(true, Ordering::SeqCst);
+                    return Err(std::io::Error::other(err));
+                };
+                let outbound = Outbound {
+                    external_id,
+                    outcome: Outcome::Rejected,
+                    exit_code: None,
+                    message: Some(err),
+                };
+                if let Err(write_err) = write_out(output, &outbound) {
+                    closed.store(true, Ordering::SeqCst);
+                    return Err(write_err);
+                }
                 continue;
             }
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            runtime.run_task(&inbound.workload, &mut |_| {})
+            runner.run(&inbound.workload)
         }));
         let outbound = match result {
             Ok(result) => Outbound::from_run(&inbound.external_id, result),
@@ -231,17 +316,100 @@ fn slot(
                 message: Some("the task supervisor panicked".to_string()),
             },
         };
-        let mut line = outbound.line();
-        line.push('\n');
-        let mut output = output.lock().expect("output");
-        output.write_all(line.as_bytes())?;
-        output.flush()?;
+        if let Err(err) = write_out(output, &outbound) {
+            closed.store(true, Ordering::SeqCst);
+            return Err(err);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+
+    #[derive(Clone)]
+    struct Fake {
+        started: Arc<Mutex<Vec<String>>>,
+        release: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+        panic_on: Option<String>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Self {
+                started: Arc::new(Mutex::new(Vec::new())),
+                release: None,
+                panic_on: None,
+            }
+        }
+
+        fn waiting() -> Self {
+            Self {
+                release: Some(Arc::new((Mutex::new(false), std::sync::Condvar::new()))),
+                ..Self::new()
+            }
+        }
+
+        fn started(&self) -> Vec<String> {
+            self.started.lock().unwrap().clone()
+        }
+    }
+
+    impl Runner for Fake {
+        fn run(&self, workload: &Value) -> Result<i32, TaskRunError> {
+            let id = workload.as_str().unwrap_or_default().to_string();
+            if self.panic_on.as_deref() == Some(id.as_str()) {
+                panic!("boom");
+            }
+            self.started.lock().unwrap().push(id);
+            if let Some(release) = &self.release {
+                let (lock, condvar) = &**release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = condvar.wait(released).unwrap();
+                }
+            }
+            Ok(0)
+        }
+    }
+
+    fn inbound(id: &str) -> String {
+        Inbound {
+            external_id: format!("ext-{id}"),
+            workload: Value::String(id.to_string()),
+        }
+        .line()
+            + "\n"
+    }
+
+    fn outbound_lines(output: &[u8]) -> Vec<Outbound> {
+        String::from_utf8_lossy(output)
+            .lines()
+            .map(|line| Outbound::parse(line).unwrap())
+            .collect()
+    }
+
+    /// An output the test can read after the slots wrote to it.
+    #[derive(Clone, Default)]
+    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SharedWriter {
+        fn lines(&self) -> Vec<Outbound> {
+            outbound_lines(&self.0.lock().unwrap())
+        }
+    }
 
     #[test]
     fn frames_round_trip_one_line_each() {
@@ -277,21 +445,121 @@ mod tests {
         assert_eq!(rejected.outcome, Outcome::Rejected);
     }
 
-    /// A bad line is skipped, the good lines behind it still parse, and EOF ends the reader.
+    /// A harmless line that cannot be decoded is answered when its id is readable, and ends the
+    /// process when it is not (the scheduler must see an end, not a silently lost attempt).
     #[test]
-    fn the_loop_skips_bad_lines_and_stops_at_eof() {
-        let input = "not json\n{\"external_id\":\"e\",\"workload\":{}}\n";
-        let mut reader = BufReader::new(input.as_bytes());
-        let mut seen = Vec::new();
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).unwrap() == 0 {
-                break;
-            }
-            if let Ok(inbound) = Inbound::parse(&line) {
-                seen.push(inbound.external_id);
-            }
+    fn bad_lines_with_an_id_are_rejected_and_without_one_end_the_process() {
+        let runner = Arc::new(Fake::new());
+        let output = SharedWriter::default();
+        run_with(
+            Arc::clone(&runner),
+            1,
+            std::io::Cursor::new(b"{\"external_id\":\"ext-x\"}\nnot json\n".to_vec()),
+            output.clone(),
+        )
+        .unwrap_err();
+        let lines = output.lines();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].external_id, "ext-x");
+        assert_eq!(lines[0].outcome, Outcome::Rejected);
+    }
+
+    /// A panic in one attempt is a failed result, not the end of the supervisor.
+    #[test]
+    fn a_panicking_workload_is_reported_and_the_next_one_runs() {
+        let runner = Arc::new(Fake {
+            panic_on: Some("panic".to_string()),
+            ..Fake::new()
+        });
+        let output = SharedWriter::default();
+        run_with(
+            Arc::clone(&runner),
+            1,
+            std::io::Cursor::new((inbound("panic") + &inbound("after")).into_bytes()),
+            output.clone(),
+        )
+        .unwrap();
+        let lines = output.lines();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].outcome, Outcome::Failed);
+        assert_eq!(lines[1].outcome, Outcome::Ended);
+        assert_eq!(runner.started(), ["after"]);
+    }
+
+    /// EOF lets the slots that are running finish (like `LocalExecutor.end`), and run returns
+    /// only after them.
+    #[test]
+    fn running_tasks_finish_after_eof() {
+        let runner = Arc::new(Fake::waiting());
+        let input = inbound("one");
+        let output = SharedWriter::default();
+        let (done_tx, done_rx) = mpsc::channel();
+        let runner_for_thread = Arc::clone(&runner);
+        let output_for_thread = output.clone();
+        let handle = std::thread::spawn(move || {
+            let result = run_with(
+                runner_for_thread,
+                1,
+                std::io::Cursor::new(input.clone().into_bytes()),
+                output_for_thread,
+            );
+            done_tx.send(()).unwrap();
+            result
+        });
+        // The slot started the task and is blocked in it; EOF is already in the input.
+        while runner.started().is_empty() {
+            std::thread::yield_now();
         }
-        assert_eq!(seen, ["e"]);
+        assert!(done_rx.try_recv().is_err(), "run must wait for the task");
+        {
+            let (lock, condvar) = &*runner.release.clone().unwrap();
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        handle.join().unwrap().unwrap();
+        done_rx.recv().unwrap();
+        assert_eq!(output.lines().len(), 1);
+    }
+
+    /// A closed result pipe stops the process, but not before the running attempts end.
+    #[test]
+    fn a_broken_result_pipe_is_an_error_after_the_running_tasks() {
+        let runner = Arc::new(Fake::waiting());
+        let output = BrokenWriter;
+        let runner_for_thread = Arc::clone(&runner);
+        let handle = std::thread::spawn(move || {
+            run_with(
+                runner_for_thread,
+                2,
+                std::io::Cursor::new((inbound("one") + &inbound("two")).into_bytes()),
+                output,
+            )
+        });
+        // Both slots took a task and are blocked in it; neither wrote a result yet.
+        while runner.started().len() < 2 {
+            std::thread::yield_now();
+        }
+        {
+            let (lock, condvar) = &*runner.release.clone().unwrap();
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        let err = handle.join().unwrap().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+        let mut started = runner.started();
+        started.sort();
+        assert_eq!(started, ["one", "two"]);
+    }
+
+    struct BrokenWriter;
+
+    impl Write for BrokenWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 }
