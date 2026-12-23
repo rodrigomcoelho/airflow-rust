@@ -4,6 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+unset ALSO_LIGHT # the lint job sets it
 git() { command git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main "$@"; }
 
 git init -q --bare "$work/origin.git"
