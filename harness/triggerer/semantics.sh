@@ -27,9 +27,12 @@ dag_warning() {
   $COMPOSE logs airflow-dag-processor 2>/dev/null \
     | grep "Task callback requested but is not a failure callback" | grep -c "$1" || true
 }
-# The trigger log file of a task: <rendered task log path>.trigger.<job id>.log
+# The trigger log file of a task: <rendered task log path>.trigger.<job id>.log of the
+# triggerer under test (the shared folder keeps files of other runs).
 log_file() {
-  find "$LOG_BASE" -type f -name "*.trigger.*.log" -path "*task_id=$1*" 2>/dev/null | head -1
+  local job_id
+  job_id=$(psql_q "select id from job where job_type = 'TriggererJob' and state = 'running' order by id desc limit 1")
+  find "$LOG_BASE" -type f -name "*.trigger.$job_id.log" -path "*task_id=$1*" 2>/dev/null | head -1
 }
 # The structured lines of that file whose event starts with a prefix, normalized to the fields
 # that must match the reference (the timestamp and ids are per run).
@@ -276,19 +279,44 @@ printf 'callbacks: failure=%s retry=%s\n' "$(count callback-fail-cb)" "$(count c
 [ "$(count callback-retry-cb)" = "1" ]
 
 # Trigger logs: every line lands in the file of its own trigger, in the reference format, with
-# secrets masked and prints kept out; a flood from one trigger still lets another event through.
+# secrets masked and prints kept out; the API log page of the deferred try serves the same lines;
+# a flood from one trigger still lets another event through.
+rm -f "$PWD/logs/trigger_fixture/logging-gate"
 trigger_run logging
-wait_ti_state timely success 120
+for _ in $(seq 1 120); do
+  logging_file=$(log_file logging)
+  [ -n "$logging_file" ] && grep -q logging-trigger-line-one "$logging_file" && break
+  sleep 1
+done
+run_id=$(psql_q "select run_id from dag_run where dag_id = 'trigger_semantics' order by id desc limit 1")
+try_number=$(psql_q "select try_number from task_instance where dag_id = 'trigger_semantics' and task_id = 'logging' and run_id = '$run_id' order by id desc limit 1")
+api -H 'Accept: application/json' "$BASE/api/v2/dags/trigger_semantics/dagRuns/$run_id/taskInstances/logging/logs/$try_number" \
+  | .venv/bin/python -c '
+import json, sys
+body = json.load(sys.stdin)
+for item in body.get("content") or []:
+    event = item.get("event") if isinstance(item, dict) else item
+    if isinstance(event, str) and "logging-trigger" in event:
+        print("page-line:", event)
+'
+touch "$PWD/logs/trigger_fixture/logging-gate"
 wait_ti_state logging success 120
+wait_ti_state timely success 120
 wait_ti_state flood success 240
 printf 'flood-timely: %s\n' "$(yes_no has timely-event)"
-logging_file=$(log_file logging)
 flood_file=$(log_file flood)
-printf 'log-path: %s\n' "$(printf '%s' "$logging_file" | sed -E "s|^$LOG_BASE/||; s|run_id=[^/]+|run_id=<run>|; s|trigger\.[0-9]+\.log|trigger.<job>.log|")"
+printf 'log-path: %s\n' "$(printf '%s' "${logging_file#"$LOG_BASE"/}" | sed -E 's|run_id=[^/]+|run_id=<run>|; s|trigger\.[0-9]+\.log|trigger.<job>.log|')"
 log_lines "$logging_file" logging-trigger
 printf 'print-in-file: %s\n' "$(grep -c logging-trigger-print "$logging_file" || true)"
 printf 'flood-lines: %s\n' "$(wc -l < "$flood_file" | tr -d ' ')"
 printf 'flood-dropped: %s\n' "$(grep -c 'were dropped' "$flood_file" || true)"
+
+# Shared event streams: two tasks on one key open the underlying poll once.
+trigger_run shared
+wait_ti_state shared_a success 150
+wait_ti_state shared_b success 150
+printf 'shared-stream: opens=%s a=%s b=%s\n' \
+  "$(count shared-stream-open)" "$(ti_state shared_a)" "$(ti_state shared_b)"
 
 # Two triggerers at once: each trigger runs in exactly one of them.
 if [ "$MODE" = "--rust" ]; then
@@ -299,7 +327,7 @@ if [ "$MODE" = "--rust" ]; then
     RUST_TRIGGERER_PYTHON="$PWD/.venv/bin/python" \
     TRIGGER_FIXTURE_DIR="$PWD/logs/trigger_fixture" \
     PYTHONPATH="$PWD/dags" \
-    sh scripts/run-rust-triggerer.sh --capacity 2 > /tmp/triggerer-native-2.log 2>&1 &
+    sh scripts/run-rust-triggerer.sh --capacity 2 --skip-serve-logs > /tmp/triggerer-native-2.log 2>&1 &
   second_pid=$!
   sleep 3
   trigger_run two

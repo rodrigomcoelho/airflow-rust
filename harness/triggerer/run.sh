@@ -25,6 +25,7 @@ if [ "$MODE" = "--rust" ]; then
     AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
     RUST_TRIGGERER_PYTHON="$PWD/.venv/bin/python" \
     RUST_TRIGGERER_LOG_PER_TRIGGER_LIMIT=64 \
+    HOSTNAME=host.docker.internal \
     TRIGGER_FIXTURE_DIR="$PWD/logs/trigger_fixture" \
     PYTHONPATH="$PWD/dags" \
     AIRFLOW__TRIGGERER__RUNNER_HEALTH_CHECK_THRESHOLD=4 \

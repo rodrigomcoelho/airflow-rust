@@ -73,7 +73,8 @@ pub struct TriggererConfig {
     pub health_check_threshold_secs: f64,
     pub runner_health_check_threshold_secs: f64,
     pub on_kill_timeout_secs: f64,
-    pub idle_sleep_secs: f64,
+    /// `blocked_main_thread_warning_threshold`: warn when the runner loop stalls longer.
+    pub blocked_warning_threshold_secs: f64,
     /// `[triggerer] max_trigger_to_select_per_loop`: never take more than this per loop.
     pub max_trigger_to_select_per_loop: i64,
     /// `--queues`: None keeps the reference default of serving only unqueued triggers.
@@ -82,6 +83,8 @@ pub struct TriggererConfig {
     pub team_name: Option<String>,
     pub multi_team: bool,
     pub queues_enabled: bool,
+    /// `--skip-serve-logs`: do not serve trigger logs to the API server.
+    pub skip_serve_logs: bool,
     pub python: String,
 }
 
@@ -126,8 +129,10 @@ impl TriggererConfig {
                 "--team-name" => {
                     config.team_name = Some(cli_value(args, &mut index, inline, &flag)?);
                 }
-                // The native triggerer never serves trigger logs, which is what the flag skips.
-                "--skip-serve-logs" => index += 1,
+                "--skip-serve-logs" => {
+                    config.skip_serve_logs = true;
+                    index += 1;
+                }
                 other => return Err(format!("unrecognized arguments: {other}")),
             }
         }
@@ -171,7 +176,11 @@ impl TriggererConfig {
                 30.0,
             ),
             on_kill_timeout_secs: number("triggerer", "on_kill_timeout", 30.0),
-            idle_sleep_secs: number("triggerer", "triggerer_idle_sleep_time", 1.0),
+            blocked_warning_threshold_secs: number(
+                "triggerer",
+                "blocked_main_thread_warning_threshold",
+                0.2,
+            ),
             max_trigger_to_select_per_loop: number(
                 "triggerer",
                 "max_trigger_to_select_per_loop",
@@ -183,6 +192,7 @@ impl TriggererConfig {
                 .is_some_and(|value| value.eq_ignore_ascii_case("true")),
             queues_enabled: airflow_config::get("triggerer", "queues_enabled")
                 .is_some_and(|value| value.eq_ignore_ascii_case("true")),
+            skip_serve_logs: false,
             python: std::env::var("RUST_TRIGGERER_PYTHON")
                 .or_else(|_| std::env::var("RUST_WORKER_PYTHON"))
                 .unwrap_or_else(|_| "python3".to_string()),
@@ -368,6 +378,15 @@ impl Triggerer {
         .bind(unixname)
         .fetch_one(pool)
         .await?;
+        if config.multi_team
+            && let Some(team) = &config.team_name
+        {
+            sqlx::query("insert into job_team (job_id, team_name) values ($1, $2)")
+                .bind(job_id)
+                .bind(team)
+                .execute(pool)
+                .await?;
+        }
         println!("airflow-triggerer: job {job_id} started");
         let (sender, receiver) = mpsc::unbounded_channel::<RunnerEvent>();
         let state = Arc::new(Mutex::new(State {
@@ -397,12 +416,16 @@ impl Triggerer {
     }
 
     pub async fn run(&self) -> Result<(), TriggererError> {
+        let log_server = crate::serve_logs::serve(self.config.skip_serve_logs).await;
         loop {
             self.run_once().await?;
             tokio::select! {
                 _ = shutdown() => break,
-                _ = tokio::time::sleep(Duration::from_secs_f64(self.config.idle_sleep_secs)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
             }
+        }
+        if let Some(server) = log_server {
+            server.abort();
         }
         self.stop().await;
         Ok(())
@@ -594,6 +617,7 @@ impl Triggerer {
             "type": "start",
             "job_id": self.job_id,
             "on_kill_timeout": self.config.on_kill_timeout_secs,
+            "blocked_warning_threshold": self.config.blocked_warning_threshold_secs,
             "log_socket": log_socket.to_string_lossy(),
         });
         let _ = outbox.send(format!("{start}\n"));
@@ -818,7 +842,14 @@ impl Triggerer {
         row: &sqlx::postgres::PgRow,
     ) -> Option<String> {
         let ti_id: Option<String> = row.try_get("ti_id").ok().flatten();
-        ti_id.as_ref()?;
+        if ti_id.is_none() {
+            let callback_id: Option<String> = row.try_get("callback_id").ok().flatten();
+            let data: Option<Value> = row.try_get("callback_data").ok().flatten();
+            return match (callback_id, data) {
+                (Some(id), Some(data)) => callback_log_path(&id, &data),
+                _ => None,
+            };
+        }
         let template_id: Option<i32> = row.try_get("log_template_id").ok().flatten();
         let template = airflow_dags::task_log_path::template(pool, template_id)
             .await
@@ -1111,6 +1142,57 @@ impl Triggerer {
     }
 }
 
+/// Undo the `ExtendedJSON` dict envelopes of a stored callback payload.
+fn unwrap_envelopes(value: &Value) -> Value {
+    match value {
+        Value::Object(map) if map.get("__type").and_then(Value::as_str) == Some("dict") => map
+            .get("__var")
+            .map(unwrap_envelopes)
+            .unwrap_or(Value::Null),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), unwrap_envelopes(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(unwrap_envelopes).collect()),
+        other => other.clone(),
+    }
+}
+
+/// `_SAFE_PATH_COMPONENT` (`utils/log/path_log_reader.py`): dag ids, run ids and callback ids
+/// are user input and must stay one path component inside the base folder.
+fn safe_log_component(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '+' | '-' | '~' | '@')
+        })
+}
+
+/// `triggerer_callbacks/<dag>/<run>/<callback id>/callback.log` (`_create_workload`): one
+/// directory per callback, so a remote handler deleting a callback's folder never touches
+/// another callback's log. A component the API reader would reject gets no file.
+fn callback_log_path(callback_id: &str, data: &Value) -> Option<String> {
+    let data = unwrap_envelopes(data);
+    let dag_run = data.pointer("/kwargs/context/dag_run");
+    let dag_id = data
+        .get("dag_id")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            dag_run
+                .and_then(|run| run.get("dag_id"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("unknown");
+    let run_id = dag_run
+        .and_then(|run| run.get("dag_run_id").or_else(|| run.get("run_id")))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    (safe_log_component(dag_id) && safe_log_component(run_id) && safe_log_component(callback_id))
+        .then(|| format!("triggerer_callbacks/{dag_id}/{run_id}/{callback_id}/callback.log"))
+}
+
 /// A task instance outside any dynamic region (`models/dynamic_region.py:55`).
 const NO_REGION: &str = "00000000-0000-0000-0000-000000000000";
 
@@ -1203,6 +1285,7 @@ async fn assigned_rows(
                ti.region_id::text as region_id,
                ti.log_template_id, ti.logical_date, ti.run_after,
                ti.data_interval_start, ti.data_interval_end, ti.log_version,
+               cb.id::text as callback_id, cb.data as callback_data,
                {PUBLIC_MAP_INDEX} as public_map_index,
                (select extract(epoch from min(ti2.trigger_timeout))::double precision
                   from task_instance ti2
@@ -1212,6 +1295,7 @@ async fn assigned_rows(
                            from asset_watcher aw join asset a on a.id = aw.asset_id
                           where aw.trigger_id = t.id), '[]'::jsonb) as watched_assets
           from trigger t
+          left join callback cb on cb.trigger_id = t.id
           left join lateral (
               select * from (
                   select ti.*,
@@ -2803,13 +2887,14 @@ mod tests {
             health_check_threshold_secs: 1.0,
             runner_health_check_threshold_secs: 1.0,
             on_kill_timeout_secs: 1.0,
-            idle_sleep_secs: 1.0,
+            blocked_warning_threshold_secs: 0.2,
             max_trigger_to_select_per_loop: 1,
             queues: None,
             team_name: None,
             multi_team: false,
             queues_enabled: false,
             python: String::new(),
+            skip_serve_logs: false,
         };
         let rows = assigned_rows(pool, 1, &config).await.expect("assigned");
         // One row per trigger: the lateral takes the first live attempt, never the archived one.
@@ -3653,6 +3738,38 @@ mod tests {
             .await
             .expect("events");
         assert_eq!(events, 1);
+    }
+
+    #[test]
+    fn callback_log_paths_follow_the_callback_folder_and_stay_inside_it() {
+        // The stored payload is wrapped in ExtendedJSON dict envelopes, like the kwargs.
+        let data = json!({
+            "__type": "dict",
+            "__var": {
+                "path": "x.y",
+                "kwargs": {"__type": "dict", "__var": {"context": {"__type": "dict", "__var": {
+                    "dag_run": {"__type": "dict", "__var": {"dag_id": "d", "run_id": "r"}}}}}}
+            }
+        });
+        assert_eq!(
+            callback_log_path("cb-1", &data).as_deref(),
+            Some("triggerer_callbacks/d/r/cb-1/callback.log")
+        );
+        // A plain dag_id wins; a missing run keeps the reference "unknown".
+        assert_eq!(
+            callback_log_path("cb", &json!({"dag_id": "d2"})).as_deref(),
+            Some("triggerer_callbacks/d2/unknown/cb/callback.log")
+        );
+        // User input can never leave the base folder or the reader reject the path.
+        assert_eq!(callback_log_path("../cb", &json!({})), None);
+        assert_eq!(
+            callback_log_path("cb", &json!({"dag_id": "../../etc"})),
+            None
+        );
+        assert_eq!(
+            callback_log_path("cb", &json!({"dag_id": "with space"})),
+            None
+        );
     }
 
     #[test]

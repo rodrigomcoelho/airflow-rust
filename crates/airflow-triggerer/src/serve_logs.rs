@@ -1,0 +1,248 @@
+//! `[logging] trigger_log_server_port`: the triggerer's log server (`utils/serve_logs`).
+//!
+//! The API server fetches a try's trigger log from it
+//! (`utils/log/file_task_handler.py:_read_from_logs_server`, mirror
+//! `crates/airflow-dags/src/served_logs.rs`): `GET /log/<relative path>` with a JWT signed by
+//! `[api] secret_key`, audience `task-instance-logs`, whose `filename` claim is exactly that path.
+//! The reference serves the log directory as static files; here the request path is checked
+//! against the claim and the base folder before a file is read.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use serde::Deserialize;
+
+const AUDIENCE: &str = "task-instance-logs";
+
+#[derive(Deserialize)]
+struct Claims {
+    filename: Option<String>,
+    iat: Option<i64>,
+}
+
+#[derive(Clone)]
+struct Logs {
+    base: PathBuf,
+    secret: Option<String>,
+    leeway: u64,
+}
+
+fn config_int(section: &str, key: &str, default: u64) -> u64 {
+    airflow_config::get(section, key)
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(default)
+}
+
+/// `trigger_log_server_port` (fallback the deprecated `triggerer_log_server_port`, then 8794).
+fn port() -> u16 {
+    airflow_config::get("logging", "trigger_log_server_port")
+        .or_else(|| airflow_config::get("logging", "triggerer_log_server_port"))
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(8794)
+}
+
+fn base_folder() -> PathBuf {
+    PathBuf::from(
+        airflow_config::get("logging", "base_log_folder")
+            .unwrap_or_else(|| "/opt/airflow/logs".to_string()),
+    )
+}
+
+/// Start the log server unless `--skip-serve-logs` was given. A port already in use is a
+/// warning: in the reference the server is a separate process whose death does not stop the
+/// triggerer.
+pub async fn serve(skip: bool) -> Option<tokio::task::JoinHandle<()>> {
+    if skip {
+        return None;
+    }
+    let port = port();
+    let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!("airflow-triggerer: cannot serve trigger logs on {port}: {err}");
+            return None;
+        }
+    };
+    let state = Arc::new(Logs {
+        base: base_folder(),
+        secret: airflow_config::secret("api", "secret_key"),
+        leeway: config_int("webserver", "log_request_clock_grace", 30),
+    });
+    let app = Router::new()
+        .route("/log/{*path}", get(log_file))
+        .with_state(state);
+    Some(tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("airflow-triggerer: trigger log server stopped: {err}");
+        }
+    }))
+}
+
+async fn log_file(State(state): State<Arc<Logs>>, request: Request) -> Response {
+    let uri = request.uri().path();
+    let Some(encoded) = uri.strip_prefix("/log/") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let relative = airflow_dags::query::percent_decode(encoded);
+    let Some(claims) = authorized(&state, &request) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if claims.filename.as_deref() != Some(relative.as_str()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match read(&state.base, &relative).await {
+        Some(body) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// `JWTAuthStaticFiles.validate_jwt_token`: HS512 with `[api] secret_key`, audience
+/// `task-instance-logs`, `exp`/`nbf` required with `[webserver] log_request_clock_grace` leeway,
+/// and an `iat` in the future rejected.
+fn authorized(state: &Logs, request: &Request) -> Option<Claims> {
+    let header = request.headers().get(header::AUTHORIZATION)?;
+    let token = header.to_str().ok()?.trim();
+    let token = token.strip_prefix("Bearer ").unwrap_or(token);
+    let secret = state.secret.as_deref()?;
+    let mut validation = Validation::new(Algorithm::HS512);
+    validation.set_audience(&[AUDIENCE]);
+    validation.set_required_spec_claims(&["exp", "nbf", "iat"]);
+    validation.leeway = state.leeway;
+    validation.validate_nbf = true;
+    let claims = decode::<Claims>(
+        token,
+        &DecodingKey::from_secret(secret.as_bytes()).ok()?,
+        &validation,
+    )
+    .ok()?
+    .claims;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or_default();
+    if claims
+        .iat
+        .is_some_and(|issued| issued > now + state.leeway as i64)
+    {
+        return None;
+    }
+    Some(claims)
+}
+
+/// `FileTaskHandler._read_from_local` through StaticFiles: a path inside the base folder only.
+async fn read(base: &Path, relative: &str) -> Option<Vec<u8>> {
+    let path = Path::new(relative);
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    let base = tokio::fs::canonicalize(base).await.ok()?;
+    let full = tokio::fs::canonicalize(base.join(clean)).await.ok()?;
+    if !full.starts_with(&base) || !full.is_file() {
+        return None;
+    }
+    tokio::fs::read(full).await.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jsonwebtoken::{EncodingKey, Header};
+    use serde_json::json;
+
+    const SECRET: &str = "test-secret";
+
+    fn state(base: &Path) -> Logs {
+        Logs {
+            base: base.to_owned(),
+            secret: Some(SECRET.to_string()),
+            leeway: 30,
+        }
+    }
+
+    fn token(filename: Option<&str>, audience: &str, iat: i64) -> String {
+        let claims = json!({
+            "filename": filename,
+            "aud": audience,
+            "iat": iat,
+            "nbf": iat,
+            "exp": iat + 60,
+            "jti": "test",
+        });
+        jsonwebtoken::encode(
+            &Header::new(Algorithm::HS512),
+            &claims,
+            &EncodingKey::from_secret(SECRET.as_bytes()).expect("key"),
+        )
+        .expect("token")
+    }
+
+    fn request(token: &str) -> Request {
+        Request::builder()
+            .uri("/log/dag_id=d/x.log")
+            .header(header::AUTHORIZATION, token)
+            .body(axum::body::Body::empty())
+            .expect("request")
+    }
+
+    fn now() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs() as i64
+    }
+
+    #[test]
+    fn only_a_valid_token_for_the_log_audience_is_accepted() {
+        let logs = state(Path::new("/tmp"));
+        let good = token(Some("dag_id=d/x.log"), AUDIENCE, now());
+        assert!(authorized(&logs, &request(&good)).is_some());
+        // The wrong audience, an expired token and one issued in the future are refused.
+        let wrong = token(Some("dag_id=d/x.log"), "other", now());
+        assert!(authorized(&logs, &request(&wrong)).is_none());
+        let expired = token(Some("x"), AUDIENCE, now() - 3600);
+        assert!(authorized(&logs, &request(&expired)).is_none());
+        let future = token(Some("x"), AUDIENCE, now() + 3600);
+        assert!(authorized(&logs, &request(&future)).is_none());
+        // No secret configured: the reference signs with a random key, nothing validates.
+        let keyless = Logs {
+            secret: None,
+            ..state(Path::new("/tmp"))
+        };
+        assert!(authorized(&keyless, &request(&good)).is_none());
+        // A missing header is refused.
+        let bare = Request::builder()
+            .uri("/log/x")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        assert!(authorized(&logs, &bare).is_none());
+    }
+
+    #[tokio::test]
+    async fn only_files_inside_the_base_folder_are_served() {
+        let dir = std::env::temp_dir().join(format!("aft-serve-{}", uuid::Uuid::new_v4()));
+        let nested = dir.join("dag_id=d");
+        std::fs::create_dir_all(&nested).expect("folders");
+        std::fs::write(nested.join("x.log"), b"line\n").expect("file");
+        assert_eq!(
+            read(&dir, "dag_id=d/x.log").await.as_deref(),
+            Some(b"line\n".as_slice())
+        );
+        assert!(read(&dir, "dag_id=d/missing.log").await.is_none());
+        assert!(read(&dir, "../x").await.is_none());
+        assert!(read(&dir, "/etc/passwd").await.is_none());
+        assert!(read(&dir, "dag_id=d").await.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
