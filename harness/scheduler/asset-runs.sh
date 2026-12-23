@@ -16,7 +16,7 @@ TOKEN="$(cat .dev-token)"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 WORK="$(mktemp -d)"
 PASSES="${PASSES:-6}"
-CORPUS_DAGS=15
+CORPUS_DAGS=16
 RUST_PIDS=()
 
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
@@ -24,6 +24,13 @@ asset_id() { psql_q "select id from asset where name = '$1' and uri = '$1'"; }
 post_event() {
   curl -sS -f -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' -d "{\"asset_id\":$1,\"extra\":{}}" \
+    "$BASE/api/v2/assets/events"
+}
+# The same endpoint with a partition key: the API creates the partitioned Dags' APDR rows.
+post_partition_event() {
+  curl -sS -f -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"asset_id\":$1,\"extra\":{},\"partition_key\":\"$2\"}" \
     "$BASE/api/v2/assets/events"
 }
 
@@ -101,6 +108,7 @@ post_phase_events() {
   post_event "$(asset_id 's3://sc4/limit')"
   post_event "$(asset_id 's3://sc4/paused')"
   post_event "$(asset_id 's3://sc4/stale')"
+  post_partition_event "$(asset_id 's3://sc4/part')" '2024-03-13T10:42:15'
 }
 
 dump() {
@@ -112,14 +120,18 @@ dump() {
              || '|' || coalesce(dr.logical_date::text, 'null')
              || '|' || coalesce(dr.data_interval_start::text, 'null')
              || '|' || coalesce(dr.data_interval_end::text, 'null')
-             || '|' || case when exists (
+             || '|' || case
+                 when dr.partition_key is not null then 'partition'
+                 when exists (
                    select 1 from dagrun_asset_event dae join asset_event e on e.id = dae.event_id
                     where dae.dag_run_id = dr.id and e.timestamp = dr.run_after)
                  then 'event' else dr.run_after::text end
-             || '|' || coalesce(dr.partition_key, 'null') || '|' || coalesce(dr.conf::text, 'null')
+             || '|' || coalesce(dr.partition_key, 'null')
+             || '|' || coalesce(dr.partition_date::text, 'null')
+             || '|' || coalesce(dr.conf::text, 'null')
              || '|' || coalesce(dr.state, 'null')
         from (select id, dag_id, run_type, triggered_by, logical_date, data_interval_start,
-                     data_interval_end, run_after, partition_key, conf, state,
+                     data_interval_end, run_after, partition_key, partition_date, conf, state,
                      row_number() over (partition by dag_id order by id) as rn
                 from dag_run where dag_id like 'sc4\_%') dr
        order by dr.dag_id, rn"
@@ -139,6 +151,15 @@ dump() {
     echo "== asset_active"
     psql_q "select name || '|' || uri from asset_active
              where name like 's3://sc4/%' or uri like 's3://sc4/%' order by 1"
+    echo "== asset_partition_dag_run"
+    psql_q "select p.target_dag_id || '|' || p.partition_key
+                 || '|' || coalesce(p.partition_date::text, 'null')
+                 || '|' || case when p.created_dag_run_id is null then 'pending' else 'created' end
+                 || '|' || (select count(*) from partitioned_asset_key_log l
+                             where l.asset_partition_dag_run_id = p.id)
+              from asset_partition_dag_run p
+             where p.target_dag_id like 'sc4\\_%'
+             order by p.target_dag_id, p.partition_key, p.id"
     echo "== dag_warning"
     psql_q "select dag_id || '|' || warning_type || '|' || replace(message, E'\n', '\\n')
               from dag_warning where dag_id like 'sc4\_%' order by 1"
@@ -266,6 +287,11 @@ run_side() {
   # Unpause the consumer and free the asset-limited Dag.
   psql_q "update dag_run set state = 'success' where dag_id = 'sc4_limit'" >/dev/null
   psql_q "update dag set is_paused = false where dag_id = 'sc4_paused'" >/dev/null
+  # A pending APDR still fires at max_active_runs/exceeds_max_non_backfill: the run is created
+  # queued and waits at the QUEUED->RUNNING gate (SJR:2467-2470).
+  psql_q "update dag set max_active_runs = 1, exceeds_max_non_backfill = true
+           where dag_id = 'sc4_partitioned'" >/dev/null
+  post_partition_event "$(asset_id 's3://sc4/part')" '2024-03-14T09:00:00'
 
   run_scheduler "$1-pass2" || return 1
   dump "$1-pass2"
@@ -275,6 +301,10 @@ run_side() {
   # on its refresh interval; the native and the reference schedulers then see the same state.
   psql_q "update dag set asset_expression = null where dag_id = 'sc4_stale'" >/dev/null
   psql_q "delete from dag_schedule_asset_reference where dag_id = 'sc4_stale'" >/dev/null
+  # A legacy APDR with no rollup fingerprint is stale: it and its key log are dropped, no run.
+  post_partition_event "$(asset_id 's3://sc4/part')" '2024-03-15T09:00:00'
+  psql_q "update asset_partition_dag_run set rollup_fingerprint = null
+           where created_dag_run_id is null" >/dev/null
 
   run_scheduler "$1-pass3" || return 1
   dump "$1-pass3"

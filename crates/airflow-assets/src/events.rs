@@ -291,7 +291,7 @@ fn mapper_maps(var: &Map<String, Value>) -> (HashMap<String, Value>, HashMap<Str
 
 /// `PartitionedAssetTimetable.get_partition_mapper` (`timetables/simple.py:347-356`): a name
 /// lookup that misses does not fall through to the URI, it goes straight to the default.
-fn mapper_for(var: &Map<String, Value>, name: &str, uri: &str) -> Value {
+pub fn mapper_for(var: &Map<String, Value>, name: &str, uri: &str) -> Value {
     let (by_name, by_uri) = mapper_maps(var);
     if !name.is_empty() {
         if let Some(mapper) = by_name.get(name) {
@@ -309,7 +309,7 @@ fn mapper_for(var: &Map<String, Value>, name: &str, uri: &str) -> Value {
 
 /// `compute_rollup_fingerprint` (`timetables/base.py:553-600`): `"{name}|{uri}"` → encoded
 /// mapper, keys sorted.
-fn rollup_fingerprint(var: &Map<String, Value>) -> Value {
+pub fn rollup_fingerprint(var: &Map<String, Value>) -> Value {
     let mut entries: BTreeMap<String, Value> = BTreeMap::new();
     let Some(condition) = var.get("asset_condition") else {
         return json!({});

@@ -321,6 +321,9 @@ pub struct Scheduler {
     last_orphanage: std::sync::Mutex<Option<std::time::Instant>>,
     /// `(dag_id, dag_version_id)` of asset timetables already reported as not ported.
     pub(crate) warned_asset_timetables: std::sync::Mutex<HashSet<String>>,
+    /// `(dag_id, name, uri)` of unreachable rollup assets already warned about
+    /// (`_partition_unreachable_seen`).
+    pub(crate) partition_unreachable_seen: std::sync::Mutex<HashSet<(String, String, String)>>,
     /// Parsed Dag facts, bounded and reconciled by `(dag_version_id, dag_hash)` (ADR-033).
     dag_cache: std::sync::Mutex<crate::dag_cache::DagCache>,
     /// Backoff per run whose scheduling errored, so a broken run does not hot-loop.
@@ -573,6 +576,9 @@ pub(crate) struct NewRun<'a> {
     pub(crate) triggered_by: &'a str,
     pub(crate) bundle_version: Option<&'a str>,
     pub(crate) dag_version_id: &'a str,
+    /// The partition a partitioned run belongs to, and its resolved date.
+    pub(crate) partition_key: Option<&'a str>,
+    pub(crate) partition_date: Option<DateTime<Utc>>,
 }
 
 /// `_create_orm_dagrun` (`serialization/definitions/dag.py:1436-1512`): the queued run pinned to
@@ -590,11 +596,11 @@ pub(crate) async fn create_queued_run(
             dag_id, queued_at, logical_date, state, run_id, run_type, triggered_by, conf,
             data_interval_start, data_interval_end, run_after, created_at, updated_at,
             clear_number, bundle_version, context_carrier, created_dag_version_id,
-            creating_job_id, log_template_id
+            creating_job_id, log_template_id, partition_key, partition_date
         )
         values ($1, clock_timestamp(), $2, 'queued', $3, $4, $5, '{}'::jsonb, $6, $7, $8,
                 clock_timestamp(), clock_timestamp(), 0, $9, $10, $11::uuid, $12,
-                (select coalesce(max(id), 0) from log_template))
+                (select coalesce(max(id), 0) from log_template), $13, $14)
         returning id
         "#,
     )
@@ -610,6 +616,8 @@ pub(crate) async fn create_queued_run(
     .bind(json!({ "__var": carrier, "__type": "dict" }))
     .bind(run.dag_version_id)
     .bind(scheduler.job_id)
+    .bind(run.partition_key)
+    .bind(run.partition_date)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(inserted) = inserted else {
@@ -716,6 +724,7 @@ impl Scheduler {
             last_heartbeat_check: std::sync::Mutex::new(None),
             last_orphanage: std::sync::Mutex::new(None),
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
+            partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(
                 crate::dag_cache::DagCache::capacity_from_env(),
             )),
@@ -1052,6 +1061,9 @@ impl Scheduler {
         limit: i64,
         skipped: &mut HashSet<String>,
     ) -> Result<usize, SchedulerError> {
+        // The partitioned path runs first, like `_create_dagruns_for_dags`, and the Dags it
+        // created a run for are left out of the other two paths this tick.
+        let partition_created = self.create_partitioned_asset_runs(tx, skipped).await?;
         let readiness = self.asset_readiness(tx, skipped).await?;
         let triggered_ids: Vec<String> = readiness.triggered.keys().cloned().collect();
         let gated_ids: Vec<String> = readiness.gated_ready.iter().cloned().collect();
@@ -1065,6 +1077,9 @@ impl Scheduler {
         let mut active_runs_by_dag: Option<HashMap<String, i64>> = None;
         let mut created = 0;
         for row in &due {
+            if partition_created.contains(&row.dag_id) {
+                continue;
+            }
             let mut savepoint = tx.begin().await?;
             let outcome = if readiness.triggered.contains_key(&row.dag_id) {
                 self.create_asset_triggered_runs(
@@ -1117,17 +1132,24 @@ impl Scheduler {
             );
             return Ok(0);
         };
-        let Some(next_dagrun) = row.next_dagrun else {
+        if row.timetable_partitioned && row.next_dagrun_partition_key.is_none() {
+            eprintln!(
+                "airflow-scheduler: {dag_id}: next_dagrun_partition_key is None; expected str"
+            );
+            return Ok(0);
+        }
+        if !row.timetable_partitioned && row.next_dagrun.is_none() {
             eprintln!("airflow-scheduler: {dag_id}: next_dagrun is None; expected datetime");
             return Ok(0);
-        };
+        }
         let interval_start = row.next_dagrun_data_interval_start;
         let interval_end = row.next_dagrun_data_interval_end;
         // `next_run_info_from_dag_model`: a run's logical date is its data interval start;
-        // `next_dagrun` is only the fallback when no explicit interval is stored.
+        // `next_dagrun` is only the fallback when no explicit interval is stored. A partitioned
+        // Dag has no logical date when its slot has no interval.
         let logical_date = match (interval_start, interval_end) {
-            (Some(start), Some(_)) => start,
-            _ => next_dagrun,
+            (Some(start), Some(_)) => Some(start),
+            _ => row.next_dagrun,
         };
 
         let Some((version, hash)) = latest_dag_version(&mut **tx, dag_id).await? else {
@@ -1173,7 +1195,7 @@ impl Scheduler {
             "select run_id, run_after from dag_run where dag_id = $1 and logical_date = $2",
         )
         .bind(dag_id)
-        .bind(next_dagrun)
+        .bind(row.next_dagrun)
         .fetch_optional(&mut **tx)
         .await?;
         if let Some((_run_id, previous_run_after)) = existing {
@@ -1185,12 +1207,12 @@ impl Scheduler {
                 &serialized,
                 &timetable,
                 RunInfo {
-                    logical_date: Some(logical_date),
-                    data_interval_start: Some(interval_start.unwrap_or(logical_date)),
-                    data_interval_end: Some(interval_end.unwrap_or(logical_date)),
+                    logical_date,
+                    data_interval_start: interval_start.or(logical_date),
+                    data_interval_end: interval_end.or(logical_date),
                     run_after: previous_run_after.unwrap_or(run_after),
-                    partition_key: None,
-                    partition_date: None,
+                    partition_key: row.next_dagrun_partition_key.clone(),
+                    partition_date: row.next_dagrun_partition_date,
                 },
             )
             .await?;
@@ -1249,13 +1271,15 @@ impl Scheduler {
             &NewRun {
                 dag_id,
                 run_id: &run_id,
-                logical_date: Some(logical_date),
+                logical_date,
                 data_interval: interval_start.zip(interval_end),
                 run_after,
                 run_type: "scheduled",
                 triggered_by: "TIMETABLE",
                 bundle_version: bundle_version.as_deref(),
                 dag_version_id: &version,
+                partition_key: row.next_dagrun_partition_key.as_deref(),
+                partition_date: row.next_dagrun_partition_date,
             },
             &data,
         )
@@ -1278,12 +1302,12 @@ impl Scheduler {
             &serialized,
             &timetable,
             RunInfo {
-                logical_date: Some(logical_date),
-                data_interval_start: Some(interval_start.unwrap_or(logical_date)),
-                data_interval_end: Some(interval_end.unwrap_or(logical_date)),
+                logical_date,
+                data_interval_start: interval_start.or(logical_date),
+                data_interval_end: interval_end.or(logical_date),
                 run_after,
-                partition_key: None,
-                partition_date: None,
+                partition_key: row.next_dagrun_partition_key.clone(),
+                partition_date: row.next_dagrun_partition_date,
             },
         )
         .await?;
@@ -1352,7 +1376,8 @@ impl Scheduler {
                     r#"
                     update dag
                        set next_dagrun = $2, next_dagrun_data_interval_start = $3,
-                           next_dagrun_data_interval_end = $4, next_dagrun_create_after = $5
+                           next_dagrun_data_interval_end = $4, next_dagrun_create_after = $5,
+                           next_dagrun_partition_key = $6, next_dagrun_partition_date = $7
                      where dag_id = $1
                     "#,
                 )
@@ -1361,12 +1386,14 @@ impl Scheduler {
                 .bind(next.data_interval_start)
                 .bind(next.data_interval_end)
                 .bind(next.run_after)
+                .bind(next.partition_key)
+                .bind(next.partition_date)
                 .execute(&mut **tx)
                 .await?;
             }
             None => {
                 sqlx::query(
-                    "update dag set next_dagrun = null, next_dagrun_data_interval_start = null, next_dagrun_data_interval_end = null, next_dagrun_create_after = null where dag_id = $1",
+                    "update dag set next_dagrun = null, next_dagrun_data_interval_start = null, next_dagrun_data_interval_end = null, next_dagrun_create_after = null, next_dagrun_partition_key = null, next_dagrun_partition_date = null where dag_id = $1",
                 )
                 .bind(dag_id)
                 .execute(&mut **tx)
