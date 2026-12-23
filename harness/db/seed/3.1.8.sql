@@ -1,6 +1,6 @@
 -- Rows that only exist at the 3.1.8 starting revision, to exercise the 3.1/3.2 data
--- migrations: 0094 (deadline -> callback), 0101 (deadline_alert extraction from serialized
--- Dags) and 0109 (callback bundle_name backfill).
+-- migrations: 0094 (deadline -> callback) and 0101 (deadline_alert extraction from serialized
+-- Dags).
 
 -- Deadline rows: one finished with a real callback, one pending with empty parameters.
 insert into deadline (id, dagrun_id, deadline_time, trigger_id, callback_state, callback)
