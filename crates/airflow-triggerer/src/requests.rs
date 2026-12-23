@@ -16,7 +16,8 @@ use sqlx::{PgPool, Row};
 
 use airflow_execution::asset_state_store::{self, PutBody};
 use airflow_execution::port::ExecutionError;
-use airflow_execution::task_reads::{self, Filters};
+use airflow_execution::task_groups;
+use airflow_execution::task_reads::Filters;
 use airflow_execution::{dag_run_state, dag_runs_count, get_xcom, set_xcom};
 
 /// The task instance a trigger belongs to, if any. One deferred task instance per trigger is what
@@ -348,13 +349,14 @@ async fn dispatch(
         }
         "GetTaskStates" => {
             let dag_id = required(body, "dag_id")?;
-            let states = task_reads::states(pool, &dag_id, &filters(body)).await?;
+            let states = task_groups::states(pool, &dag_id, &filters(body)).await?;
             Ok(json!({ "type": "TaskStatesResult", "task_states": states["task_states"] }))
         }
         "GetTICount" => {
             let dag_id = required(body, "dag_id")?;
             let states = list(body, "states");
-            let count = task_reads::count(pool, &dag_id, &filters(body), states.as_deref()).await?;
+            let count =
+                task_groups::count(pool, &dag_id, &filters(body), states.as_deref()).await?;
             Ok(json!({ "type": "TICount", "count": count }))
         }
         "GetDagRunState" => {
