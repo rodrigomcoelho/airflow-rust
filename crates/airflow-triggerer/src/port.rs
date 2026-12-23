@@ -1565,6 +1565,7 @@ mod tests {
     }
 
     const TRIGGER_SEMANTICS: &str = include_str!("../tests/fixtures/trigger_semantics.json");
+    const TRIGGER_START: &str = include_str!("../tests/fixtures/trigger_start.json");
     const MAPPED_FIXTURE: &str = include_str!("../tests/fixtures/mapped_fixture.json");
 
     #[tokio::test]
@@ -1671,11 +1672,12 @@ mod tests {
 
     #[test]
     fn start_from_trigger_is_read_from_a_real_serialized_dag() {
-        let data: Value = serde_json::from_str(TRIGGER_SEMANTICS).expect("fixture");
+        let data: Value = serde_json::from_str(TRIGGER_START).expect("fixture");
         // Stored tasks are wrapped: no task_id at the top level.
         assert!(data["dag"]["tasks"][0].get("task_id").is_none());
         assert!(task_starts_from_trigger(&data, "template"));
-        assert!(!task_starts_from_trigger(&data, "multi"));
+        let plain: Value = serde_json::from_str(TRIGGER_SEMANTICS).expect("fixture");
+        assert!(!task_starts_from_trigger(&plain, "multi"));
         assert!(!task_starts_from_trigger(&data, "missing"));
         assert!(!task_starts_from_trigger(&json!({}), "template"));
     }

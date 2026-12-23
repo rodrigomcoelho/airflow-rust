@@ -1,0 +1,43 @@
+"""start_from_trigger fixture: the scheduler creates the trigger; the triggerer renders it.
+
+The harness flips ``START_FROM_TRIGGER`` after a run is created, so the run stays on the old
+Dag version while the triggerer must resolve the latest one (an unversioned bundle).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from airflow.sdk import DAG
+from airflow.sdk.bases.operator import BaseOperator
+from airflow.triggers.base import StartTriggerArgs
+
+START_FROM_TRIGGER = True
+
+
+class StartTriggerOperator(BaseOperator):
+    start_from_trigger = START_FROM_TRIGGER
+    # The triggerer renders only operator template fields that the trigger has and that
+    # start_trigger_args passes to it.
+    template_fields = ("value",)
+    start_trigger_args = StartTriggerArgs(
+        trigger_cls="trigger_fixtures.TemplatedTrigger",
+        trigger_kwargs={"value": "tpl-{{ ti.task_id }}"},
+        next_method="execute_complete",
+    )
+
+    def execute(self, context):
+        raise RuntimeError("a start_from_trigger task never executes in the worker")
+
+    def execute_complete(self, context, event=None):
+        return event
+
+
+with DAG(
+    dag_id="trigger_start",
+    schedule=None,
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    tags=["harness"],
+) as dag:
+    template = StartTriggerOperator(task_id="template")

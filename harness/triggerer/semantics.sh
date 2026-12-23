@@ -54,6 +54,25 @@ wait_ti_state() {
   echo "timed out waiting for $task=$want (have $(ti_state "$task"))" >&2
   return 1
 }
+# Same for a second DAG (trigger_start).
+ti_state_in() {
+  psql_q "select state from task_instance where dag_id = '$1' and task_id = '$2' order by id desc limit 1"
+}
+wait_ti_state_in() {
+  local dag="$1" task="$2" want="$3" timeout="${4:-120}"
+  for _ in $(seq 1 "$timeout"); do
+    [ "$(ti_state_in "$dag" "$task")" = "$want" ] && return 0
+    sleep 1
+  done
+  echo "timed out waiting for $dag.$task=$want (have $(ti_state_in "$dag" "$task"))" >&2
+  return 1
+}
+trigger_run_start() {
+  rm -f "$MARKERS"
+  local logical_date
+  logical_date=$(.venv/bin/python -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).isoformat())')
+  api -X POST -d "{\"logical_date\":\"$logical_date\"}" "$BASE/api/v2/dags/trigger_start/dagRuns" > /dev/null
+}
 
 # Multi-event: the runner stays alive after the first event and still runs cleanup.
 trigger_run multi
@@ -125,6 +144,24 @@ printf 'sdk: variable=%s async=%s connection=%s init=%s thread=%s\n' \
   "$(yes_no has sdk-connection-db.example.com)" \
   "$(yes_no has init-sdk-init-hello)" \
   "$(yes_no has thread-sdk-thread-hello)"
+
+# start_from_trigger: the triggerer renders the trigger's template from the runtime task built
+# from the LATEST Dag version, even though the run was created on the older one. The DAG is
+# paused so the scheduler cannot create the trigger before the edit is stored.
+version_before=$(psql_q "select coalesce(max(version_number), 0) from dag_version where dag_id = 'trigger_start'")
+api -X PATCH -d '{"is_paused": true}' "$BASE/api/v2/dags/trigger_start" > /dev/null
+trigger_run_start
+sed -i.bak 's/START_FROM_TRIGGER = True/START_FROM_TRIGGER = False/' dags/trigger_start.py
+for _ in $(seq 1 90); do
+  version_now=$(psql_q "select coalesce(max(version_number), 0) from dag_version where dag_id = 'trigger_start'")
+  [ "$version_now" -gt "$version_before" ] && break
+  sleep 1
+done
+api -X PATCH -d '{"is_paused": false}' "$BASE/api/v2/dags/trigger_start" > /dev/null
+wait_marker "template-value-tpl-{{ ti.task_id }}" 120
+printf 'start-from-trigger: rendered=%s\n' "$(yes_no has template-value-tpl-template)"
+mv dags/trigger_start.py.bak dags/trigger_start.py
+wait_ti_state_in trigger_start template success 120
 
 # SIGTERM: graceful stop cancels with cleanup and without on_kill.
 trigger_run sigterm

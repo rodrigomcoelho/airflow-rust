@@ -78,17 +78,6 @@ with DAG(
     no_event = DeferOperator(
         task_id="no_event", scenario="no-event", trigger_name="NoEventTrigger"
     )
-    # The harness flips this constant after the run is created: the run stays on the old Dag
-    # version while the triggerer must resolve the latest one (an unversioned bundle).
-    START_FROM_TRIGGER_TEMPLATE = True
-    template = DeferOperator(
-        task_id="template",
-        scenario="template",
-        trigger_name="TemplatedTrigger",
-        trigger_kwargs={"value": "tpl-{{ ti.task_id }}"},
-    )
-    # `start_from_trigger` is a BaseOperator field, not a constructor argument.
-    template.start_from_trigger = START_FROM_TRIGGER_TEMPLATE
     sdk = DeferOperator(
         task_id="sdk",
         scenario="sdk",
