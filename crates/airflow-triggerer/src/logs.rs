@@ -7,8 +7,10 @@
 //! bounded number of open files, so a slow disk never blocks the triggerer loop or the runner's
 //! event loop, and a file that was closed can be opened again for a trigger that logs later.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
@@ -16,6 +18,10 @@ use tokio::sync::{mpsc, oneshot};
 
 /// Open log files kept at once. A trigger that is evicted reopens its file in append mode.
 const MAX_OPEN_FILES: usize = 128;
+
+/// Queued log operations: the socket reader stops reading when this is full, so the socket
+/// fills up and the runner's own per-trigger bounds do the limiting, not this process's memory.
+const MAX_QUEUED_OPS: usize = 1024;
 
 enum Op {
     Register {
@@ -37,7 +43,10 @@ enum Op {
 /// Handle to the log writer task; cheap to clone.
 #[derive(Clone)]
 pub struct TriggerLogs {
-    tx: mpsc::UnboundedSender<Op>,
+    tx: mpsc::Sender<Op>,
+    /// A runner's log socket is attached. Without one no close record can ever arrive, so a
+    /// finished handler must not wait for it.
+    connected: Arc<AtomicBool>,
 }
 
 impl TriggerLogs {
@@ -46,32 +55,40 @@ impl TriggerLogs {
     }
 
     fn spawn(base: PathBuf) -> Self {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(MAX_QUEUED_OPS);
         tokio::spawn(writer(rx, base));
-        Self { tx }
+        Self {
+            tx,
+            connected: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     /// The file of a trigger, relative to `[logging] base_log_folder`. Registered before the
     /// trigger is created and again whenever it is re-created after a finished attempt.
-    pub fn register(&self, id: i32, relative: String) {
-        let _ = self.tx.send(Op::Register { id, relative });
+    pub async fn register(&self, id: i32, relative: String) {
+        let _ = self.tx.send(Op::Register { id, relative }).await;
     }
 
-    pub fn line(&self, id: i32, line: String) {
-        let _ = self.tx.send(Op::Line { id, line });
+    pub async fn line(&self, id: i32, line: String) {
+        let _ = self.tx.send(Op::Line { id, line }).await;
     }
 
     /// The runner reported the trigger finished: every queued line is written and the file is
     /// closed. The receiver resolves after that, so the task resume can wait for it and find
-    /// the complete file, as 3.4.1 does (it uploads and closes before submitting the event).
-    pub fn close(&self, id: i32) -> oneshot::Receiver<()> {
+    /// the complete file. Without an attached log channel nothing can close it, so the receiver
+    /// resolves at once instead of holding the dispatcher.
+    pub async fn close(&self, id: i32) -> oneshot::Receiver<()> {
         let (ack, rx) = oneshot::channel();
-        let _ = self.tx.send(Op::Close { id, ack: Some(ack) });
+        if !self.connected.load(Ordering::SeqCst) {
+            let _ = ack.send(());
+            return rx;
+        }
+        let _ = self.tx.send(Op::Close { id, ack: Some(ack) }).await;
         rx
     }
 
-    pub fn reset(&self) {
-        let _ = self.tx.send(Op::Reset);
+    pub async fn reset(&self) {
+        let _ = self.tx.send(Op::Reset).await;
     }
 }
 
@@ -79,6 +96,7 @@ impl TriggerLogs {
 pub async fn read_socket(stream: UnixStream, logs: TriggerLogs) {
     use tokio::io::AsyncBufReadExt;
 
+    logs.connected.store(true, Ordering::SeqCst);
     let mut lines = tokio::io::BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -97,13 +115,14 @@ pub async fn read_socket(stream: UnixStream, logs: TriggerLogs) {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
         {
-            let _ = logs.tx.send(Op::Close { id, ack: None });
+            let _ = logs.tx.send(Op::Close { id, ack: None }).await;
         } else if let Some(line) = record.get("line").and_then(serde_json::Value::as_str) {
-            logs.line(id, line.to_string());
+            logs.line(id, line.to_string()).await;
         }
     }
     // The runner is gone: nothing else will arrive for it.
-    logs.reset();
+    logs.connected.store(false, Ordering::SeqCst);
+    logs.reset().await;
 }
 
 struct Open {
@@ -115,11 +134,10 @@ struct Writer {
     base: PathBuf,
     folder_mode: u32,
     file_mode: u32,
-    /// Paths registered by assignment, relative to `base`.
+    /// Paths registered by assignment, relative to `base`. Cleared on close and reset, so a
+    /// long-lived triggerer does not keep one entry per trigger it ever ran.
     paths: HashMap<i32, PathBuf>,
     open: HashMap<i32, Open>,
-    /// Triggers whose runner reported the end: a late line is not theirs any more.
-    closed: HashSet<i32>,
     /// Finished handlers waiting for the runner's own close record.
     waiting: HashMap<i32, Vec<oneshot::Sender<()>>>,
     tick: u64,
@@ -133,7 +151,6 @@ impl Writer {
             file_mode: permission("file_task_handler_new_file_permissions", 0o664),
             paths: HashMap::new(),
             open: HashMap::new(),
-            closed: HashSet::new(),
             waiting: HashMap::new(),
             tick: 0,
         }
@@ -143,7 +160,6 @@ impl Writer {
         match safe_relative(relative) {
             Some(path) => {
                 self.paths.insert(id, path);
-                self.closed.remove(&id);
             }
             None => eprintln!(
                 "airflow-triggerer: refusing trigger log path outside the base folder: {relative}"
@@ -158,10 +174,6 @@ impl Writer {
             eprintln!("airflow-triggerer: trigger {id} logged without an open log file: {line}");
             return;
         };
-        if self.closed.contains(&id) {
-            eprintln!("airflow-triggerer: trigger {id} logged after its log file closed: {line}");
-            return;
-        }
         match self.file_for(id, &path).await {
             Ok(file) => {
                 if let Err(err) = file.write_all(format!("{line}\n").as_bytes()).await {
@@ -183,7 +195,13 @@ impl Writer {
                     .min_by_key(|(_, open)| open.used)
                     .map(|(id, _)| *id)
             {
-                self.open.remove(&evict);
+                // Flush before the slot is reused: a reopened file must not get its lines in
+                // front of the buffered ones of the evicted handle.
+                if let Some(mut evicted) = self.open.remove(&evict)
+                    && let Err(err) = evicted.file.flush().await
+                {
+                    eprintln!("airflow-triggerer: cannot flush the log of trigger {evict}: {err}");
+                }
             }
             let full = self.base.join(path);
             if let Some(parent) = full.parent() {
@@ -197,28 +215,35 @@ impl Writer {
         Ok(&mut open.file)
     }
 
-    fn close(&mut self, id: i32) {
-        // Dropping the handle closes the file after the OS writes queued before it: the same
-        // order the lines were written in.
-        self.open.remove(&id);
-        self.closed.insert(id);
+    async fn close(&mut self, id: i32) {
+        // The ack means "on disk", not "handed to the OS": flush before it, and report the
+        // write errors that only show up here.
+        if let Some(mut open) = self.open.remove(&id)
+            && let Err(err) = open.file.flush().await
+        {
+            eprintln!("airflow-triggerer: cannot flush the log of trigger {id}: {err}");
+        }
+        self.paths.remove(&id);
         for ack in self.waiting.remove(&id).unwrap_or_default() {
             let _ = ack.send(());
         }
     }
 
     fn wait(&mut self, id: i32, ack: oneshot::Sender<()>) {
-        if self.closed.contains(&id) || !self.paths.contains_key(&id) {
+        if !self.paths.contains_key(&id) {
             let _ = ack.send(());
         } else {
             self.waiting.entry(id).or_default().push(ack);
         }
     }
 
-    fn reset(&mut self) {
-        for (id, _) in self.open.drain() {
-            self.closed.insert(id);
+    async fn reset(&mut self) {
+        for (id, mut open) in self.open.drain() {
+            if let Err(err) = open.file.flush().await {
+                eprintln!("airflow-triggerer: cannot flush the log of trigger {id}: {err}");
+            }
         }
+        self.paths.clear();
         for (_, acks) in self.waiting.drain() {
             for ack in acks {
                 let _ = ack.send(());
@@ -234,7 +259,7 @@ fn base_folder() -> PathBuf {
     )
 }
 
-async fn writer(mut rx: mpsc::UnboundedReceiver<Op>, base: PathBuf) {
+async fn writer(mut rx: mpsc::Receiver<Op>, base: PathBuf) {
     let mut writer = Writer::new(base);
     while let Some(op) = rx.recv().await {
         match op {
@@ -242,9 +267,9 @@ async fn writer(mut rx: mpsc::UnboundedReceiver<Op>, base: PathBuf) {
             Op::Line { id, line } => writer.write(id, line).await,
             Op::Close { id, ack } => match ack {
                 Some(ack) => writer.wait(id, ack),
-                None => writer.close(id),
+                None => writer.close(id).await,
             },
-            Op::Reset => writer.reset(),
+            Op::Reset => writer.reset().await,
         }
     }
 }
@@ -329,19 +354,22 @@ mod tests {
 
     /// The runner's own close record, then the finished handler waiting for it.
     async fn finish(logs: &TriggerLogs, id: i32) {
-        logs.tx.send(Op::Close { id, ack: None }).unwrap();
-        logs.close(id).await.unwrap();
+        logs.connected.store(true, Ordering::SeqCst);
+        logs.tx.send(Op::Close { id, ack: None }).await.unwrap();
+        logs.close(id).await.await.unwrap();
     }
 
     #[tokio::test]
     async fn lines_land_in_the_file_of_their_own_trigger() {
         let dir = TempDir::new();
         let logs = TriggerLogs::spawn(dir.0.clone());
-        logs.register(1, "dag_id=d/run_id=r/task_id=a.trigger.7.log".into());
-        logs.register(2, "dag_id=d/run_id=r/task_id=b.trigger.7.log".into());
-        logs.line(1, "first trigger".into());
-        logs.line(2, "second trigger".into());
-        logs.line(1, "first trigger again".into());
+        logs.register(1, "dag_id=d/run_id=r/task_id=a.trigger.7.log".into())
+            .await;
+        logs.register(2, "dag_id=d/run_id=r/task_id=b.trigger.7.log".into())
+            .await;
+        logs.line(1, "first trigger".into()).await;
+        logs.line(2, "second trigger".into()).await;
+        logs.line(1, "first trigger again".into()).await;
         finish(&logs, 1).await;
         finish(&logs, 2).await;
         assert_eq!(
@@ -358,21 +386,21 @@ mod tests {
     async fn a_reopened_or_evicted_file_is_appended_not_truncated() {
         let dir = TempDir::new();
         let logs = TriggerLogs::spawn(dir.0.clone());
-        logs.register(1, "a.log".into());
-        logs.line(1, "before".into());
+        logs.register(1, "a.log".into()).await;
+        logs.line(1, "before".into()).await;
         finish(&logs, 1).await;
         // The trigger runs again on this triggerer: a second registration appends.
-        logs.register(1, "a.log".into());
-        logs.line(1, "after".into());
+        logs.register(1, "a.log".into()).await;
+        logs.line(1, "after".into()).await;
         finish(&logs, 1).await;
         assert_eq!(read(&dir.0.join("a.log")).await, "before\nafter\n");
 
         // More triggers than open-file slots: the oldest handle is evicted and reopened.
         for id in 0..(MAX_OPEN_FILES as i32 + 2) {
-            logs.register(100 + id, format!("many-{id}.log"));
-            logs.line(100 + id, "one".into());
+            logs.register(100 + id, format!("many-{id}.log")).await;
+            logs.line(100 + id, "one".into()).await;
         }
-        logs.line(100, "two".into());
+        logs.line(100, "two".into()).await;
         finish(&logs, 100).await;
         assert_eq!(read(&dir.0.join("many-0.log")).await, "one\ntwo\n");
     }
@@ -381,15 +409,16 @@ mod tests {
     async fn a_finished_waiter_resolves_only_after_the_runner_close() {
         let dir = TempDir::new();
         let logs = TriggerLogs::spawn(dir.0.clone());
-        logs.register(1, "a.log".into());
-        logs.line(1, "line".into());
-        let mut waiting = logs.close(1);
+        logs.connected.store(true, Ordering::SeqCst);
+        logs.register(1, "a.log".into()).await;
+        logs.line(1, "line".into()).await;
+        let mut waiting = logs.close(1).await;
         // The runner close record is what ends the file: a line may still be in flight.
         assert!(matches!(
             waiting.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
-        logs.tx.send(Op::Close { id: 1, ack: None }).unwrap();
+        logs.tx.send(Op::Close { id: 1, ack: None }).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), &mut waiting)
             .await
             .expect("the waiter resolves after the close")
@@ -398,12 +427,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_a_log_channel_a_finish_never_waits() {
+        let dir = TempDir::new();
+        let logs = TriggerLogs::spawn(dir.0.clone());
+        for id in 0..20 {
+            logs.register(id, format!("{id}.log")).await;
+        }
+        // No runner ever attached: there is no close record to wait for.
+        let start = tokio::time::Instant::now();
+        for id in 0..20 {
+            logs.close(id).await.await.unwrap();
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn when_the_log_channel_ends_pending_waiters_are_released() {
+        let dir = TempDir::new();
+        let logs = TriggerLogs::spawn(dir.0.clone());
+        let (reader, runner_end) = tokio::net::UnixStream::pair().unwrap();
+        let socket_logs = logs.clone();
+        let socket = tokio::spawn(read_socket(reader, socket_logs));
+        while !logs.connected.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        logs.register(1, "a.log".into()).await;
+        let mut waiting = logs.close(1).await;
+        assert!(matches!(
+            waiting.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        // The runner is gone without a close record: the waiter must not hang.
+        drop(runner_end);
+        tokio::time::timeout(std::time::Duration::from_secs(5), &mut waiting)
+            .await
+            .expect("released when the channel ends")
+            .unwrap();
+        socket.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_line_after_the_close_is_not_written() {
+        let dir = TempDir::new();
+        let logs = TriggerLogs::spawn(dir.0.clone());
+        logs.register(1, "a.log".into()).await;
+        logs.line(1, "before".into()).await;
+        finish(&logs, 1).await;
+        logs.line(1, "after".into()).await;
+        // Drain: everything queued before the reset is handled.
+        logs.reset().await;
+        assert_eq!(read(&dir.0.join("a.log")).await, "before\n");
+    }
+
+    #[tokio::test]
     async fn no_file_is_created_outside_the_base_folder() {
         let dir = TempDir::new();
         let outside = dir.0.join("outside.log");
         let logs = TriggerLogs::spawn(dir.0.join("base"));
-        logs.register(1, "../outside.log".into());
-        logs.line(1, "line".into());
+        logs.register(1, "../outside.log".into()).await;
+        logs.line(1, "line".into()).await;
         finish(&logs, 1).await;
         assert!(!outside.exists());
     }
@@ -412,7 +494,7 @@ mod tests {
     async fn a_waiter_for_a_trigger_without_a_file_resolves_at_once() {
         let dir = TempDir::new();
         let logs = TriggerLogs::spawn(dir.0.clone());
-        let mut waiting = logs.close(9);
+        let mut waiting = logs.close(9).await;
         assert!(
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 let _ = (&mut waiting).await;

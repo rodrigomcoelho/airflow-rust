@@ -1083,7 +1083,7 @@ impl Triggerer {
                     command
                 };
                 if let Some(path) = &item.log_path {
-                    self.logs.register(item.id, path.clone());
+                    self.logs.register(item.id, path.clone()).await;
                 }
                 state.runs.insert(
                     item.id,
@@ -1573,10 +1573,12 @@ async fn handle_runner_line(
         }
         event::RunnerFrame::Finished { id } => {
             // 3.4.1 uploads and closes the trigger log before it submits the event that
-            // resumes the task (the supervisor closes it while handling the message, then
-            // dispatches its events), so a worker that resumes at once finds the file.
-            let ack = logs.close(id);
-            let _ = tokio::time::timeout(Duration::from_secs(60), ack).await;
+            // resumes the task. Here the runner sends the event frame first, so the file can
+            // only be closed after it: wait a bounded moment so a worker that resumes at once
+            // usually finds it complete, and never let it hold the dispatcher (without an
+            // attached log channel the close returns at once).
+            let ack = logs.close(id).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), ack).await;
             let fail = {
                 let mut state = state.lock().await;
                 let mut fail = false;
@@ -1626,9 +1628,17 @@ async fn handle_runner_exit(
     let Some(runner) = state.runner.take() else {
         return;
     };
-    runner.log_task.abort();
+    // The socket ends by itself when the runner is gone: wait briefly so its last lines (the
+    // ones a crash investigation needs) are read, and abort only when it is stuck.
+    let mut log_task = runner.log_task;
+    if tokio::time::timeout(Duration::from_secs(2), &mut log_task)
+        .await
+        .is_err()
+    {
+        log_task.abort();
+    }
     // Whatever the runner wrote before exiting is queued ahead of this; files close after it.
-    logs.reset();
+    logs.reset().await;
     if runner.planned {
         return;
     }
