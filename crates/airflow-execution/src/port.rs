@@ -626,39 +626,44 @@ pub async fn update_state(
             "Scope '{scope}' is not allowed for this endpoint"
         ))));
     }
-    let Some(state) = body.get("state").and_then(Value::as_str) else {
+    let Some(raw_state) = body.get("state") else {
         return Err(ExecutionError::InvalidPayload(json!([{
             "type": "missing",
-            "loc": ["body", "state"],
+            "loc": ["body", "_other_", "state"],
             "msg": "Field required",
             "input": body,
         }])));
     };
-    // `TIStateUpdate` is a discriminated union (`datamodels/taskinstance.py:281-295`): a state
-    // outside its members is a validation error, not a handler conflict.
-    const VALID_STATES: [&str; 13] = [
-        "scheduled",
-        "queued",
-        "restarting",
-        "up_for_retry",
-        "up_for_reschedule",
-        "deferred",
-        "awaiting_input",
+    // `TIStateUpdate` is a discriminated union and the discriminator never fails
+    // (`datamodels/taskinstance.py:250-295`): a state that names no member lands on
+    // TITargetStatePayload ("_other_") and fails its `IntermediateTIState` enum.
+    const MEMBER_STATES: [&str; 10] = [
         "success",
         "failed",
         "skipped",
         "removed",
         "upstream_failed",
         "server_terminated",
+        "up_for_retry",
+        "up_for_reschedule",
+        "deferred",
+        "awaiting_input",
     ];
-    if !VALID_STATES.contains(&state) {
+    const TARGET_STATES: [&str; 3] = ["scheduled", "queued", "restarting"];
+    let named_member = raw_state
+        .as_str()
+        .is_some_and(|state| MEMBER_STATES.contains(&state) || TARGET_STATES.contains(&state));
+    if !named_member {
+        const EXPECTED: &str = "'scheduled', 'queued', 'restarting', 'up_for_retry', 'up_for_reschedule', 'deferred' or 'awaiting_input'";
         return Err(ExecutionError::InvalidPayload(json!([{
-            "type": "union_tag_invalid",
-            "loc": ["body", "state"],
-            "msg": format!("Input tag '{state}' found using 'state' does not match any of the expected tags"),
-            "input": state,
+            "type": "enum",
+            "loc": ["body", "_other_", "state"],
+            "msg": format!("Input should be {EXPECTED}"),
+            "input": raw_state,
+            "ctx": { "expected": EXPECTED },
         }])));
     }
+    let state = raw_state.as_str().unwrap_or_default();
     let deferred_kwargs = match state {
         "deferred" => Some(validate_deferred_trigger_kwargs(body, api_version)?),
         _ => None,

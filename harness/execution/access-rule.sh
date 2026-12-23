@@ -259,8 +259,10 @@ compare "unknown-note" PATCH "/execution/task-instances/$UNKNOWN_ID/dag-run-note
 compare_status "missing-heartbeat-field" PUT "$HEARTBEAT" "$EXECUTION" '{"hostname":"test"}'
 compare_status "missing-xcom-body" POST "$XCOM" "$EXECUTION" 'not-json'
 compare_status "missing-note-field" PATCH "/execution/task-instances/$LIVE_TI/dag-run-note" "$EXECUTION" '{}'
-compare_status "missing-state-field" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{}'
-compare_status "unknown-state" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{"state":"nope"}'
+compare "missing-state-field" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{}'
+compare "null-state" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{"state":null}'
+compare "unknown-state" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{"state":"nope"}'
+compare "running-state" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{"state":"running"}'
 
 # Before 2026-10-30 there is no automatic admission: the endpoint answers for itself, so these
 # must not become 410. They run last: one of them may write for an archived attempt.
