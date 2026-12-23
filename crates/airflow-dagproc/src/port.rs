@@ -474,7 +474,11 @@ async fn spawn_worker(child: &[String], ready_timeout: Duration) -> Result<Worke
     let mut line = String::new();
     match tokio::time::timeout(ready_timeout, stdout.read_line(&mut line)).await {
         Ok(Ok(0)) => {
-            let status = process.wait().await.ok().and_then(|status| status.code());
+            let status = tokio::time::timeout(Duration::from_secs(5), process.wait())
+                .await
+                .ok()
+                .and_then(|status| status.ok())
+                .and_then(|status| status.code());
             tokio::time::sleep(Duration::from_millis(100)).await;
             let suffix = stderr_suffix_of(&stderr_tail);
             let status = status
