@@ -203,11 +203,11 @@ expect_ti() {
   }
 }
 
-# mapped_real_branch_probe: index 0 follows right, index 1 follows left.
-expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 0 success
-expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 0 skipped
-expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 1 success
-expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 1 skipped
+# mapped_real_branch_probe: index 0 (number 1) follows left, index 1 follows right.
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 0 success
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 0 skipped
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 1 success
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 1 skipped
 # mapped_nested_branch_probe: only the outer index decides; 0,1 follow right, 2,3 follow left.
 for index in 0 1; do
   expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.right "$index" success
