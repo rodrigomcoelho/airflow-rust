@@ -23,6 +23,15 @@ async fn main() {
         }
     };
     let config = SchedulerConfig::from_config();
+    if let Err(err) = airflow_executor::RedisTls::install() {
+        eprintln!("airflow-scheduler: {err}");
+        exit(2);
+    }
+    airflow_executor::keys::set_prefix(
+        airflow_config::get("celery_broker_transport_options", "global_keyprefix")
+            .unwrap_or_default()
+            .trim(),
+    );
     let resolved = match resolve_run_options(&config, options) {
         Ok(resolved) => resolved,
         Err(err) => {

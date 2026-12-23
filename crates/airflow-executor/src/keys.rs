@@ -46,6 +46,9 @@ mod tests {
         assert_eq!(without_prefix("airflow_", "airflow_default"), "default");
         assert_eq!(without_prefix("", "default"), "default");
         // A key from another prefix is left as it is, like kombu slicing a shorter string.
-        assert_eq!(without_prefix("other_", "airflow_default"), "airflow_default");
+        assert_eq!(
+            without_prefix("other_", "airflow_default"),
+            "airflow_default"
+        );
     }
 }

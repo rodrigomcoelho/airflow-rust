@@ -1,0 +1,4 @@
+subjectAltName=DNS:localhost,DNS:airflow-redis-tls-88308
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth

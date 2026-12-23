@@ -46,9 +46,8 @@ impl RedisTls {
             ));
         }
         let read = |path: &str, option: &str| -> Result<Vec<u8>, String> {
-            std::fs::read(path).map_err(|err| {
-                format!("[celery] {option} = {path:?} cannot be read: {err}")
-            })
+            std::fs::read(path)
+                .map_err(|err| format!("[celery] {option} = {path:?} cannot be read: {err}"))
         };
         let (client_cert, client_key) = if mutual {
             if cert.is_empty() || key.is_empty() {
@@ -58,10 +57,7 @@ impl RedisTls {
                         .to_string(),
                 );
             }
-            (
-                Some(read(&cert, "ssl_cert")?),
-                Some(read(&key, "ssl_key")?),
-            )
+            (Some(read(&cert, "ssl_cert")?), Some(read(&key, "ssl_key")?))
         } else {
             if !cert.is_empty() || !key.is_empty() {
                 eprintln!(
@@ -132,5 +128,21 @@ impl RedisTls {
                 root_cert: self.root_cert.clone(),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssl_active_upgrades_a_plain_redis_url() {
+        let tls = RedisTls {
+            active: true,
+            ..Default::default()
+        };
+        assert_eq!(tls.url("redis://host:6379/0"), "rediss://host:6379/0");
+        assert_eq!(tls.url("rediss://host:6379/0"), "rediss://host:6379/0");
+        assert_eq!(RedisTls::default().url("redis://host:6379/0"), "redis://host:6379/0");
     }
 }

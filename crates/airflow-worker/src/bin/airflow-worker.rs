@@ -37,7 +37,7 @@ fn redact(url: &str) -> String {
 }
 
 fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
-    redis::Client::open(url)?.get_connection()
+    airflow_executor::RedisTls::broker_client(url)?.get_connection()
 }
 
 /// `[celery_broker_transport_options] visibility_timeout`, Airflow's 24 h default.
@@ -368,6 +368,15 @@ fn handle_frame(
 fn main() {
     let url = std::env::var("RUST_WORKER_REDIS_URL")
         .unwrap_or_else(|_| "redis://localhost:16379/0".to_string());
+    if let Err(err) = airflow_executor::RedisTls::install() {
+        eprintln!("airflow-worker: {err}");
+        std::process::exit(2);
+    }
+    airflow_executor::keys::set_prefix(
+        airflow_config::get("celery_broker_transport_options", "global_keyprefix")
+            .unwrap_or_default()
+            .trim(),
+    );
     let node = std::env::var("RUST_WORKER_NODENAME").unwrap_or_else(|_| {
         format!(
             "celery@{}",
