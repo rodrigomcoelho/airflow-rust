@@ -230,18 +230,30 @@ impl Scheduler {
         let Some((version, hash)) = super::latest_dag_version(&mut **tx, dag_id).await? else {
             return Ok(None);
         };
+        self.dag_facts_for(tx, dag_id, &version, &hash).await
+    }
+
+    /// The facts of one known Dag version: from the cache when the version and hash match,
+    /// otherwise read once and cached.
+    pub(crate) async fn dag_facts_for(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+        version: &str,
+        hash: &str,
+    ) -> Result<Option<std::sync::Arc<crate::state::DagFacts>>, SchedulerError> {
         if let Some(facts) = self
             .dag_cache
             .lock()
             .expect("dag cache")
-            .get(dag_id, &version, &hash)
+            .get(dag_id, version, hash)
         {
             return Ok(Some(facts));
         }
 
         // The document is read by the version id just found, never by `dag_id` alone: a Dag
         // edited after it has runs stores several versions and the cache key must match.
-        let Some(data) = super::dag_version_document(&mut **tx, &version).await? else {
+        let Some(data) = super::dag_version_document(&mut **tx, version).await? else {
             return Ok(None);
         };
         if data.get("dag").unwrap_or(&Value::Null).is_null() {
@@ -256,8 +268,7 @@ impl Scheduler {
                 .effective
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match super::effective_cached(&cache, dag_id, &version, &hash)
-                .map(std::sync::Arc::clone)
+            match super::effective_cached(&cache, dag_id, version, hash).map(std::sync::Arc::clone)
             {
                 Some(tasks) => tasks,
                 None => {
@@ -266,7 +277,7 @@ impl Scheduler {
                     );
                     cache.insert(
                         dag_id.to_string(),
-                        (version.clone(), hash.clone(), tasks.clone()),
+                        (version.to_string(), hash.to_string(), tasks.clone()),
                     );
                     tasks
                 }
@@ -277,10 +288,12 @@ impl Scheduler {
             &tasks,
             data.get("dag").unwrap_or(&Value::Null),
         ));
-        self.dag_cache
-            .lock()
-            .expect("dag cache")
-            .insert(dag_id, version, hash, facts.clone());
+        self.dag_cache.lock().expect("dag cache").insert(
+            dag_id,
+            version.to_string(),
+            hash.to_string(),
+            facts.clone(),
+        );
         Ok(Some(facts))
     }
 
@@ -1377,6 +1390,7 @@ mod tests {
             last_adoption: Mutex::new(None),
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),
+            last_orphanage: Mutex::new(None),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
@@ -1544,6 +1558,7 @@ mod tests {
             last_adoption: Mutex::new(None),
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),
+            last_orphanage: Mutex::new(None),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
