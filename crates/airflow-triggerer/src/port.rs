@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use airflow_assets::events::{AssetChange, EventTeams, register_asset_change};
 use airflow_dags::task_settings::DagTasks;
 use airflow_execution::mapped::PUBLIC_MAP_INDEX;
 use serde_json::{Value, json};
@@ -299,6 +300,10 @@ struct Assigned {
     start_from_trigger: bool,
     /// The Dag/DagRun of a `start_from_trigger` task could not be loaded: fail only this trigger.
     context_error: Option<String>,
+    /// The assets this trigger watches (`trigger.assets`) as `[{name, uri}]`; empty for a task
+    /// trigger. A list, not an object: two assets can share a name and differ in uri. The runner
+    /// builds the `asset_state_store` accessors from them.
+    watched_assets: Value,
 }
 
 pub struct Triggerer {
@@ -654,6 +659,7 @@ impl Triggerer {
                     "queue": row.get::<Option<String>, _>("ti_queue").unwrap_or_else(|| "default".to_string()),
                 })
             });
+            let watched_assets: Value = row.get("watched_assets");
             if running.contains(&id) {
                 assigned.push(Assigned {
                     id,
@@ -665,6 +671,7 @@ impl Triggerer {
                     dag_run_data: None,
                     start_from_trigger: false,
                     context_error: None,
+                    watched_assets,
                 });
                 continue;
             }
@@ -756,6 +763,7 @@ impl Triggerer {
                 dag_run_data,
                 start_from_trigger,
                 context_error,
+                watched_assets,
             });
         }
         Ok(assigned)
@@ -921,6 +929,13 @@ impl Triggerer {
                     if let Some(ti) = &item.ti {
                         command["ti"] = ti.clone();
                     }
+                    if item
+                        .watched_assets
+                        .as_array()
+                        .is_some_and(|assets| !assets.is_empty())
+                    {
+                        command["watched_assets"] = item.watched_assets.clone();
+                    }
                     if item.start_from_trigger {
                         command["start_from_trigger"] = json!(true);
                         command["dag_data"] = item.dag_data.clone().unwrap_or(Value::Null);
@@ -1078,7 +1093,11 @@ async fn assigned_rows(
                {PUBLIC_MAP_INDEX} as public_map_index,
                (select extract(epoch from min(ti2.trigger_timeout))::double precision
                   from task_instance ti2
-                 where ti2.trigger_id = t.id and ti2.state = 'deferred' and ti2.working_set) as timeout_at
+                 where ti2.trigger_id = t.id and ti2.state = 'deferred' and ti2.working_set) as timeout_at,
+               coalesce((select jsonb_agg(jsonb_build_object('name', a.name, 'uri', a.uri)
+                                          order by a.name, a.uri)
+                           from asset_watcher aw join asset a on a.id = aw.asset_id
+                          where aw.trigger_id = t.id), '[]'::jsonb) as watched_assets
           from trigger t
           left join lateral (
               select * from (
@@ -1835,9 +1854,13 @@ where
 }
 
 /// `Trigger.submit_event` (`models/trigger.py:303-350`) for a normal event: resume every
-/// deferred TI with the payload in `next_kwargs["event"]`. Each task instance is its own
-/// transaction, retried a bounded number of times; a stored `next_kwargs` that cannot be decoded
-/// or re-encoded fails that task through `__fail__` instead of being left deferred.
+/// deferred TI with the payload in `next_kwargs["event"]` and, for a trigger that watches
+/// assets, register one asset event per watched asset. A task trigger keeps one transaction
+/// per task instance; a watcher event is one transaction (the reference's single session), so a
+/// failed asset registration rolls the resumes back and the whole event is retried. After the
+/// last retry the event is dropped for this run, but the trigger row stays assigned and is
+/// started again, which re-yields it. A stored `next_kwargs` that cannot be decoded or
+/// re-encoded fails that task through `__fail__` instead of being left deferred.
 async fn dispatch_event(
     pool: &PgPool,
     trigger_id: i32,
@@ -1865,19 +1888,69 @@ async fn dispatch_event_once(
     .bind(trigger_id)
     .fetch_all(pool)
     .await?;
-    let mut first_error = None;
+    let mut tx = pool.begin().await?;
+    let watched: Vec<i32> = sqlx::query_scalar(
+        "select asset_id from asset_watcher where trigger_id = $1 order by asset_id",
+    )
+    .bind(trigger_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if watched.is_empty() {
+        tx.rollback().await?;
+        let mut first_error = None;
+        for id in ids {
+            // A resumed row no longer matches the state guard, so the batch is safe to retry; a
+            // failing row must not keep the others from being resumed.
+            if let Err(err) = resume_one(pool, id, trigger_id, payload, legacy, legacy_error).await
+            {
+                eprintln!("airflow-triggerer: cannot resume {id}: {err}");
+                first_error.get_or_insert(err);
+            }
+        }
+        return match first_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        };
+    }
+
+    // One transaction for the whole watcher event, like `Trigger.submit_event`'s session: a
+    // failed asset registration rolls the resumed tasks back too, and the event is retried.
     for id in ids {
-        // A resumed row no longer matches the state guard, so the batch is safe to retry; a
-        // failing row must not keep the others from being resumed.
-        if let Err(err) = resume_one(pool, id, trigger_id, payload, legacy, legacy_error).await {
-            eprintln!("airflow-triggerer: cannot resume {id}: {err}");
-            first_error.get_or_insert(err);
+        resume_in(&mut tx, id, trigger_id, payload, legacy, legacy_error).await?;
+    }
+    let extra = json!({ "from_trigger": true, "payload": payload });
+    // `AssetManager.register_asset_change` without a task instance: teamless source, explicit
+    // consumer teams unknown, global consumers allowed (`assets/manager.py:369-391`).
+    let teams = airflow_config::multi_team().then_some(EventTeams {
+        source_teams: HashSet::new(),
+        allow_consumer_teams: None,
+        allow_global_consumers: true,
+        source_is_api: false,
+    });
+    for asset_id in watched {
+        match register_asset_change(
+            &mut tx,
+            &AssetChange {
+                asset_id,
+                extra: Some(&extra),
+                partition_key: None,
+                partition_date: None,
+                source: None,
+                source_alias_names: &[],
+                teams: teams.as_ref(),
+            },
+        )
+        .await
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => eprintln!(
+                "airflow-triggerer: asset {asset_id} of trigger {trigger_id} no longer exists; \
+                 its event is not registered"
+            ),
+            Err(err) => return Err(err),
         }
     }
-    match first_error {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
+    tx.commit().await
 }
 
 async fn resume_one(
@@ -1889,15 +1962,26 @@ async fn resume_one(
     legacy_error: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
+    resume_in(&mut tx, id, trigger_id, payload, legacy, legacy_error).await?;
+    tx.commit().await
+}
+
+async fn resume_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: uuid::Uuid,
+    trigger_id: i32,
+    payload: &Value,
+    legacy: Option<&Value>,
+    legacy_error: Option<&str>,
+) -> Result<(), sqlx::Error> {
     let row = sqlx::query(
         "select next_kwargs from task_instance
           where id = $1 and state = 'deferred' and working_set for update",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let Some(row) = row else {
-        tx.rollback().await?;
         return Ok(());
     };
     let next_kwargs: Option<Value> = row.try_get("next_kwargs")?;
@@ -1915,12 +1999,12 @@ async fn resume_one(
             )
             .bind(id)
             .bind(merged)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
-        Err(unresumable) => fail_unresumable(&mut tx, id, trigger_id, &unresumable).await?,
+        Err(unresumable) => fail_unresumable(tx, id, trigger_id, &unresumable).await?,
     }
-    tx.commit().await
+    Ok(())
 }
 
 /// The serialized Dag document of this version, or `None` when the version is unknown. A row
@@ -3234,6 +3318,159 @@ mod tests {
         })
         .await;
         assert_eq!(attempts.load(Ordering::SeqCst), MAX_EVENT_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn a_trigger_that_crashes_after_an_event_is_not_suppressed() {
+        let pool =
+            sqlx::PgPool::connect_lazy("postgres://user:pass@localhost:1/none").expect("lazy pool");
+        let state = Arc::new(Mutex::new(State {
+            runner: None,
+            runs: HashMap::from([(
+                7,
+                TriggerRun {
+                    status: RunStatus::Running,
+                    timeout_at: None,
+                    events: 1,
+                    failed: false,
+                },
+            )]),
+            suppressed: HashSet::new(),
+            finished: FinishedSince::default(),
+            last_heartbeat: None,
+        }));
+        // A crash after an event is logged but fails nothing (the reference) and the
+        // trigger is not suppressed, so the next reconcile starts it again.
+        handle_runner_line(
+            &pool,
+            1,
+            &state,
+            r#"{"type":"failed","id":7,"traceback":"boom"}"#,
+        )
+        .await;
+        handle_runner_line(&pool, 1, &state, r#"{"type":"finished","id":7}"#).await;
+        let state = state.lock().await;
+        assert!(state.runs.is_empty());
+        assert!(!state.suppressed.contains(&7));
+        assert!(state.finished.finished_after(7, 0));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn a_watcher_event_registers_every_watched_asset_and_queues_its_consumers() {
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&dsn).await;
+        let pool = scratch.pool();
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name, active) values ('b', true);
+            insert into dag (dag_id, is_paused, is_stale, timetable_type, partition_mapper_info,
+                             max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, bundle_name)
+                 values ('consumer', false, false, 't', '{}'::json, 16, 0, false, 'b');
+            insert into asset (id, name, uri, "group", extra, created_at, updated_at)
+                 values (1, 'a', 's3://a', 'asset', '{}', now(), now()),
+                        (2, 'b', 's3://b', 'asset', '{}', now(), now());
+            insert into asset_active (name, uri) values ('a', 's3://a'), ('b', 's3://b');
+            insert into dag_schedule_asset_reference (asset_id, dag_id, created_at, updated_at)
+                 values (1, 'consumer', now(), now());
+            insert into trigger (id, classpath, kwargs, created_date) values (1, 't.T', '{}', now());
+            insert into asset_watcher (asset_id, trigger_id, name)
+                 values (1, 1, 'w1'), (2, 1, 'w2');
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+
+        dispatch_event(pool, 1, &json!({"n": 1}), None, None).await;
+
+        let events: Vec<(i32, Value)> =
+            sqlx::query_as("select asset_id, extra from asset_event order by asset_id")
+                .fetch_all(pool)
+                .await
+                .expect("events");
+        assert_eq!(events.len(), 2);
+        for (asset, extra) in &events {
+            assert_eq!(
+                *extra,
+                json!({"from_trigger": true, "payload": {"n": 1}}),
+                "{asset}"
+            );
+        }
+        // Only asset 1 is scheduled by the consumer Dag, so only its event is queued.
+        let queue: Vec<(String, i32)> = sqlx::query_as(
+            "select target_dag_id, asset_event_id from asset_dag_run_queue order by target_dag_id",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("queue");
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].0, "consumer");
+        assert_eq!(queue[0].1, events[0].0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn a_failed_asset_registration_rolls_the_resumed_task_back() {
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&dsn).await;
+        let pool = scratch.pool();
+        let ti = "00000000-0000-0000-0000-000000000011";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into dag_bundle (name, active) values ('b', true);
+            insert into dag (dag_id, is_paused, is_stale, timetable_type, partition_mapper_info,
+                             max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, bundle_name)
+                 values ('d', false, false, 't', '{{}}'::json, 16, 0, false, 'b');
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+                 values (1, 'd', 'r', 'manual', now(), 'running', now());
+            insert into asset (id, name, uri, "group", extra, created_at, updated_at)
+                 values (1, 'a', 's3://a', 'asset', '{{}}', now(), now());
+            insert into trigger (id, classpath, kwargs, created_date) values (1, 't.T', '{{}}', now());
+            insert into asset_watcher (asset_id, trigger_id, name) values (1, 1, 'w');
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, pool, pool_slots,
+                                       queue, state, trigger_id, working_set, next_kwargs)
+                 values ('{ti}'::uuid, 't', 'd', 'r', 1, 'default', 1, 'default', 'deferred', 1,
+                         true, '{{}}'::jsonb);
+            "#
+        )))
+        .execute(pool)
+        .await
+        .expect("fixture");
+        // The asset event cannot be written: the whole event transaction must roll back,
+        // including the resume of the deferred task.
+        sqlx::query("alter table asset_event rename to asset_event_offline")
+            .execute(pool)
+            .await
+            .expect("hide events");
+        dispatch_event(pool, 1, &json!({"n": 1}), None, None).await;
+        let state: (String, Option<i32>) =
+            sqlx::query_as("select state, trigger_id from task_instance where id = $1::uuid")
+                .bind(ti)
+                .fetch_one(pool)
+                .await
+                .expect("task instance");
+        assert_eq!(state, ("deferred".to_string(), Some(1)));
+        // With the table back, the retried event resumes the task and registers the asset.
+        sqlx::query("alter table asset_event_offline rename to asset_event")
+            .execute(pool)
+            .await
+            .expect("restore events");
+        dispatch_event(pool, 1, &json!({"n": 1}), None, None).await;
+        let state: (String, Option<i32>) =
+            sqlx::query_as("select state, trigger_id from task_instance where id = $1::uuid")
+                .bind(ti)
+                .fetch_one(pool)
+                .await
+                .expect("task instance");
+        assert_eq!(state, ("scheduled".to_string(), None));
+        let events: i64 = sqlx::query_scalar("select count(*) from asset_event")
+            .fetch_one(pool)
+            .await
+            .expect("events");
+        assert_eq!(events, 1);
     }
 
     #[test]
