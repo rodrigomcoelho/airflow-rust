@@ -147,31 +147,36 @@ wait_exit 30
 code=0; wait "$WORKER_PID" || code=$?
 [ "$code" = "0" ] || { echo "a drained warm shutdown did not exit 0" >&2; exit 1; }
 
-# 4. Second signal: cold shutdown signals the task (on_kill), cleans up and exits 143.
-rm -f "$ON_KILL"
-start_worker
-trigger_run warm_shutdown_kill kill_1
-wait_state warm_shutdown_kill kill_1 running
-started=$(date +%s)
-kill -TERM "$WORKER_PID"
-sleep 0.5
-kill -TERM "$WORKER_PID"
-wait_exit 30
-elapsed=$(( $(date +%s) - started ))
-code=0; wait "$WORKER_PID" || code=$?
-[ "$code" = "143" ] || { echo "the second SIGTERM did not end in a cold shutdown (143)" >&2; exit 1; }
-[ -s "$ON_KILL" ] || { echo "on_kill did not run on the cold shutdown" >&2; exit 1; }
-[ "$elapsed" -lt 20 ] || { echo "cold shutdown took ${elapsed}s with a 5s cleanup budget" >&2; exit 1; }
+# 4/5. Cold shutdowns, repeated (`WARM_SHUTDOWN_COLD_REPEAT`, default 1): the second SIGTERM
+# must exit 143 and SIGQUIT 131 every time, never 0 from a main that returned before the signal
+# thread finished stopping the zygotes.
+for repeat in $(seq 1 "${WARM_SHUTDOWN_COLD_REPEAT:-1}"); do
+  # 4. Second signal: cold shutdown signals the task (on_kill), cleans up and exits 143.
+  rm -f "$ON_KILL"
+  start_worker
+  trigger_run warm_shutdown_kill "kill_term_${repeat}"
+  wait_state warm_shutdown_kill "kill_term_${repeat}" running
+  started=$(date +%s)
+  kill -TERM "$WORKER_PID"
+  sleep 0.5
+  kill -TERM "$WORKER_PID"
+  wait_exit 30
+  elapsed=$(( $(date +%s) - started ))
+  code=0; wait "$WORKER_PID" || code=$?
+  [ "$code" = "143" ] || { echo "the second SIGTERM did not end in a cold shutdown (143), got $code" >&2; exit 1; }
+  [ -s "$ON_KILL" ] || { echo "on_kill did not run on the cold shutdown" >&2; exit 1; }
+  [ "$elapsed" -lt 20 ] || { echo "cold shutdown took ${elapsed}s with a 5s cleanup budget" >&2; exit 1; }
 
-# 5. SIGQUIT is the cold shutdown directly.
-rm -f "$ON_KILL"
-start_worker
-trigger_run warm_shutdown_kill kill_2
-wait_state warm_shutdown_kill kill_2 running
-kill -QUIT "$WORKER_PID"
-wait_exit 30
-code=0; wait "$WORKER_PID" || code=$?
-[ "$code" = "131" ] || { echo "SIGQUIT shutdown did not exit 131" >&2; exit 1; }
-[ -s "$ON_KILL" ] || { echo "on_kill did not run on SIGQUIT" >&2; exit 1; }
+  # 5. SIGQUIT is the cold shutdown directly.
+  rm -f "$ON_KILL"
+  start_worker
+  trigger_run warm_shutdown_kill "kill_quit_${repeat}"
+  wait_state warm_shutdown_kill "kill_quit_${repeat}" running
+  kill -QUIT "$WORKER_PID"
+  wait_exit 30
+  code=0; wait "$WORKER_PID" || code=$?
+  [ "$code" = "131" ] || { echo "SIGQUIT shutdown did not exit 131, got $code" >&2; exit 1; }
+  [ -s "$ON_KILL" ] || { echo "on_kill did not run on SIGQUIT" >&2; exit 1; }
+done
 
 echo "WARM SHUTDOWN MATCHES"

@@ -257,9 +257,11 @@ fn main() {
         None => println!("airflow-worker: native Rust task supervisor selected"),
     }
     let shutdown_signal = Arc::new(AtomicI32::new(0));
+    let cold_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if let Some(pipe) = signal_pipe {
         let runtime = Arc::clone(&runtime);
         let shutdown_signal = Arc::clone(&shutdown_signal);
+        let cold_started = Arc::clone(&cold_started);
         std::thread::spawn(move || {
             use std::io::Read as _;
             let mut file = std::fs::File::from(pipe);
@@ -278,6 +280,7 @@ fn main() {
                     }
                     ShutdownAction::Cold => {
                         eprintln!("airflow-worker: received signal {signal}; cold shutdown");
+                        cold_started.store(true, Ordering::Release);
                         runtime.shutdown();
                         std::process::exit(128 + signal);
                     }
@@ -297,6 +300,13 @@ fn main() {
     }
     for slot in slots {
         let _ = slot.join();
+    }
+    if cold_started.load(Ordering::Acquire) {
+        // The signal thread owns the exit status of a cold shutdown (128+signal): the killed
+        // slots return early, and main must not race it with an EX_OK exit.
+        loop {
+            std::thread::park();
+        }
     }
     // Only a shutdown signal makes every slot return. A warm shutdown has drained them, so the
     // idle zygotes can stop now and the worker leaves like Celery (EX_OK).
