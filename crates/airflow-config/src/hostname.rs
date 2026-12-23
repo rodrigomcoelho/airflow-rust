@@ -167,7 +167,7 @@ fn python_callable(path: &str) -> Result<String, String> {
     );
     // `settings.prepare_syspath_for_config_and_plugins`: a callable usually lives in the
     // Airflow config folder or in the plugins folder.
-    let mut paths = vec![crate::airflow_home().join("config")];
+    let mut paths = vec![std::path::PathBuf::from(crate::airflow_home()).join("config")];
     if let Some(plugins) = crate::get("core", "plugins_folder") {
         paths.push(std::path::PathBuf::from(plugins));
     }
