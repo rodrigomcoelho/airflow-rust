@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# DP-09/DP-10/DP-03 configuration A/B: with [core] Dag defaults changed in airflow.cfg, a Dag with
+# owner_links, a Dag at its non-backfill run limit and two bundles, the 3.4.1 dag-processor and the
+# native one write the same `dag`, `dag_owner_attributes` and `dag_bundle` rows; a processor
+# started with --bundle-name leaves the other bundle's Dags, import errors and stale marks alone;
+# and an unknown --bundle-name is refused like the reference CLI.
+set -euo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
+
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
+WORK="$(pwd)/harness/dagproc"
+CFG="config/airflow.cfg"
+SAVED="$WORK/config-options-airflow.cfg"
+EXTRA="config/config_options_dags"
+WANT="'config_options_owner_links','config_options_run_limit','config_options_extra','config_options_stale'"
+TMP="$(mktemp -d "$WORK/.config-options.XXXXXX")"
+ROOTS=""
+NATIVE_PID=""
+
+psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
+
+wait_for() {
+  local sql="$1" expected="$2" timeout="${3:-300}" got=""
+  for _ in $(seq 1 "$timeout"); do
+    got="$(psql_q "$sql")"
+    [ "$got" = "$expected" ] && return 0
+    sleep 1
+  done
+  echo "TIMEOUT waiting for $expected, got: ${got:-<empty>} ($sql)" >&2
+  return 1
+}
+
+cleanup() {
+  if [ -n "$NATIVE_PID" ]; then kill "$NATIVE_PID" 2>/dev/null || true; fi
+  kill_own target/debug/airflow-dagproc
+  if [ -f "$SAVED" ]; then cp "$SAVED" "$CFG"; fi
+  if [ -n "$ROOTS" ]; then rm -rf "$ROOTS"; fi
+  rm -rf "$EXTRA" "$TMP"
+  rm -f dags/config_options.py dags/config_options_broken.py dags/config_options_stale.py
+  $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+# ---- the configuration and the fixture Dags ------------------------------------------------
+[ -f "$SAVED" ] || cp "$CFG" "$SAVED"
+.venv/bin/python - "$CFG" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+
+
+def set_core(key, value):
+    global text
+    text, count = re.subn(rf"(?m)^{key} = .*$", f"{key} = {value}", text, count=1)
+    assert count == 1, key
+
+
+set_core("max_active_tasks_per_dag", "3")
+set_core("max_active_runs_per_dag", "1")
+set_core("max_consecutive_failed_dag_runs_per_dag", "2")
+old = """dag_bundle_config_list = [
+        {
+            "name": "dags-folder",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {}
+        }
+    ]"""
+new = """dag_bundle_config_list = [
+        {
+            "name": "dags-folder",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {}
+        },
+        {
+            "name": "config-options",
+            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+            "kwargs": {"path": "/opt/airflow/config/config_options_dags"}
+        }
+    ]"""
+assert old in text, "dag_bundle_config_list default block not found"
+text = text.replace(old, new)
+open(path, "w").write(text)
+PY
+
+cat > dags/config_options.py <<'PY'
+from datetime import datetime
+
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import DAG
+
+with DAG(
+    dag_id="config_options_owner_links",
+    schedule=None,
+    start_date=datetime(2026, 1, 1),
+    owner_links={"alice": "https://alice.example", "bob": "https://bob.example"},
+):
+    EmptyOperator(task_id="probe")
+
+# No max_active_runs: the [core] default (1) applies.
+with DAG(
+    dag_id="config_options_run_limit",
+    schedule="@daily",
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+):
+    EmptyOperator(task_id="probe")
+PY
+cat > dags/config_options_broken.py <<'PY'
+this is not python
+PY
+write_stale() {
+  cat > dags/config_options_stale.py <<'PY'
+from airflow.sdk import DAG
+
+with DAG(dag_id="config_options_stale", schedule=None):
+    pass
+PY
+}
+write_stale
+mkdir -p "$EXTRA"
+cat > "$EXTRA/extra.py" <<'PY'
+from airflow.sdk import DAG
+
+with DAG(dag_id="config_options_extra", schedule=None):
+    pass
+PY
+cat > "$EXTRA/broken.py" <<'PY'
+this is not python
+PY
+
+# ---- dumps ----------------------------------------------------------------------------------
+dump_rows() {
+  psql_q "select coalesce(json_agg(t order by dag_id), '[]')::text from (select * from dag where dag_id in ($WANT)) t" > "$1-dag.json"
+  psql_q "select coalesce(json_agg(json_build_object('dag_id', dag_id, 'owner', owner, 'link', link) order by dag_id, owner), '[]')::text from dag_owner_attributes where dag_id in ($WANT)" > "$1-owner.json"
+  psql_q "select coalesce(json_agg(json_build_object('name', name, 'active', active) order by name), '[]')::text from dag_bundle" > "$1-bundle.json"
+}
+
+dump_scope() {
+  psql_q "select json_build_object(
+    'bundles', (select json_agg(json_build_object('name', name, 'active', active) order by name) from dag_bundle),
+    'extra_dags', (select json_agg(json_build_object('dag_id', dag_id, 'is_stale', is_stale) order by dag_id) from dag where bundle_name = 'config-options'),
+    'extra_errors', (select count(*) from import_error where bundle_name = 'config-options'),
+    'main_stale', (select is_stale from dag where dag_id = 'config_options_stale'),
+    'main_errors', (select count(*) from import_error where bundle_name = 'dags-folder')
+  )::text" > "$1"
+}
+
+# ---- reference run --------------------------------------------------------------------------
+sh scripts/db-reset.sh >/dev/null
+wait_for "select count(*) from dag where dag_id in ($WANT) and last_parsed_time is not null and not is_stale" 4 "${DAGPROC_REFERENCE_WAIT:-600}"
+wait_for "select count(*) from import_error where filename in ('config_options_broken.py', 'broken')" 2 300
+
+# One active run reaches the [core] max_active_runs (1): re-parse and the flag is set.
+psql_q "insert into dag_run (dag_id, run_id, state, run_type, logical_date, run_after) \
+        values ('config_options_run_limit', 'limit-run', 'running', 'scheduled', now(), now())" >/dev/null
+touch dags/config_options.py
+wait_for "select exceeds_max_non_backfill from dag where dag_id = 'config_options_run_limit'" t 300
+
+# The stale mark of a Dag the scoped processor does not parse must survive it.
+rm dags/config_options_stale.py
+wait_for "select is_stale from dag where dag_id = 'config_options_stale'" t 300
+# A reset makes new Dag rows: put the pause flag every side would own back to one value.
+psql_q "update dag set is_paused = false" >/dev/null
+dump_rows "$TMP/reference"
+
+$COMPOSE stop airflow-dag-processor >/dev/null
+$COMPOSE run --rm -T --no-deps airflow-dag-processor dag-processor --num-runs 1 --bundle-name config-options \
+  > "$TMP/reference-scope.log" 2>&1
+dump_scope "$TMP/reference-scope.json"
+$COMPOSE start airflow-dag-processor >/dev/null
+
+# ---- native run -----------------------------------------------------------------------------
+sh scripts/db-reset.sh >/dev/null
+$COMPOSE stop airflow-dag-processor >/dev/null
+write_stale
+psql_q "insert into dag_run (dag_id, run_id, state, run_type, logical_date, run_after) \
+        values ('config_options_run_limit', 'limit-run', 'running', 'scheduled', now(), now())" >/dev/null
+ROOTS="$(mktemp -d "$WORK/.roots.XXXXXX")"
+ROOTS_MAP="$(sh harness/lib/dagproc-roots.sh "$ROOTS")"
+CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $TMP:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py"
+native() {
+  RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
+  RUST_DAGPROC_CHILD="$CHILD" \
+  RUST_DAGPROC_WORKDIR="$TMP" \
+  RUST_DAGPROC_CHILD_WORK=/work \
+  AIRFLOW_CONFIG="$PWD/$CFG" \
+    target/debug/airflow-dagproc "$@"
+}
+
+native > "$TMP/native.log" 2>&1 &
+NATIVE_PID=$!
+wait_for "select count(*) from dag where dag_id in ($WANT) and last_parsed_time is not null and not is_stale" 4 600
+wait_for "select exceeds_max_non_backfill from dag where dag_id = 'config_options_run_limit'" t 300
+rm dags/config_options_stale.py
+wait_for "select is_stale from dag where dag_id = 'config_options_stale'" t 300
+psql_q "update dag set is_paused = false" >/dev/null
+dump_rows "$TMP/native"
+kill "$NATIVE_PID" 2>/dev/null || true
+wait "$NATIVE_PID" 2>/dev/null || true
+NATIVE_PID=""
+
+native --bundle-name config-options > "$TMP/native-scope.log" 2>&1 &
+NATIVE_PID=$!
+for _ in $(seq 1 300); do
+  grep -q "file(s) parsed in" "$TMP/native-scope.log" 2>/dev/null && break
+  kill -0 "$NATIVE_PID" 2>/dev/null || { tail -30 "$TMP/native-scope.log" >&2; exit 1; }
+  sleep 1
+done
+grep -q "file(s) parsed in" "$TMP/native-scope.log" || {
+  echo "the scoped native processor did not finish a pass" >&2
+  tail -30 "$TMP/native-scope.log" >&2
+  exit 1
+}
+dump_scope "$TMP/native-scope.json"
+kill "$NATIVE_PID" 2>/dev/null || true
+wait "$NATIVE_PID" 2>/dev/null || true
+NATIVE_PID=""
+
+# ---- unknown bundle name: both refuse before parsing -----------------------------------------
+if $COMPOSE run --rm -T --no-deps airflow-dag-processor dag-processor --bundle-name does-not-exist \
+  > "$TMP/reference-unknown.log" 2>&1; then
+  echo "the reference dag-processor accepted an unknown bundle name" >&2
+  exit 1
+fi
+grep -q "Bundles not found: does-not-exist" "$TMP/reference-unknown.log"
+if native --bundle-name does-not-exist > "$TMP/native-unknown.log" 2>&1; then
+  echo "the native dag-processor accepted an unknown bundle name" >&2
+  exit 1
+fi
+grep -q "Bundles not found: does-not-exist" "$TMP/native-unknown.log"
+
+# A wrong integer default stops the service with the option name (3.4.1 raises from conf.getint).
+if AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG=abc native --num-runs 1 > "$TMP/native-invalid.log" 2>&1; then
+  echo "the native dag-processor accepted max_active_runs_per_dag = abc" >&2
+  exit 1
+fi
+grep -q "max_active_runs_per_dag" "$TMP/native-invalid.log"
+
+# ---- compare --------------------------------------------------------------------------------
+.venv/bin/python - "$TMP" <<'PY'
+import json
+import sys
+
+tmp = sys.argv[1]
+# Columns another process owns or that depend on the wall clock and the bundle version.
+MASK = {
+    "last_parsed_time", "last_parse_duration", "bundle_version", "deadline",
+    "next_dagrun", "next_dagrun_data_interval_start", "next_dagrun_data_interval_end",
+    "next_dagrun_create_after", "next_dagrun_partition_key", "next_dagrun_partition_date",
+}
+failures = []
+
+
+def load(name):
+    return json.load(open(f"{tmp}/{name}"))
+
+
+def masked(rows):
+    return [{key: (None if key in MASK else value) for key, value in row.items()} for row in rows]
+
+
+for part in ("dag", "owner"):
+    reference = load(f"reference-{part}.json")
+    native = load(f"native-{part}.json")
+    if part == "dag":
+        reference, native = masked(reference), masked(native)
+    if reference != native:
+        failures.append(f"{part}: {reference} != {native}")
+for part in ("bundle",):
+    reference = load(f"reference-{part}.json")
+    native = load(f"native-{part}.json")
+    if reference != native:
+        failures.append(f"{part}: {reference} != {native}")
+
+reference = json.load(open(f"{tmp}/reference-scope.json"))
+native = json.load(open(f"{tmp}/native-scope.json"))
+if reference != native:
+    failures.append(f"scope: {reference} != {native}")
+for name in ("config-options", "dags-folder"):
+    if {"name": name, "active": True} not in native["bundles"]:
+        failures.append(f"scope bundle {name} is not active: {native['bundles']}")
+if native["extra_errors"] != 1 or native["main_errors"] < 1:
+    failures.append(f"scope import errors: {native}")
+if native["main_stale"] is not True:
+    failures.append(f"scope stale mark: {native}")
+
+for failure in failures:
+    print(f"FAIL {failure}")
+print("config options: dag, dag_owner_attributes, dag_bundle and bundle scope match 3.4.1")
+sys.exit(1 if failures else 0)
+PY

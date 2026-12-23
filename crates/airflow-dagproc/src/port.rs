@@ -197,6 +197,47 @@ fn number(section: &str, key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+/// `validate_dag_bundle_arg` (`utils/cli.py:816-822`): every `--bundle-name` must be a configured
+/// bundle; 3.4.1 exits with `Bundles not found: <names>`. An unreadable list is left to the child,
+/// which reports its own configuration error.
+fn validate_bundle_names(names: &[String]) -> Result<(), Error> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let Some(raw) = airflow_config::get("dag_processor", "dag_bundle_config_list") else {
+        return Ok(());
+    };
+    let unknown = unknown_bundle_names(names, &raw);
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Config(format!(
+            "Bundles not found: {}",
+            unknown.join(", ")
+        )))
+    }
+}
+
+fn unknown_bundle_names(names: &[String], raw: &str) -> Vec<String> {
+    let parsed = serde_json::from_str::<Value>(raw)
+        .or_else(|_| serde_json::from_str::<Value>(&raw.replace("{{", "{").replace("}}", "}")));
+    let Ok(Value::Array(items)) = parsed else {
+        return Vec::new();
+    };
+    let known: HashSet<&str> = items
+        .iter()
+        .filter_map(|item| item.get("name")?.as_str())
+        .collect();
+    let mut unknown: Vec<String> = names
+        .iter()
+        .filter(|name| !known.contains(name.as_str()))
+        .cloned()
+        .collect();
+    unknown.sort();
+    unknown.dedup();
+    unknown
+}
+
 /// Make `path` a directory this process owns and only it can write. The work directory lives
 /// under a shared temp root by default (`/tmp/airflow-dagproc`), so a directory (or symlink)
 /// planted by another local user must be refused: the manifests and result files read back from it
@@ -254,6 +295,8 @@ pub enum Error {
     Write(airflow_serialized::WriteError),
     DagWrite(airflow_dagrow::WriteError),
     DagRow(airflow_dagrow::ProjectError),
+    /// A configuration value or CLI bundle name the service cannot start with.
+    Config(String),
 }
 
 impl std::fmt::Display for Error {
@@ -266,6 +309,7 @@ impl std::fmt::Display for Error {
             Error::Write(err) => write!(formatter, "{err}"),
             Error::DagWrite(err) => write!(formatter, "{err}"),
             Error::DagRow(err) => write!(formatter, "projection failed: {err:?}"),
+            Error::Config(message) => write!(formatter, "{message}"),
         }
     }
 }
@@ -278,7 +322,7 @@ impl std::error::Error for Error {
             Error::Write(err) => Some(err),
             Error::DagWrite(err) => Some(err),
             Error::DagRow(err) => Some(err),
-            Error::Child(_) | Error::Json(_) => None,
+            Error::Child(_) | Error::Json(_) | Error::Config(_) => None,
         }
     }
 }
@@ -396,6 +440,36 @@ fn dag_relative(dag: &ParsedDag, result: &ParsedFile) -> String {
         .as_str()
         .map(str::to_string)
         .unwrap_or_else(|| result.relative.clone())
+}
+
+/// Active (queued/running, non-backfill) runs per Dag, in one grouped statement for the file.
+async fn active_run_counts(
+    tx: &mut Transaction<'_, Postgres>,
+    dags: &[ParsedDag],
+) -> Result<HashMap<String, i64>, sqlx::Error> {
+    let dag_ids: Vec<&str> = dags.iter().map(|dag| dag.dag_id.as_str()).collect();
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "select dag_id, count(*) from dag_run \
+         where dag_id = any($1) and state in ('running', 'queued') and run_type <> 'backfill' \
+         group by dag_id",
+    )
+    .bind(&dag_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+fn owner_links(dag: &ParsedDag) -> Vec<(String, String)> {
+    dag.data["dag"]
+        .get("owner_links")
+        .and_then(Value::as_object)
+        .map(|links| {
+            links
+                .iter()
+                .filter_map(|(owner, link)| Some((owner.clone(), link.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `[database] max_db_retries` (`utils/retries.py:35`): total attempts of one write, not retries
@@ -1458,6 +1532,10 @@ pub struct DagProcessor {
 
 impl DagProcessor {
     pub async fn start(config: Config) -> Result<Self, Error> {
+        // A wrong `[core]` integer or an unknown `--bundle-name` stops the service before any job
+        // row is written, like the 3.4.1 CLI and `conf.getint`.
+        airflow_dagrow::validate_config().map_err(|err| Error::Config(err.to_string()))?;
+        validate_bundle_names(&config.bundle_names)?;
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| Error::Database(sqlx::Error::PoolClosed))?;
@@ -1831,21 +1909,19 @@ impl DagProcessor {
                 actions += 1;
             }
         }
-        if due.is_empty() {
-            return Ok(PassOutcome {
-                actions,
-                periodic_pending: false,
-            });
+        if !due.is_empty() {
+            println!("airflow-dagproc: parsing {} file(s)", due.len());
+            let started = std::time::Instant::now();
+            let parsed = self.parse_batch(&due, "parse", Some(&live)).await?;
+            actions += parsed.len();
+            println!(
+                "airflow-dagproc: {} file(s) parsed in {:.1}s",
+                parsed.len(),
+                started.elapsed().as_secs_f64()
+            );
         }
-        println!("airflow-dagproc: parsing {} file(s)", due.len());
-        let started = std::time::Instant::now();
-        let parsed = self.parse_batch(&due, "parse", Some(&live)).await?;
-        actions += parsed.len();
-        println!(
-            "airflow-dagproc: {} file(s) parsed in {:.1}s",
-            parsed.len(),
-            started.elapsed().as_secs_f64()
-        );
+        // The stale-Dag scan runs in legacy mode too (`cleanup_stale`).
+        actions += self.cleanup_stale(specs).await?;
         Ok(PassOutcome {
             actions,
             periodic_pending: false,
@@ -2642,6 +2718,10 @@ impl DagProcessor {
         let relative = result.relative.clone();
         let has_import_errors = !result.import_errors.is_empty();
         let mut tx = pool.begin().await?;
+        // One grouped count for the whole file instead of one statement per Dag: 3.4.1 reads the
+        // counts through `DagRun.active_runs_of_dags`, grouped by dag_id (`_RunInfo.calculate`,
+        // `collection.py:171-206`).
+        let active_runs = active_run_counts(&mut tx, &result.dags).await?;
         let mut tag_rows: Vec<(String, Vec<String>)> = Vec::with_capacity(result.dags.len());
         let mut written: Vec<&ParsedDag> = Vec::with_capacity(result.dags.len());
         let mut errors: Vec<(String, String)> = result
@@ -2654,8 +2734,15 @@ impl DagProcessor {
             let outcome = if capture {
                 counts.savepoints += 1;
                 let mut savepoint = tx.begin().await?;
-                match Self::write_one_dag(&mut savepoint, dag, result, config, has_import_errors)
-                    .await
+                match Self::write_one_dag(
+                    &mut savepoint,
+                    dag,
+                    result,
+                    config,
+                    has_import_errors,
+                    &active_runs,
+                )
+                .await
                 {
                     Ok(tags) => {
                         savepoint.commit().await?;
@@ -2670,7 +2757,15 @@ impl DagProcessor {
                     }
                 }
             } else {
-                Self::write_one_dag(&mut tx, dag, result, config, has_import_errors).await
+                Self::write_one_dag(
+                    &mut tx,
+                    dag,
+                    result,
+                    config,
+                    has_import_errors,
+                    &active_runs,
+                )
+                .await
             };
             match outcome {
                 Ok(tags) => {
@@ -2689,6 +2784,12 @@ impl DagProcessor {
         }
         // Two statements for every tag of the file instead of two per Dag.
         airflow_dagrow::sync_tags_many(&mut tx, &tag_rows).await?;
+        // One statement for the owner links of the whole file, touching only rows that differ.
+        let owner_rows: Vec<(String, Vec<(String, String)>)> = written
+            .iter()
+            .map(|dag| (dag.dag_id.clone(), owner_links(dag)))
+            .collect();
+        airflow_dagrow::sync_owner_links_many(&mut tx, &owner_rows).await?;
         // `AssetModelOperation` and `update_dag_asset_expression` run after every Dag row of the
         // file, in the same transaction (`serialization/definitions/dag.py:257-276`). Only the
         // Dags that were written: a rolled-back Dag must not leave asset, reference or watcher
@@ -2777,6 +2878,7 @@ impl DagProcessor {
         result: &ParsedFile,
         config: &Config,
         has_import_errors: bool,
+        active_runs: &HashMap<String, i64>,
     ) -> Result<Vec<String>, Error> {
         let row = airflow_dagrow::project(&dag.data).map_err(Error::DagRow)?;
         let dag_fileloc = dag.data["dag"]["fileloc"]
@@ -2784,17 +2886,10 @@ impl DagProcessor {
             .map(str::to_string)
             .unwrap_or_else(|| result.fileloc.clone());
         let dag_relative_loc = dag_relative(dag, result);
-        // `_RunInfo.calculate` + `dm.exceeds_max_non_backfill = num_active_runs >=
-        // dm.max_active_runs` (`collection.py:172-206,834`); a Dag whose timetable cannot be
-        // scheduled counts no active runs.
-        let active_runs: i64 = if row.timetable_periodic || row.timetable_asset_gated {
-            sqlx::query_scalar(
-                "select count(*) from dag_run where dag_id = $1 and state in ('running', 'queued') \
-                 and run_type <> 'backfill'",
-            )
-            .bind(&dag.dag_id)
-            .fetch_one(&mut **tx)
-            .await?
+        // `dm.exceeds_max_non_backfill = num_active_runs >= dm.max_active_runs`
+        // (`collection.py:834`); a Dag whose timetable cannot be scheduled counts no active runs.
+        let active_runs = if row.timetable_periodic || row.timetable_asset_gated {
+            active_runs.get(&dag.dag_id).copied().unwrap_or(0)
         } else {
             0
         };
@@ -2813,17 +2908,6 @@ impl DagProcessor {
             next: None,
         };
         airflow_dagrow::upsert_dag(tx, &dag.dag_id, &row, &facts).await?;
-        let owner_links: Vec<(String, String)> = dag.data["dag"]
-            .get("owner_links")
-            .and_then(Value::as_object)
-            .map(|links| {
-                links
-                    .iter()
-                    .filter_map(|(owner, link)| Some((owner.clone(), link.as_str()?.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default();
-        airflow_dagrow::sync_owner_links(tx, &dag.dag_id, &owner_links).await?;
         let tags: Vec<String> = dag.data["dag"]["tags"]
             .as_array()
             .map(|tags| {
@@ -3810,13 +3894,17 @@ done
     }
 
     fn fixture_file(count: usize) -> ParsedFile {
+        file_from(fixture_dags(count))
+    }
+
+    fn file_from(dags: Vec<(String, Value)>) -> ParsedFile {
         ParsedFile {
             fileloc: "/dags/fixture.py".to_string(),
             relative: "fixture.py".to_string(),
             bundle_name: "dags-folder".to_string(),
             source_code: Some("print('fixture')\n".to_string()),
             parsed_definitions: Vec::new(),
-            dags: fixture_dags(count)
+            dags: dags
                 .into_iter()
                 .map(|(dag_id, data)| ParsedDag {
                     dag_id,
@@ -3830,6 +3918,26 @@ done
             duration: Some(0.1),
             warnings: Vec::new(),
         }
+    }
+
+    /// Whole fixture documents chosen by dag id, with the file coordinates of this file.
+    fn fixture_named(ids: &[&str]) -> Vec<(String, Value)> {
+        let entries: Vec<Value> = serde_json::from_str(include_str!(
+            "../../airflow-dagrow/tests/fixtures/serialized.json"
+        ))
+        .expect("serialized fixture");
+        ids.iter()
+            .map(|id| {
+                let entry = entries
+                    .iter()
+                    .find(|entry| entry["dag_id"].as_str() == Some(*id))
+                    .unwrap_or_else(|| panic!("fixture dag {id}"));
+                let mut data = entry["data"].clone();
+                data["dag"]["fileloc"] = json!("/dags/fixture.py");
+                data["dag"]["relative_fileloc"] = json!("fixture.py");
+                ((*id).to_string(), data)
+            })
+            .collect()
     }
 
     async fn seed_bundles(pool: &PgPool) {
@@ -4428,5 +4536,292 @@ done
         assert!(retries.pending(&key));
         retries.succeeded(&key);
         assert!(!retries.pending(&key));
+    }
+
+    #[test]
+    fn an_unknown_bundle_name_is_reported_like_the_cli() {
+        let raw = r#"[{"name": "a", "classpath": "x"}]"#;
+        assert!(unknown_bundle_names(&["a".to_string()], raw).is_empty());
+        assert_eq!(
+            unknown_bundle_names(&["b".to_string(), "a".to_string(), "b".to_string()], raw),
+            vec!["b".to_string()]
+        );
+        // The double-brace form of the shipped default is parsed too.
+        assert_eq!(
+            unknown_bundle_names(&["a".to_string()], r#"[{{"name": "a"}}]"#),
+            Vec::<String>::new()
+        );
+    }
+
+    /// One active Dag run, of any type.
+    async fn insert_run(pool: &PgPool, dag_id: &str, run_id: &str, state: &str, run_type: &str) {
+        sqlx::query(
+            "insert into dag_run (dag_id, run_id, state, run_type, logical_date, run_after) \
+             values ($1, $2, $3, $4, now(), now())",
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(state)
+        .bind(run_type)
+        .execute(pool)
+        .await
+        .expect("dag run");
+    }
+
+    /// `(owner, link, ctid)`: the ctid proves whether a row was touched.
+    async fn owner_rows(pool: &PgPool) -> Vec<(String, String, String)> {
+        sqlx::query_as("select owner, link, ctid::text from dag_owner_attributes order by owner")
+            .fetch_all(pool)
+            .await
+            .expect("owner rows")
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn exceeds_max_non_backfill_counts_active_non_backfill_runs() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let mut file = file_from(fixture_named(&[
+            "example_bash_operator",
+            "example_branch_datetime_operator",
+            "canary",
+        ]));
+        for index in 0..2 {
+            file.dags[index].data["dag"]["max_active_runs"] = json!(2);
+        }
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        processor.persist(&file).await.expect("first parse");
+
+        // below the limit
+        insert_run(
+            &pool,
+            "example_bash_operator",
+            "below",
+            "running",
+            "scheduled",
+        )
+        .await;
+        // at the limit: one running and one queued
+        insert_run(
+            &pool,
+            "example_branch_datetime_operator",
+            "at-1",
+            "running",
+            "scheduled",
+        )
+        .await;
+        insert_run(
+            &pool,
+            "example_branch_datetime_operator",
+            "at-2",
+            "queued",
+            "scheduled",
+        )
+        .await;
+        // a timetable that cannot be scheduled counts nothing, whatever runs exist
+        insert_run(&pool, "canary", "cannot-1", "running", "scheduled").await;
+        insert_run(&pool, "canary", "cannot-2", "running", "scheduled").await;
+        processor.persist(&file).await.expect("second parse");
+
+        let flags: HashMap<String, bool> =
+            sqlx::query_as::<_, (String, bool)>("select dag_id, exceeds_max_non_backfill from dag")
+                .fetch_all(&pool)
+                .await
+                .expect("flags")
+                .into_iter()
+                .collect();
+        assert!(!flags["example_bash_operator"], "one run is below two");
+        assert!(
+            flags["example_branch_datetime_operator"],
+            "two runs reach two"
+        );
+        assert!(
+            !flags["canary"],
+            "a non-schedulable timetable counts no runs"
+        );
+
+        // only backfill runs: excluded from the count, so below the limit again
+        sqlx::query("delete from dag_run where dag_id = 'example_branch_datetime_operator'")
+            .execute(&pool)
+            .await
+            .expect("clear runs");
+        insert_run(
+            &pool,
+            "example_branch_datetime_operator",
+            "backfill-1",
+            "running",
+            "backfill",
+        )
+        .await;
+        insert_run(
+            &pool,
+            "example_branch_datetime_operator",
+            "backfill-2",
+            "running",
+            "backfill",
+        )
+        .await;
+        processor.persist(&file).await.expect("third parse");
+        let exceeds: bool = sqlx::query_scalar(
+            "select exceeds_max_non_backfill from dag where dag_id = 'example_branch_datetime_operator'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("flag");
+        assert!(!exceeds, "backfill runs are not counted");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn owner_links_are_added_changed_removed_and_untouched_rows_are_kept() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let mut file = file_from(fixture_named(&["canary"]));
+        file.dags[0].data["dag"]["owner_links"] = json!({"alice": "https://a", "bob": "https://b"});
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        processor.persist(&file).await.expect("first parse");
+        let added = owner_rows(&pool).await;
+        assert_eq!(
+            added
+                .iter()
+                .map(|(owner, link, _)| (owner.as_str(), link.as_str()))
+                .collect::<Vec<_>>(),
+            [("alice", "https://a"), ("bob", "https://b")]
+        );
+
+        // changed link + new owner: only the changed and the new row are touched
+        file.dags[0].data["dag"]["owner_links"] =
+            json!({"alice": "https://a", "bob": "https://b2", "carol": "https://c"});
+        processor.persist(&file).await.expect("second parse");
+        let changed = owner_rows(&pool).await;
+        assert_eq!(
+            changed
+                .iter()
+                .map(|(owner, link, _)| (owner.as_str(), link.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("alice", "https://a"),
+                ("bob", "https://b2"),
+                ("carol", "https://c")
+            ]
+        );
+        assert_eq!(changed[0].2, added[0].2, "an unchanged link is not touched");
+
+        // removed owner: its row is deleted, the others stay untouched
+        file.dags[0].data["dag"]["owner_links"] =
+            json!({"alice": "https://a", "carol": "https://c"});
+        processor.persist(&file).await.expect("third parse");
+        let removed = owner_rows(&pool).await;
+        assert_eq!(
+            removed
+                .iter()
+                .map(|(owner, link, _)| (owner.as_str(), link.as_str()))
+                .collect::<Vec<_>>(),
+            [("alice", "https://a"), ("carol", "https://c")]
+        );
+        assert_eq!(removed[0].2, changed[0].2, "alice is still untouched");
+        assert_eq!(removed[1].2, changed[2].2, "carol is still untouched");
+
+        // unchanged links: no row is touched at all
+        processor.persist(&file).await.expect("fourth parse");
+        assert_eq!(owner_rows(&pool).await, removed);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_bundle_scoped_processor_leaves_the_other_bundles_alone() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        for name in ["b1", "b2"] {
+            sqlx::query(
+                "insert into dag_bundle (name, active, template_params) values ($1, true, '{}')",
+            )
+            .bind(name)
+            .execute(&pool)
+            .await
+            .expect("bundle");
+        }
+        // A Dag of the bundle the processor does not parse, old enough to be staled, plus its
+        // import error.
+        sqlx::query(
+            "insert into dag (dag_id, is_paused, is_stale, timetable_type, partition_mapper_info, \
+                              max_active_tasks, max_consecutive_failed_dag_runs, \
+                              has_task_concurrency_limits, bundle_name, relative_fileloc, \
+                              last_parsed_time) \
+             values ('other', false, false, 't', '{}'::json, 16, 0, false, 'b2', 'f.py', \
+                     now() - interval '1 hour')",
+        )
+        .execute(&pool)
+        .await
+        .expect("other dag");
+        sqlx::query(
+            "insert into import_error (timestamp, filename, stacktrace, bundle_name) \
+             values (now(), 'f.py', 'boom', 'b2')",
+        )
+        .execute(&pool)
+        .await
+        .expect("import error");
+
+        let root = self::scratch("bundle-name");
+        std::fs::create_dir_all(root.join("b1")).expect("b1 root");
+        std::fs::create_dir_all(root.join("b2")).expect("b2 root");
+        let worker = root.join("worker.sh");
+        std::fs::write(
+            &worker,
+            format!(
+                r#"#!/bin/sh
+printf '{{"ok":true,"ready":true}}\n'
+while IFS= read -r line; do
+  case "$line" in
+    *'"mode":"shutdown"'*) exit 0 ;;
+    *'"mode":"bundles"'*)
+      printf '{{"ok":true,"result":[{{"name":"b1","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle","kwargs":{{}},"path":"{root}/b1"}},{{"name":"b2","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle","kwargs":{{}},"path":"{root}/b2"}}]}}\n'
+      ;;
+  esac
+done
+"#,
+                root = root.display()
+            ),
+        )
+        .expect("worker");
+        let mut settings = config(
+            vec!["sh".to_string(), worker.to_string_lossy().to_string()],
+            5.0,
+        );
+        settings.bundle_names = vec!["b1".to_string()];
+        settings.workdir = root.to_string_lossy().to_string();
+        settings.child_work = settings.workdir.clone();
+        let mut processor = parse_processor_with_pool(settings, pool.clone());
+        processor.pass().await.expect("pass");
+        processor.workers.shutdown().await;
+
+        let active: Vec<(String, bool)> =
+            sqlx::query_as("select name, active from dag_bundle order by name")
+                .fetch_all(&pool)
+                .await
+                .expect("bundles");
+        assert_eq!(
+            active,
+            [("b1".to_string(), true), ("b2".to_string(), true)],
+            "the other bundle stays active"
+        );
+        let errors: i64 =
+            sqlx::query_scalar("select count(*) from import_error where bundle_name = 'b2'")
+                .fetch_one(&pool)
+                .await
+                .expect("errors");
+        assert_eq!(errors, 1, "the other bundle keeps its import errors");
+        let stale: bool = sqlx::query_scalar("select is_stale from dag where dag_id = 'other'")
+            .fetch_one(&pool)
+            .await
+            .expect("other dag");
+        assert!(!stale, "the other bundle's Dag is not staled");
+        let dags: i64 = sqlx::query_scalar("select count(*) from dag")
+            .fetch_one(&pool)
+            .await
+            .expect("dags");
+        assert_eq!(dags, 1, "the other bundle's Dag stays");
     }
 }

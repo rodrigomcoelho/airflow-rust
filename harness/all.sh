@@ -358,6 +358,7 @@ step "dagproc/write-errors" sh harness/dagproc/write-errors.sh
 step "dagproc/priority" priority_ab
 step "dagproc/callbacks" callbacks_ab
 step "dagproc/incremental" sh harness/dagproc/incremental.sh
+step "dagproc/config-options" sh harness/dagproc/config-options.sh
 step "scheduler/callbacks" scheduler_callbacks_ab
 step "scheduler/backfills" scheduler_backfills_ab
 step "scheduler/deadlines" scheduler_deadlines_ab

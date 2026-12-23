@@ -20,10 +20,41 @@ const DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS: i64 = 0;
 const DEFAULT_OWNER: &str = "airflow";
 
 /// A `[core]`/`[operators]` integer default, read at projection time so airflow.cfg applies.
-fn configured_int(section: &str, key: &str, fallback: i64) -> i64 {
-    airflow_config::get(section, key)
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(fallback)
+/// A value that is not an integer is an error naming the option: 3.4.1 raises
+/// `AirflowConfigException` from `conf.getint` instead of falling back to the default.
+fn configured_int(
+    section: &'static str,
+    key: &'static str,
+    fallback: i64,
+) -> Result<i64, ProjectError> {
+    match airflow_config::get(section, key) {
+        Some(value) => value
+            .trim()
+            .parse()
+            .map_err(|_| ProjectError::InvalidConfig(section, key)),
+        None => Ok(fallback),
+    }
+}
+
+/// Reads the `[core]` integer defaults once at service start, so a wrong value fails the service
+/// with its option name instead of being silently replaced by the built-in default.
+pub fn validate_config() -> Result<(), ProjectError> {
+    configured_int(
+        "core",
+        "max_active_tasks_per_dag",
+        DEFAULT_MAX_ACTIVE_TASKS_PER_DAG,
+    )?;
+    configured_int(
+        "core",
+        "max_active_runs_per_dag",
+        DEFAULT_MAX_ACTIVE_RUNS_PER_DAG,
+    )?;
+    configured_int(
+        "core",
+        "max_consecutive_failed_dag_runs_per_dag",
+        DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS,
+    )?;
+    Ok(())
 }
 
 /// Columns that are not a function of `serialized_dag.data`, or that need another table.
@@ -90,6 +121,8 @@ pub enum ProjectError {
     InvalidTimetable,
     /// An asset condition has an unknown `__type` or misses `name`/`uri`.
     InvalidAsset,
+    /// A `[core]` option is not an integer (`conf.getint` raises in 3.4.1).
+    InvalidConfig(&'static str, &'static str),
     /// Serialization of an already-built [`DagRow`] failed.
     Serialize,
 }
@@ -101,6 +134,9 @@ impl fmt::Display for ProjectError {
             Self::InvalidField(field) => write!(f, "invalid or missing `{field}`"),
             Self::InvalidTimetable => f.write_str("invalid timetable document"),
             Self::InvalidAsset => f.write_str("invalid asset condition"),
+            Self::InvalidConfig(section, key) => {
+                write!(f, "[{section}] {key} is not an integer")
+            }
             Self::Serialize => f.write_str("could not serialize the dag row"),
         }
     }
@@ -140,7 +176,7 @@ pub fn project(data: &Value) -> Result<DagRow, ProjectError> {
             "core",
             "max_active_tasks_per_dag",
             DEFAULT_MAX_ACTIVE_TASKS_PER_DAG,
-        ),
+        )?,
     )?;
     let max_active_runs = int_or(
         dag,
@@ -149,7 +185,7 @@ pub fn project(data: &Value) -> Result<DagRow, ProjectError> {
             "core",
             "max_active_runs_per_dag",
             DEFAULT_MAX_ACTIVE_RUNS_PER_DAG,
-        ),
+        )?,
     )?;
     let max_consecutive_failed_dag_runs = int_or(
         dag,
@@ -158,7 +194,7 @@ pub fn project(data: &Value) -> Result<DagRow, ProjectError> {
             "core",
             "max_consecutive_failed_dag_runs_per_dag",
             DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS,
-        ),
+        )?,
     )?;
 
     let allowed_run_types = allowed_run_types(dag)?;

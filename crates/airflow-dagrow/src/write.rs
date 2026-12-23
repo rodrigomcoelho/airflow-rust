@@ -243,24 +243,55 @@ pub async fn sync_tags_many(
     Ok(())
 }
 
-/// `_update_dag_owner_links` (`collection.py:239-253`): `dag_owner_attributes` mirrors the DAG's
-/// `owner_links` dict (a removal deletes the row, a change updates the link).
-pub async fn sync_owner_links(
+/// `_update_dag_owner_links` (`collection.py:239-253`) for every Dag of one file: one statement
+/// deletes removed owners, updates changed links and inserts new ones, so a Dag whose links did
+/// not change is not touched.
+pub async fn sync_owner_links_many(
     tx: &mut Transaction<'_, Postgres>,
-    dag_id: &str,
-    links: &[(String, String)],
-) -> Result<(), sqlx::Error> {
-    sqlx::query("delete from dag_owner_attributes where dag_id = $1")
-        .bind(dag_id)
-        .execute(&mut **tx)
-        .await?;
-    for (owner, link) in links {
-        sqlx::query("insert into dag_owner_attributes (dag_id, owner, link) values ($1, $2, $3)")
-            .bind(dag_id)
-            .bind(owner)
-            .bind(link)
-            .execute(&mut **tx)
-            .await?;
+    rows: &[(String, Vec<(String, String)>)],
+) -> Result<(), WriteError> {
+    if rows.is_empty() {
+        return Ok(());
     }
+    let dag_ids: Vec<&str> = rows.iter().map(|(dag_id, _)| dag_id.as_str()).collect();
+    let mut link_dags: Vec<&str> = Vec::new();
+    let mut owners: Vec<&str> = Vec::new();
+    let mut links: Vec<&str> = Vec::new();
+    for (dag_id, dag_links) in rows {
+        for (owner, link) in dag_links {
+            link_dags.push(dag_id);
+            owners.push(owner);
+            links.push(link);
+        }
+    }
+    sqlx::query(
+        r#"
+        with incoming(dag_id, owner, link) as (
+            select * from unnest($2::varchar[], $3::varchar[], $4::varchar[])
+        ),
+        removed as (
+            delete from dag_owner_attributes d
+             where d.dag_id = any($1)
+               and not exists (
+                   select 1 from incoming i where i.dag_id = d.dag_id and i.owner = d.owner)
+        ),
+        changed as (
+            update dag_owner_attributes d set link = i.link
+              from incoming i
+             where d.dag_id = i.dag_id and d.owner = i.owner and d.link <> i.link
+        )
+        insert into dag_owner_attributes (dag_id, owner, link)
+        select i.dag_id, i.owner, i.link from incoming i
+         where not exists (
+             select 1 from dag_owner_attributes d where d.dag_id = i.dag_id and d.owner = i.owner)
+        on conflict (dag_id, owner) do nothing
+        "#,
+    )
+    .bind(&dag_ids)
+    .bind(&link_dags)
+    .bind(&owners)
+    .bind(&links)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
