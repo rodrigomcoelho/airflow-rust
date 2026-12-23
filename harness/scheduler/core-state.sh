@@ -44,12 +44,13 @@ cleanup() {
   kill_own "target/debug/airflow-scheduler"
   kill_own "target/debug/airflow-execution"
   $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
-  rm -f dags/core_state.py
+  rm -f dags/core_state.py dags/core_state_edited.py
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
 cp harness/scheduler/fixtures/core_state.py dags/core_state.py
+cp harness/scheduler/fixtures/core_state_edited.py dags/core_state_edited.py
 
 wait_parsed() {
   local seen=""
@@ -99,12 +100,7 @@ wait_runs() {
 # A Dag edited between two runs: the second run must be scheduled from the newest stored
 # version (serialized_dag keeps one row per dag_version), never from an arbitrary row.
 edit_and_rerun() {
-  cat >> dags/core_state.py <<'DAG'
-
-with sc1_edited:
-    second = BashOperator(task_id="second", bash_command="true")
-    first >> second
-DAG
+  cp harness/scheduler/fixtures/core_state_edited_v2.py dags/core_state_edited.py
   local versions=""
   for _ in $(seq 1 150); do
     versions=$(psql_q "select count(*) from serialized_dag where dag_id = 'sc1_edited'")
