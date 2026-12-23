@@ -1,0 +1,133 @@
+# A/B harness against the original Airflow 3.4.1, one runner per group of steps, so that the
+# comparisons do not wait for each other. Start it for any branch:
+#
+#   gh workflow run parity-harness.yml --ref <branch> -f steps='^scheduler/ ^worker/queues$'
+#
+# Every word of `steps` is one job and one `harness/all.sh --only` pattern.
+name: Parity harness
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: Step patterns of harness/all.sh, separated by spaces (one job each)
+        required: true
+        default: ^scheduler/canary$
+  # Only a change of the workflow itself, as its own test.
+  pull_request:
+    paths:
+      - .github/workflows/parity-harness.yml
+      - harness/ci/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parity-harness-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# `shell: bash` runs with pipefail, so a failing suite is not hidden by `tee`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build the debug binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      steps: ${{ steps.steps.outputs.json }}
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Split the step patterns
+        id: steps
+        env:
+          STEPS: ${{ inputs.steps || '^scheduler/canary$ ^triggerer/run$ ^worker/queues$ ^dagproc/errors$' }}
+        run: echo "json=$(jq -cn --arg s "$STEPS" '$s | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup default 1.99.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: |
+          cargo build --locked --bin run-original-stack --bin airflow --bin airflow-scheduler \
+            --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc --bin airflow-execution
+          mkdir out
+          find target/debug -maxdepth 1 -type f -executable -exec cp {} out/ \;
+          # An archive keeps the executable bit, which the artifact upload drops.
+          tar -C out --zstd -cf binaries.tar.zst .
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harness-binaries
+          path: binaries.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+
+  harness:
+    name: A/B ${{ matrix.step }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        step: ${{ fromJSON(needs.build.outputs.steps) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: harness-binaries
+
+      - name: Unpack the binaries
+        run: |
+          mkdir -p target/debug
+          tar -C target/debug --zstd -xf binaries.tar.zst
+
+      # The harness calls its bash scripts with `sh`, which is bash on macOS and dash here.
+      - name: Make sh be bash
+        run: sudo ln -sf bash /bin/sh
+
+      - name: Start the reference stack
+        run: bash harness/ci/setup.sh
+
+      - name: Compare
+        env:
+          STEP: ${{ matrix.step }}
+        run: |
+          echo "tested commit: $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          bash harness/all.sh --only "$STEP" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Collect the logs
+        if: always()
+        run: |
+          mkdir -p harness-logs
+          docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml \
+            logs --no-color > harness-logs/reference-stack.log 2>&1 || true
+          find /tmp -maxdepth 1 -type f \( -name '*.txt' -o -name '*.log' -o -name '*.masked' \) \
+            -exec cp {} harness-logs/ \; 2>/dev/null || true
+          for log in harness-logs/suite-*.log; do
+            [ -f "$log" ] || continue
+            echo "::group::$log"; tail -60 "$log"; echo "::endgroup::"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: harness-logs-${{ strategy.job-index }}
+          path: harness-logs
+          retention-days: 7

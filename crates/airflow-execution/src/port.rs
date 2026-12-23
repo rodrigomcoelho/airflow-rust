@@ -273,6 +273,8 @@ pub async fn run_task_instance(
                (select bt.team_name from dag d2
                   left join dag_bundle_team bt on bt.dag_bundle_name = d2.bundle_name
                  where d2.dag_id = ti.dag_id) as team_name,
+               exists (select 1 from dagrun_asset_event dae where dae.dag_run_id = dr.id)
+                 as has_consumed_asset_events,
                d.owners
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -404,7 +406,9 @@ pub async fn run_task_instance(
             .await?;
 
     let mut dag_run = dag_run_json(&row)?;
-    if let Some(object) = dag_run.as_object_mut() {
+    if row.try_get::<bool, _>("has_consumed_asset_events")?
+        && let Some(object) = dag_run.as_object_mut()
+    {
         object.insert(
             "consumed_asset_events".to_string(),
             crate::asset_changes::consumed_asset_events(&mut tx, row.try_get("dag_run_id")?)

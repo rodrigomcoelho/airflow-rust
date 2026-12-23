@@ -1,11 +1,11 @@
 //! The `dag`/`import_error`/staleness writes the manager owns besides the per-document writes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use airflow_dagrow::NextRun;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 /// `DagModelOperation.deactivate_deleted_dags` (`manager.py:1054-1079`): a file that no longer
 /// exists marks its DAGs stale instead of deleting them.
@@ -104,56 +104,52 @@ fn file_finished_time(
 
 /// `_update_import_errors` (`collection.py:386-478`): clear errors of every parsed definition
 /// that has no error, upsert each error keyed by its own bundle-relative filename and flag the
-/// matching DAGs.
+/// matching DAGs. Batched for one file inside its transaction: one delete, one insert, one flag.
 pub async fn import_errors(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     bundle_name: &str,
     files_parsed: &[String],
     errors: &[(String, String)],
 ) -> sqlx::Result<()> {
-    let error_keys: HashSet<&str> = errors
-        .iter()
-        .map(|(filename, _)| filename.as_str())
-        .collect();
-    let clear: Vec<&String> = files_parsed
-        .iter()
-        .filter(|filename| !error_keys.contains(filename.as_str()))
-        .collect();
-    if !clear.is_empty() {
-        let names: Vec<&str> = clear.into_iter().map(String::as_str).collect();
+    let mut cleared: Vec<&str> = files_parsed.iter().map(String::as_str).collect();
+    cleared.extend(errors.iter().map(|(filename, _)| filename.as_str()));
+    if !cleared.is_empty() {
         sqlx::query("delete from import_error where bundle_name = $1 and filename = any($2)")
             .bind(bundle_name)
-            .bind(&names)
-            .execute(pool)
+            .bind(&cleared)
+            .execute(&mut **tx)
             .await?;
     }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    // A filename can only have one row: keep the last traceback, like the reference dict.
+    let mut last: HashMap<&str, &str> = HashMap::new();
     for (filename, stacktrace) in errors {
-        sqlx::query("delete from import_error where bundle_name = $1 and filename = $2")
-            .bind(bundle_name)
-            .bind(filename)
-            .execute(pool)
-            .await?;
-        sqlx::query(
-            r#"
-            insert into import_error (timestamp, filename, source_reference, bundle_name, stacktrace)
-            values (now(), $1, $2, $3, $4)
-            "#,
-        )
-        .bind(filename)
-        .bind(filename)
-        .bind(bundle_name)
-        .bind(stacktrace)
-        .execute(pool)
-        .await?;
-        sqlx::query(
-            "update dag set has_import_errors = true, is_stale = true \
-             where bundle_name = $1 and relative_fileloc = $2",
-        )
-        .bind(bundle_name)
-        .bind(filename)
-        .execute(pool)
-        .await?;
+        last.insert(filename.as_str(), stacktrace.as_str());
     }
+    let filenames: Vec<&str> = last.keys().copied().collect();
+    let stacktraces: Vec<&str> = last.values().copied().collect();
+    sqlx::query(
+        r#"
+        insert into import_error (timestamp, filename, source_reference, bundle_name, stacktrace)
+        select now(), v.filename, v.filename, $1, v.stacktrace
+          from unnest($2::text[], $3::text[]) as v(filename, stacktrace)
+        "#,
+    )
+    .bind(bundle_name)
+    .bind(&filenames)
+    .bind(&stacktraces)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "update dag set has_import_errors = true, is_stale = true \
+         where bundle_name = $1 and relative_fileloc = any($2)",
+    )
+    .bind(bundle_name)
+    .bind(&filenames)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -303,37 +299,69 @@ pub const WARNING_TYPES: [&str; 4] = [
     "task group cycle",
 ];
 
-/// `_update_dag_warnings` (`collection.py:351-384`): set-diff on `(dag_id, warning_type)` — the
-/// message of an existing type is refreshed, the others are dropped.
+/// `_update_dag_warnings`: replace the managed warnings of every Dag of one file, batched into
+/// one delete and one insert inside the file's transaction.
 pub async fn replace_warnings(
-    pool: &PgPool,
-    dag_id: &str,
-    warnings: &[(String, String)],
+    tx: &mut Transaction<'_, Postgres>,
+    rows: &[(String, Vec<(String, String)>)],
 ) -> sqlx::Result<()> {
-    let types: Vec<&str> = warnings.iter().map(|(kind, _)| kind.as_str()).collect();
-    sqlx::query(
-        "delete from dag_warning where dag_id = $1 and warning_type = any($2) and not (warning_type = any($3))",
-    )
-    .bind(dag_id)
-    .bind(&WARNING_TYPES[..])
-    .bind(&types)
-    .execute(pool)
-    .await?;
-    for (kind, message) in warnings {
-        sqlx::query(
-            r#"
-            insert into dag_warning (dag_id, warning_type, message, timestamp)
-            values ($1, $2, $3, now())
-            on conflict (dag_id, warning_type) do update
-               set message = excluded.message, timestamp = excluded.timestamp
-            "#,
-        )
-        .bind(dag_id)
-        .bind(kind)
-        .bind(message)
-        .execute(pool)
-        .await?;
+    if rows.is_empty() {
+        return Ok(());
     }
+    let dag_ids: Vec<&str> = rows.iter().map(|(dag_id, _)| dag_id.as_str()).collect();
+    // (dag_id, warning_type) is the primary key: the same pair can come twice (two warnings of
+    // one type for a Dag, or the same dag_id twice in one file), and the upsert would fail with
+    // "cannot affect row a second time". The last message wins, like `session.merge`.
+    let mut kept: Vec<(&str, &str, &str)> = Vec::new();
+    let mut position: HashMap<(&str, &str), usize> = HashMap::new();
+    for (dag_id, warnings) in rows {
+        for (kind, message) in warnings {
+            let key = (dag_id.as_str(), kind.as_str());
+            match position.get(&key) {
+                Some(index) => kept[*index] = (dag_id, kind, message),
+                None => {
+                    position.insert(key, kept.len());
+                    kept.push((dag_id, kind, message));
+                }
+            }
+        }
+    }
+    let kept_dags: Vec<&str> = kept.iter().map(|(dag_id, _, _)| *dag_id).collect();
+    let kept_types: Vec<&str> = kept.iter().map(|(_, kind, _)| *kind).collect();
+    let messages: Vec<&str> = kept.iter().map(|(_, _, message)| *message).collect();
+    sqlx::query(
+        r#"
+        delete from dag_warning w
+         where w.dag_id = any($1)
+           and w.warning_type = any($2)
+           and not exists (
+             select 1 from unnest($3::text[], $4::text[]) as keep(dag_id, warning_type)
+              where keep.dag_id = w.dag_id and keep.warning_type = w.warning_type)
+        "#,
+    )
+    .bind(&dag_ids)
+    .bind(&WARNING_TYPES[..])
+    .bind(&kept_dags)
+    .bind(&kept_types)
+    .execute(&mut **tx)
+    .await?;
+    if kept_dags.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"
+        insert into dag_warning (dag_id, warning_type, message, timestamp)
+        select v.dag_id, v.warning_type, v.message, now()
+          from unnest($1::text[], $2::text[], $3::text[]) as v(dag_id, warning_type, message)
+        on conflict (dag_id, warning_type) do update
+           set message = excluded.message, timestamp = excluded.timestamp
+        "#,
+    )
+    .bind(&kept_dags)
+    .bind(&kept_types)
+    .bind(&messages)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -467,13 +495,17 @@ mod tests {
         .await
         .expect("fixture");
 
+        let mut tx = pool.begin().await.expect("transaction");
         replace_warnings(
-            &pool,
-            "d1",
-            &[("non-existent pool".to_string(), "new warning".to_string())],
+            &mut tx,
+            &[(
+                "d1".to_string(),
+                vec![("non-existent pool".to_string(), "new warning".to_string())],
+            )],
         )
         .await
         .expect("replace warnings");
+        tx.commit().await.expect("commit");
 
         let types: Vec<String> = sqlx::query_scalar(
             "select warning_type from dag_warning where dag_id = 'd1' order by 1",
