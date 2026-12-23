@@ -533,7 +533,12 @@ pub async fn expand_placeholder(
         .collect();
     let carriers: Vec<Value> = new_indexes
         .iter()
-        .map(|_| airflow_dags::task_carrier::new_task_run_carrier(run_carrier.as_ref()))
+        .map(|_| {
+            // Stored as the ExtendedJSON envelope the column expects.
+            airflow_dags::task_carrier::encode_carrier(
+                &airflow_dags::task_carrier::new_task_run_carrier(run_carrier.as_ref()),
+            )
+        })
         .collect();
     sqlx::query(
         r#"
@@ -787,8 +792,8 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn ti_task(
-        pool: &sqlx::PgPool,
+    async fn ti_task<'e, E>(
+        executor: E,
         task: &str,
         id: &str,
         region: &str,
@@ -796,7 +801,9 @@ mod tests {
         state: Option<&str>,
         try_number: i32,
         working_set: Option<bool>,
-    ) {
+    ) where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
         sqlx::query(
             r#"
             insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
@@ -814,21 +821,23 @@ mod tests {
         .bind(working_set)
         .bind(region)
         .bind(index)
-        .execute(pool)
+        .execute(executor)
         .await
         .expect("ti");
     }
 
-    async fn ti(
-        pool: &sqlx::PgPool,
+    async fn ti<'e, E>(
+        executor: E,
         id: &str,
         region: &str,
         index: i32,
         state: Option<&str>,
         try_number: i32,
         working_set: Option<bool>,
-    ) {
-        ti_task(pool, "m", id, region, index, state, try_number, working_set).await;
+    ) where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
+        ti_task(executor, "m", id, region, index, state, try_number, working_set).await;
     }
 
     async fn xcom(pool: &sqlx::PgPool, ti_id: &str, mapped_length: Option<i32>) {
@@ -1139,5 +1148,61 @@ mod tests {
                 .any(|row| row.0 == "00000000-0000-0000-0000-000000000003"),
             "the archived attempt is unreachable and deleted"
         );
+
+        // A new instance's carrier is the ExtendedJSON envelope the column expects.
+        let carrier: Option<Value> = sqlx::query_scalar(
+            "select context_carrier from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' and region_index = 1",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("carrier");
+        let carrier = carrier.expect("new instance carrier");
+        assert_eq!(carrier.get("__type").and_then(Value::as_str), Some("dict"));
+        assert!(carrier.get("__var").is_some_and(Value::is_object));
+
+        // Also when the run itself has no carrier.
+        sqlx::query("update dag_run set context_carrier = null where dag_id = $1 and run_id = $2")
+            .bind(DB_DAG)
+            .bind(DB_RUN)
+            .execute(&mut *tx)
+            .await
+            .expect("clear carrier");
+        ti(
+            &mut *tx,
+            "00000000-0000-0000-0000-000000000004",
+            DB_REGION,
+            -1,
+            None,
+            0,
+            Some(true),
+        )
+        .await;
+        let expanded = expand_placeholder(
+            &mut tx,
+            DB_DAG,
+            DB_RUN,
+            "m",
+            "00000000-0000-0000-0000-000000000004",
+            &literal_facts(3),
+            &empty_dag(),
+        )
+        .await
+        .expect("expand");
+        assert_eq!(expanded, Expanded::Happened);
+        let carrier: Option<Value> = sqlx::query_scalar(
+            "select context_carrier from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' and region_index = 2",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("carrier");
+        let carrier = carrier.expect("carrier without a run carrier");
+        assert_eq!(carrier.get("__type").and_then(Value::as_str), Some("dict"));
+        assert_eq!(carrier.get("__var"), Some(&json!({})));
     }
 }

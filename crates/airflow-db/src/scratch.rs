@@ -30,6 +30,14 @@ impl ScratchDatabase {
             .execute(&admin)
             .await
             .expect("create scratch database");
+        // Test support only: a test that writes while another connection holds a row lock fails
+        // after ten seconds instead of hanging.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "alter database {name} set lock_timeout = '10s'"
+        )))
+        .execute(&admin)
+        .await
+        .expect("scratch lock timeout");
         let options: sqlx::postgres::PgConnectOptions =
             server_dsn.parse().expect("test DSN is a PostgreSQL URL");
         let pool = PgPool::connect_with(options.database(&name))

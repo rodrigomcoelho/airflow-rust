@@ -12,7 +12,7 @@ const TRACE_SAMPLED_KEY: &str = "airflow/trace_sampled";
 const PARENT_TRACE_CONTEXT_KEY: &str = "airflow/dagrun_parent_trace_context";
 
 /// The stored JSONB form of a carrier dict (`ExtendedJSON` -> `BaseSerialization.serialize`).
-pub(crate) fn encode_carrier(carrier: &Value) -> Value {
+pub fn encode_carrier(carrier: &Value) -> Value {
     json!({ "__var": carrier, "__type": "dict" })
 }
 

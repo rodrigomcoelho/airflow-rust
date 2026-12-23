@@ -145,6 +145,34 @@ dump() {
   echo "tis=$(P "select string_agg(task_id || ':' || region_index || ':' || coalesce(state, 'null') || ':' || try_number || ':' || (end_date is not null), ',' order by task_id, region_index) from task_instance where dag_id = '$dag' and run_id = '$run'")"
   echo "regions=$(P "select string_agg(node_id || ':' || coalesce(parent_region_index::text, '-'), ',' order by node_id) from dynamic_region where dag_id = '$dag' and run_id = '$run'")"
   echo "xcom=$(P "select string_agg(key || '=' || value::text, ',' order by key) from xcom_v2 x join task_instance t on t.id = x.task_instance_id where t.dag_id = '$dag' and t.run_id = '$run' and t.task_id like 'consume%'")"
+  # Column by column: the promoted placeholder (index 0) and a created instance (index 1) of a
+  # run-time expansion. Ids, dates and the random carrier are masked; a date column is kept as
+  # set/not-set, and hostname/unixname as "same as index 0" so the scheduler's own environment
+  # does not leak into the comparison.
+  if [ "$dag" = "$RUNTIME_DAG" ]; then
+    local full
+    full=$(P "
+      select string_agg(
+        (to_jsonb(ti)
+           - 'id' - 'region_id' - 'dag_version_id' - 'context_carrier'
+           - 'start_date' - 'end_date' - 'queued_dttm' - 'scheduled_dttm' - 'updated_at'
+           - 'pid' - 'last_heartbeat_at' - 'hostname' - 'unixname'
+           || jsonb_build_object(
+                'start_set', ti.start_date is not null,
+                'queued_set', ti.queued_dttm is not null,
+                'scheduled_set', ti.scheduled_dttm is not null,
+                'updated_set', ti.updated_at is not null,
+                'carrier_typed', ti.context_carrier ? '__type',
+                'hostname_set', ti.hostname is not null and ti.hostname <> '',
+                'unixname_set', ti.unixname is not null and ti.unixname <> ''))::text,
+        E'\n' order by region_index)
+      from task_instance ti
+      where dag_id = '$dag' and run_id = '$run' and task_id = 'value' and region_index in (0, 1)")
+    printf 'full=%s\n' "$full"
+    if [ "${SC2_RAW_FULL:-0}" = "1" ]; then
+      P "select to_jsonb(ti)::text from task_instance ti where dag_id = '$dag' and run_id = '$run' and task_id = 'value' and region_index in (0, 1) order by region_index" > "/tmp/sc2-full-$label.txt"
+    fi
+  fi
 }
 dump "$SUCCESS_DAG" "$SUCCESS_RUN"
 dump "$FAIL_DAG" "$FAIL_RUN"
