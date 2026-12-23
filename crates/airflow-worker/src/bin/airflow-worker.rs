@@ -305,8 +305,17 @@ fn handle_frame(bridge: &mut Bridge, runtime: &WorkerRuntime, raw: &str) -> Deli
 }
 
 fn main() {
-    let url = std::env::var("RUST_WORKER_REDIS_URL")
-        .unwrap_or_else(|_| "redis://localhost:16379/0".to_string());
+    let url = match airflow_config::celery_broker_url(
+        "RUST_WORKER_REDIS_URL",
+        "redis://localhost:16379/0",
+    ) {
+        Ok(url) => url,
+        Err(err) => {
+            eprintln!("airflow-worker: {err}");
+            std::process::exit(2);
+        }
+    };
+    airflow_config::warn_unsupported_broker_options();
     let node = std::env::var("RUST_WORKER_NODENAME").unwrap_or_else(|_| {
         format!(
             "celery@{}",

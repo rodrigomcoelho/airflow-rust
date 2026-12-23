@@ -52,6 +52,76 @@ pub(crate) fn ti_json(row: &sqlx::postgres::PgRow) -> Value {
     })
 }
 
+/// The workload `log_path` (`executors/workloads/task.py:111-119`): `[logging] log_filename_template`
+/// rendered for this try with the same renderer the API log reader uses. A template that cannot be
+/// rendered falls back to the built-in path with a visible warning.
+fn workload_log_path(row: &sqlx::postgres::PgRow) -> String {
+    let dag_id: String = row.get("dag_id");
+    let run_id: String = row.get("run_id");
+    let task_id: String = row.get("task_id");
+    let try_number: i32 = row.get("try_number");
+    // `task_instance.region_index` is `map_index`; -1 when the task is not mapped.
+    let map_index: i32 = row.get("region_index");
+    let built_in =
+        || format!("dag_id={dag_id}/run_id={run_id}/task_id={task_id}/attempt={try_number}.log");
+    let template = row
+        .try_get::<Option<String>, _>("log_template")
+        .ok()
+        .flatten()
+        .or_else(|| airflow_config::get("logging", "log_filename_template"))
+        .unwrap_or_default()
+        .replace("%%", "%");
+    if template.trim().is_empty() {
+        return built_in();
+    }
+    let ti = json!({
+        "dag_id": &dag_id,
+        "run_id": &run_id,
+        "task_id": &task_id,
+        "try_number": try_number,
+        "map_index": map_index,
+        "region_index": map_index,
+        "hostname": row.try_get::<Option<String>, _>("hostname").ok().flatten(),
+        "queue": row.try_get::<String, _>("queue").ok(),
+        "pool": row.try_get::<String, _>("pool").ok(),
+        "pool_slots": row.try_get::<Option<i32>, _>("pool_slots").ok().flatten(),
+        "priority_weight": row.try_get::<Option<i32>, _>("priority_weight").ok().flatten(),
+        "dag_version_id": row.try_get::<Option<String>, _>("dag_version_id").ok().flatten(),
+    });
+    let when = |column: &str| {
+        let value = row
+            .try_get::<Option<DateTime<Utc>>, _>(column)
+            .ok()
+            .flatten();
+        isoformat_z(value).unwrap_or_default()
+    };
+    let context = airflow_dags::log_template::Context {
+        ti: &ti,
+        dag_id: &dag_id,
+        task_id: &task_id,
+        run_id: &run_id,
+        try_number,
+        map_index,
+        logical_date: when("logical_date"),
+        data_interval_start: when("data_interval_start"),
+        data_interval_end: when("data_interval_end"),
+        // shortcut: loop-region position is not resolved here; upgrade with the shared
+        // task-coordinate address when the scheduler has the region rows.
+        log_position: "",
+    };
+    match airflow_dags::log_template::render(&template, &context) {
+        Ok(path) if !path.is_empty() => path,
+        Ok(_) => built_in(),
+        Err(err) => {
+            eprintln!(
+                "airflow-scheduler: cannot render [logging] log_filename_template: {err}; \
+                 using the built-in task log path"
+            );
+            built_in()
+        }
+    }
+}
+
 /// The Execution API `DagRun` the callback contexts carry (`taskinstance.py:376-405`).
 pub(crate) fn run_json(row: &sqlx::postgres::PgRow, dag_id: &str, run_id: &str) -> Value {
     json!({
@@ -198,8 +268,16 @@ impl SchedulerConfig {
             only_idle: airflow_config::get("scheduler", "only_idle")
                 .and_then(|value| airflow_config::parse_bool(&value))
                 .unwrap_or(false),
-            redis_url: std::env::var("RUST_SCHEDULER_REDIS_URL")
-                .unwrap_or_else(|_| "redis://localhost:16379/0".to_string()),
+            redis_url: match airflow_config::celery_broker_url(
+                "RUST_SCHEDULER_REDIS_URL",
+                "redis://localhost:16379/0",
+            ) {
+                Ok(url) => url,
+                Err(err) => {
+                    eprintln!("airflow-scheduler: {err}");
+                    std::process::exit(2);
+                }
+            },
             heartbeat_secs: number("scheduler", "scheduler_heartbeat_sec", 5.0),
             idle_sleep_secs: number("scheduler", "scheduler_idle_sleep_time", 1.0),
             parallel_slots: number("core", "parallelism", 32.0) as i64,
@@ -1897,12 +1975,15 @@ impl Scheduler {
                    ti.pool, ti.pool_slots, ti.priority_weight, ti.hostname,
                    ti.context_carrier, d.relative_fileloc, d.bundle_name, d.bundle_version,
                    d.max_active_tasks,
+                   dr.logical_date, dr.data_interval_start, dr.data_interval_end,
+                   lt.filename as log_template,
                    dr.context_carrier as run_carrier,
                    (select count(*) from task_instance t2 where t2.dag_id = ti.dag_id
                       and t2.state in ('queued', 'running') and t2.working_set) as dag_active
             from task_instance ti
             join dag d on d.dag_id = ti.dag_id
             join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+            left join log_template lt on lt.id = dr.log_template_id
             where ti.state = 'scheduled' and ti.working_set
             order by -ti.priority_weight, dr.logical_date, ti.region_index
             limit $1
@@ -1987,7 +2068,9 @@ impl Scheduler {
                 priority_weight: row.get::<Option<i32>, _>("priority_weight").unwrap_or(1) as i64,
             };
             let workload = Workload {
-                token: token(&ti, 600).map_err(SchedulerError::Workload)?,
+                // `valid_for=[scheduler] task_queued_timeout` (`workloads/base.py:118-126`).
+                token: token(&ti, self.config.task_queued_timeout_secs.max(1.0) as i64)
+                    .map_err(SchedulerError::Workload)?,
                 dag_rel_path: row
                     .try_get::<Option<String>, _>("relative_fileloc")?
                     .unwrap_or_default(),
@@ -1996,9 +2079,7 @@ impl Scheduler {
                     version: row.try_get("bundle_version")?,
                     version_data: None,
                 },
-                log_path: Some(format!(
-                    "dag_id={dag_id}/run_id={run_id}/task_id={task_id}/attempt={try_number}.log"
-                )),
+                log_path: Some(workload_log_path(row)),
                 ti,
                 sentry_integration: "sentry_sdk.integrations.celery.CeleryIntegration".to_string(),
                 type_: WorkloadType::ExecuteTask,

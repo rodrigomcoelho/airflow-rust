@@ -3,8 +3,9 @@
 pub mod port;
 
 pub use port::{
-    LIST_STDERR_HINT, airflow_home, get, list_output, missing_line, multi_team, parse_bool, secret,
-    seed_default_config,
+    LIST_STDERR_HINT, airflow_home, celery_broker_url, get, list_output, missing_line, multi_team,
+    parse_bool, secret, seed_default_config, validate_redis_broker,
+    warn_unsupported_broker_options,
 };
 
 /// Install the process-wide rustls provider required by `reqwest`'s `rustls-no-provider` feature

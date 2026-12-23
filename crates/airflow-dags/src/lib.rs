@@ -25,7 +25,7 @@ pub mod executor_config;
 pub mod extra_links;
 pub mod hitl;
 pub mod hitl_params;
-mod log_template;
+pub mod log_template;
 pub mod logs;
 pub mod metadata;
 pub mod parse;

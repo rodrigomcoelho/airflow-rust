@@ -304,6 +304,144 @@ pub fn secret(section: &str, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty() && !is_placeholder(value))
 }
 
+/// The Redis broker for the scheduler and worker: the service's `RUST_*` override first, then
+/// `[celery] broker_url` with Airflow's `_cmd`/`_secret` variants, then `fallback`.
+///
+/// A broker that is not Redis is an error: the Rust services speak the Redis transport only. The
+/// error never repeats the URL, which can carry a password.
+pub fn celery_broker_url(override_var: &str, fallback: &str) -> Result<String, String> {
+    let non_empty = |value: String| {
+        let value = value.trim().to_string();
+        (!value.is_empty()).then_some(value)
+    };
+    let url = std::env::var(override_var)
+        .ok()
+        .and_then(non_empty)
+        .or_else(|| {
+            std::env::var(env_name("celery", "broker_url"))
+                .ok()
+                .and_then(non_empty)
+        })
+        .or_else(broker_url_cmd)
+        .or_else(|| {
+            if get("celery", "broker_url_secret")
+                .and_then(non_empty)
+                .is_some()
+            {
+                eprintln!(
+                    "airflow: warning: [celery] broker_url_secret is set but no secrets backend is \
+                     configured; ignoring it"
+                );
+            }
+            None
+        })
+        .or_else(|| get("celery", "broker_url").and_then(non_empty))
+        .unwrap_or_else(|| fallback.to_string());
+    validate_redis_broker(&url)?;
+    Ok(url)
+}
+
+/// `[celery] broker_url_cmd`: the command's stdout is the broker URL.
+fn broker_url_cmd() -> Option<String> {
+    let command = get("celery", "broker_url_cmd")?;
+    let command = command.trim();
+    if command.is_empty() {
+        return None;
+    }
+    let output = match std::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) => {
+            eprintln!("airflow: warning: cannot run [celery] broker_url_cmd: {err}");
+            return None;
+        }
+    };
+    if !output.status.success() {
+        eprintln!(
+            "airflow: warning: [celery] broker_url_cmd exited with {}; ignoring it",
+            output.status
+        );
+        return None;
+    }
+    let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!url.is_empty()).then_some(url)
+}
+
+/// Whether the Rust services can use this broker URL, and a visible warning for options that are
+/// accepted but not implemented.
+pub fn validate_redis_broker(url: &str) -> Result<(), String> {
+    let scheme = url
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase())
+        .unwrap_or_default();
+    match scheme.as_str() {
+        "redis" => Ok(()),
+        "rediss" => {
+            eprintln!(
+                "airflow: warning: the broker URL uses rediss:// (TLS); this build does not \
+                 configure TLS for Redis, so the connection will fail. Use redis:// or terminate \
+                 TLS in front of Redis."
+            );
+            Ok(())
+        }
+        "" => Err(format!(
+            "the broker URL is not a Redis URL (no scheme); expected redis://host:port/db ({})",
+            redact_broker(url)
+        )),
+        other => Err(format!(
+            "unsupported Celery broker scheme '{other}': the Rust scheduler and worker speak \
+             Redis only. Set [celery] broker_url or RUST_*_REDIS_URL to a Redis broker."
+        )),
+    }
+}
+
+/// A broker URL with the password replaced, for messages that must show it at all.
+fn redact_broker(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "<redacted>".to_string();
+    };
+    let (authority, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let authority = match authority.rsplit_once('@') {
+        Some((userinfo, host)) => {
+            let user = userinfo.split_once(':').map_or("", |(user, _)| user);
+            format!("{user}:***@{host}")
+        }
+        None => authority.to_string(),
+    };
+    if tail.is_empty() {
+        format!("{scheme}://{authority}")
+    } else {
+        format!("{scheme}://{authority}/{tail}")
+    }
+}
+
+/// Warn about broker options that are accepted but not implemented, so a deployment sees them.
+pub fn warn_unsupported_broker_options() {
+    if get("celery_broker_transport_options", "global_keyprefix")
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        eprintln!(
+            "airflow: warning: [celery_broker_transport_options] global_keyprefix is not \
+             supported; broker keys are not prefixed"
+        );
+    }
+    let ssl = get("celery", "ssl_active")
+        .and_then(|value| parse_bool(&value))
+        .unwrap_or(false)
+        || get("celery", "ssl_cert").is_some_and(|value| !value.trim().is_empty())
+        || get("celery", "ssl_key").is_some_and(|value| !value.trim().is_empty())
+        || get("celery", "ssl_cacert").is_some_and(|value| !value.trim().is_empty());
+    if ssl {
+        eprintln!(
+            "airflow: warning: [celery] ssl_active/ssl_cert/ssl_key/ssl_cacert are not applied; \
+             this build does not configure TLS for Redis"
+        );
+    }
+}
+
 fn is_placeholder(value: &str) -> bool {
     matches!(value, "{JWT_SECRET_KEY}" | "{SECRET_KEY}" | "{FERNET_KEY}")
 }

@@ -19,6 +19,7 @@ async fn main() {
         }
     };
     let config = SchedulerConfig::from_config();
+    airflow_config::warn_unsupported_broker_options();
     let resolved = match resolve_run_options(&config, options) {
         Ok(resolved) => resolved,
         Err(err) => {
