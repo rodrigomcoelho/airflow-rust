@@ -11,6 +11,16 @@ cd "$(dirname "$0")/../.."
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 WORK="$(pwd)/harness/dagproc"
 GIT="$WORK/.git-bundle-e2e"
+CID=""
+RUST_PID=""
+cleanup() {
+  if [ -n "$RUST_PID" ]; then kill "$RUST_PID" 2>/dev/null || true; fi
+  if [ -n "$CID" ]; then docker stop "$CID" >/dev/null 2>&1 || true; fi
+  rm -rf "$GIT"
+  rm -f "$WORK"/bundle-daemon-*.json
+  $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 
 psql_q() {
   $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null
@@ -74,10 +84,10 @@ round() {
   $COMPOSE stop airflow-dag-processor >/dev/null
   sh scripts/db-reset.sh >/dev/null
   $COMPOSE stop airflow-dag-processor >/dev/null
-  local cid
-  cid=$($COMPOSE run -d --rm --no-deps "${ENV[@]}" -v "$WORK:/work:rw" airflow-dag-processor dag-processor | tail -1)
+  CID=$($COMPOSE run -d --rm --no-deps "${ENV[@]}" -v "$WORK:/work:rw" airflow-dag-processor dag-processor | tail -1)
   wait_rows e2e-git "$expected"
-  docker stop "$cid" >/dev/null
+  docker stop "$CID" >/dev/null
+  CID=""
   dump e2e-git "$WORK/bundle-daemon-original-$label.json"
 
   sh scripts/db-reset.sh >/dev/null
@@ -87,10 +97,11 @@ round() {
   RUST_DAGPROC_WORKDIR="$WORK" \
   RUST_DAGPROC_CHILD_WORK=/work \
     target/debug/airflow-dagproc > "/tmp/bundle-daemon-rust-$label.log" 2>&1 &
-  local pid=$!
+  RUST_PID=$!
   wait_rows e2e-git "$expected"
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  kill "$RUST_PID" 2>/dev/null || true
+  wait "$RUST_PID" 2>/dev/null || true
+  RUST_PID=""
   dump e2e-git "$WORK/bundle-daemon-rust-$label.json"
 
   compare "$label"
@@ -116,7 +127,7 @@ BROKEN_ENV=(
 $COMPOSE stop airflow-dag-processor >/dev/null
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE stop airflow-dag-processor >/dev/null
-cid=$($COMPOSE run -d --rm --no-deps "${BROKEN_ENV[@]}" -v "$WORK:/work:rw" airflow-dag-processor dag-processor | tail -1)
+CID=$($COMPOSE run -d --rm --no-deps "${BROKEN_ENV[@]}" -v "$WORK:/work:rw" airflow-dag-processor dag-processor | tail -1)
 expected=0
 previous=-1
 stable=0
@@ -128,7 +139,8 @@ for _ in $(seq 1 180); do
   sleep 1
 done
 [ "$expected" -gt 0 ] || { echo "3.4.1 parsed no local Dag next to the broken remote" >&2; exit 1; }
-docker stop "$cid" >/dev/null
+docker stop "$CID" >/dev/null
+CID=""
 dump dags-folder "$WORK/bundle-daemon-original-broken.json"
 
 sh scripts/db-reset.sh >/dev/null
@@ -138,17 +150,14 @@ RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml
 RUST_DAGPROC_WORKDIR="$WORK" \
 RUST_DAGPROC_CHILD_WORK=/work \
   target/debug/airflow-dagproc > /tmp/bundle-daemon-rust-broken.log 2>&1 &
-pid=$!
+RUST_PID=$!
 wait_rows dags-folder "$expected"
-kill "$pid" 2>/dev/null || true
-wait "$pid" 2>/dev/null || true
+kill "$RUST_PID" 2>/dev/null || true
+wait "$RUST_PID" 2>/dev/null || true
+RUST_PID=""
 dump dags-folder "$WORK/bundle-daemon-rust-broken.json"
 compare broken
 
 broken_dags=$(psql_q "select count(*) from dag where bundle_name = 'broken-git'")
 [ "$broken_dags" = "0" ] || { echo "the broken bundle produced Dag rows" >&2; exit 1; }
-$COMPOSE start airflow-dag-processor >/dev/null
 echo "broken remote: $expected local Dag(s) parsed as in 3.4.1, no broken-git Dag"
-
-rm -rf "$GIT"
-rm -f "$WORK"/bundle-daemon-*.json
