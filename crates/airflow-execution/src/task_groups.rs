@@ -330,7 +330,11 @@ async fn group_tasks(
 ) -> Result<Vec<TiRow>, ExecutionError> {
     let mut resolver = Resolver::new(pool);
     let Some(dag) = resolver.latest_dag(dag_id).await? else {
-        return Err(internal(format!("Dag {dag_id} not found")));
+        // `get_latest_version_of_dag(..., include_reason=True)` (`common/dagbag.py:60-74`).
+        return Err(ExecutionError::NotFound(json!({
+            "reason": "not_found",
+            "message": format!("The Dag with ID: `{dag_id}` was not found"),
+        })));
     };
     let groups = group_dict(dag.group());
     let Some(group) = groups.get(group_id) else {
