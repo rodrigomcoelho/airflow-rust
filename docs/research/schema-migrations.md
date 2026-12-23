@@ -170,3 +170,6 @@ ends with the runtime's version-row write.
   would convert in the reference.
 - The 0142 online catalog validation (source schema guard) is not ported; offline also skips
   it. The emitted SQL is identical.
+- A database that has Airflow tables but no `alembic_version` row is refused with a clear
+  message: the reference creates the missing tables from the ORM and stamps head, which cannot
+  be reproduced from the golden schema dump. An empty database still takes the create path.

@@ -294,8 +294,9 @@ pub async fn upgrade_existing(conn: &mut PgConnection, dsn: &str) -> Result<(), 
         .position(&current)
         .ok_or_else(|| MigrateError::CanNotLocateRevision(current.clone()))?;
 
+    // The reference runs this pre-check for every stamped database, also when it is at head.
+    check_team_names(conn).await?;
     if position + 1 < chain.revisions.len() {
-        check_team_names(conn).await?;
         for index in position + 1..chain.revisions.len() {
             let revision = chain.revisions[index];
             let previous = chain.revisions[index - 1];
@@ -348,7 +349,7 @@ async fn apply_revision(
 /// The Alembic-style line the reference logs for each applied revision.
 fn revision_line(previous: &str, revision: &str) -> String {
     format!(
-        "{} [info     ] Running upgrade {previous} -> {revision} [alembic.runtime.migration] loc=migration.py:224\n",
+        "{} [info     ] Running upgrade {previous} -> {revision} [alembic.runtime.migration] loc=migration.py:611\n",
         chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ")
     )
 }

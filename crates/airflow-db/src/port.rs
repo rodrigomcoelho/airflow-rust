@@ -206,8 +206,8 @@ async fn migrate_locked(conn: &mut PgConnection, dsn: &str) -> Result<Migrate, M
             sqlx::query_scalar("select version_num from alembic_version limit 1")
                 .fetch_optional(&mut *conn)
                 .await?;
-        if version.is_some() {
-            let at_head_before = version.as_deref() == Some(upgrade::CORE_MIGRATION_HEAD);
+        if let Some(version) = version {
+            let at_head_before = version == upgrade::CORE_MIGRATION_HEAD;
             upgrade::upgrade_existing(conn, dsn).await?;
             // Refresh the new FAB permission best-effort: a read-only or Simple-only database
             // still migrates (the reference syncs it at API server startup).
@@ -222,6 +222,15 @@ async fn migrate_locked(conn: &mut PgConnection, dsn: &str) -> Result<Migrate, M
             } else {
                 Migrate::Upgraded
             });
+        }
+        // Tables but no stamp: the reference would create the missing tables from the ORM and
+        // stamp head, which cannot be reproduced from the golden schema dump.
+        let has_tables: Option<String> =
+            sqlx::query_scalar("select to_regclass('public.dag')::text")
+                .fetch_one(&mut *conn)
+                .await?;
+        if has_tables.is_some() {
+            return Err(MigrateError::UnstampedDatabase);
         }
     }
 
