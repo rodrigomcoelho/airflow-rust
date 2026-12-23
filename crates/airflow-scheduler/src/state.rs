@@ -25,6 +25,8 @@ pub struct TaskFacts {
     /// `inherits_from_skipmixin`, serialized as `_can_skip_downstream`.
     pub can_skip_downstream: bool,
     pub start_from_trigger: bool,
+    /// `is_mapped(task)`: the operator itself is a mapped operator.
+    pub is_mapped: bool,
     pub is_empty: bool,
     pub has_execute_callback: bool,
     pub has_success_callback: bool,
@@ -76,6 +78,7 @@ impl TaskFacts {
             on_failure_fail_dagrun: flag("on_failure_fail_dagrun"),
             can_skip_downstream: flag("_can_skip_downstream"),
             start_from_trigger: flag("start_from_trigger"),
+            is_mapped: flag("_is_mapped"),
             is_empty: flag("_is_empty"),
             has_execute_callback: flag("has_on_execute_callback"),
             has_success_callback: flag("has_on_success_callback"),
@@ -138,6 +141,9 @@ pub struct DagFacts {
     pub catchup: bool,
     /// `fail_fast`: the reference stops the run at the first failed task (PR3 here).
     pub fail_fast: bool,
+    /// The tasks that need expansion: own and ancestor mapped inputs, for the scheduler's
+    /// run-time expansion (`mapped.rs`).
+    pub mapped: HashMap<String, crate::mapped::MappedFacts>,
     /// `max_consecutive_failed_dag_runs`: auto-pause after this many failed runs in a row
     /// (0 = off). The serialized Dag carries it already filled from config when the Dag did
     /// not set it; the caller applies the config fallback for a document without the key.
@@ -176,6 +182,24 @@ impl DagFacts {
             task.upstream = upstream.get(&task.task_id).cloned().unwrap_or_default();
         }
 
+        let mut mapped = HashMap::new();
+        for (task_id, _) in tasks.tasks() {
+            if !tasks.needs_expansion(task_id) {
+                continue;
+            }
+            let context = tasks.mapped_context(task_id);
+            mapped.insert(
+                task_id.clone(),
+                crate::mapped::MappedFacts {
+                    expand_input: tasks.effective(task_id).and_then(|task| {
+                        airflow_dags::task_settings::expand_input(task)
+                            .map(|(kind, value)| serde_json::json!({"type": kind, "value": value}))
+                    }),
+                    group_inputs: context.group_inputs.clone(),
+                    in_loop: context.in_loop,
+                },
+            );
+        }
         let mut facts = Self {
             order,
             upstream,
@@ -189,6 +213,7 @@ impl DagFacts {
                 .get("fail_fast")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            mapped,
             max_consecutive_failed_dag_runs: auto_pause_limit(dag, 0),
             assets: crate::assets::AssetSchedule::from_dag(dag),
         };
