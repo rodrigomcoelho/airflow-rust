@@ -1518,19 +1518,32 @@ async fn event_error_once(
     reason: &str,
     error: &str,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
     let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
         "select id from task_instance
           where trigger_id = $1 and state = 'deferred' and working_set",
     )
     .bind(trigger_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(pool)
     .await?;
     let traceback = json!([format!("{reason} ({error})\n")]);
+    let mut first_error = None;
     for id in ids {
-        fail_with(&mut tx, id, reason, traceback.clone()).await?;
+        // One transaction per row: a row that fails must not roll back the others.
+        let result = async {
+            let mut tx = pool.begin().await?;
+            fail_with(&mut tx, id, reason, traceback.clone()).await?;
+            tx.commit().await
+        }
+        .await;
+        if let Err(err) = result {
+            eprintln!("airflow-triggerer: cannot fail task instance {id}: {err}");
+            first_error.get_or_insert(err);
+        }
     }
-    tx.commit().await
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 async fn fail_with(
@@ -1618,11 +1631,19 @@ async fn dispatch_event_once(
     .bind(trigger_id)
     .fetch_all(pool)
     .await?;
+    let mut first_error = None;
     for id in ids {
-        // A resumed row no longer matches the state guard, so the batch is safe to retry.
-        resume_one(pool, id, payload, legacy, legacy_error).await?;
+        // A resumed row no longer matches the state guard, so the batch is safe to retry; a
+        // failing row must not keep the others from being resumed.
+        if let Err(err) = resume_one(pool, id, payload, legacy, legacy_error).await {
+            eprintln!("airflow-triggerer: cannot resume {id}: {err}");
+            first_error.get_or_insert(err);
+        }
     }
-    Ok(())
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 async fn resume_one(
@@ -1906,11 +1927,19 @@ async fn finish_task_once(
     .bind(trigger_id)
     .fetch_all(pool)
     .await?;
+    let mut first_error = None;
     for id in ids {
-        // The end is one transaction per row: a failed attempt is rolled back and retried.
-        end_task(pool, id, state, xcoms, xcoms_error).await?;
+        // The end is one transaction per row: a failed attempt is rolled back, the other rows
+        // still end, and the retry finds only the row that failed.
+        if let Err(err) = end_task(pool, id, state, xcoms, xcoms_error).await {
+            eprintln!("airflow-triggerer: cannot end {id}: {err}");
+            first_error.get_or_insert(err);
+        }
     }
-    Ok(())
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 async fn end_task(
