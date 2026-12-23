@@ -152,8 +152,8 @@ async fn guard_regions(
     Ok(())
 }
 
-/// `previous_iteration` is only meaningful inside a loop. Without regions the reference answers
-/// 400; with regions the iteration cannot be selected here, so refuse instead of guessing.
+/// `previous_iteration` is only meaningful inside a loop. The reference answers 400 outside
+/// one; a loop is refused by [`guard_regions`] because its region cannot be selected here.
 async fn check_previous_iteration(
     pool: &PgPool,
     dag_id: &str,
@@ -162,27 +162,15 @@ async fn check_previous_iteration(
     previous_iteration: bool,
     include_prior_dates: bool,
 ) -> Result<(), ExecutionError> {
-    if previous_iteration && include_prior_dates {
+    if !previous_iteration {
+        return Ok(());
+    }
+    if include_prior_dates {
         return Err(ExecutionError::BadRequest(
             "previous_iteration cannot be combined with prior dates".to_string(),
         ));
     }
-    if !previous_iteration {
-        return Ok(());
-    }
-    let has_regions: bool = sqlx::query_scalar(
-        "select exists(select 1 from task_instance
-                        where dag_id = $1 and run_id = $2 and task_id = $3
-                          and region_id <> '00000000-0000-0000-0000-000000000000')",
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .fetch_one(pool)
-    .await?;
-    if has_regions {
-        return Err(unported("a loop iteration"));
-    }
+    guard_regions(pool, dag_id, Some(run_id), task_id).await?;
     Err(ExecutionError::BadRequest(
         "Previous-iteration lookup requires a shared loop scope".to_string(),
     ))
@@ -203,7 +191,7 @@ fn slice_window(
     if step > 0 {
         let normalize = |value: i64| {
             if value < 0 {
-                (value + length).clamp(0, length)
+                value.saturating_add(length).clamp(0, length)
             } else {
                 value.clamp(0, length)
             }
@@ -214,7 +202,7 @@ fn slice_window(
     } else {
         let normalize = |value: i64| {
             if value < 0 {
-                (value + length).clamp(-1, length - 1)
+                value.saturating_add(length).clamp(-1, length - 1)
             } else {
                 value.clamp(-1, length - 1)
             }
