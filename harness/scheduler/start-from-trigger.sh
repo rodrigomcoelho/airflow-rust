@@ -47,7 +47,7 @@ curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type:
 # The deferred state of every TI, while it waits: the trigger row and what the scheduler wrote.
 # The trigger id is per run and not selected; the classpath and the kwargs are compared.
 deferred_rows() {
-  psql_q "select 'deferred=' || ti.task_id || '|map=' || ti.map_index || '|try=' || ti.try_number
+  psql_q "select 'deferred=' || ti.task_id || '|map=' || ti.region_index || '|try=' || ti.try_number
                  || '|next=' || coalesce(ti.next_method, '-')
                  || '|next_kwargs=' || coalesce(ti.next_kwargs::text, '-')
                  || '|timeout=' || (ti.trigger_timeout is not null)::text
@@ -56,7 +56,7 @@ deferred_rows() {
             from task_instance ti left join trigger t on t.id = ti.trigger_id
            where ti.dag_id = 'start_from_trigger' and ti.run_id = 'sft_1'
              and ti.state = 'deferred'
-           order by ti.task_id, ti.map_index"
+           order by ti.task_id, ti.region_index"
 }
 # plain, templated, mapped (2), timeout, date_time.
 for _ in $(seq 1 120); do
@@ -77,14 +77,14 @@ for _ in $(seq 1 240); do
 done
 printf 'run=%s\n' "$state"
 # The end state of every TI, after the triggerer resumed them.
-psql_q "select 'end=' || ti.task_id || '|map=' || ti.map_index || '|state=' || coalesce(ti.state, 'null')
+psql_q "select 'end=' || ti.task_id || '|map=' || ti.region_index || '|state=' || coalesce(ti.state, 'null')
                || '|try=' || ti.try_number || '|next=' || coalesce(ti.next_method, '-')
                || '|trigger=' || (ti.trigger_id is null)::text
                || '|queued=' || (ti.queued_dttm is not null)::text
                || '|started=' || (ti.start_date is not null)::text
           from task_instance ti
          where ti.dag_id = 'start_from_trigger' and ti.run_id = 'sft_1'
-         order by ti.task_id, ti.map_index"
+         order by ti.task_id, ti.region_index"
 # What the triggerer rendered for each TI (the trigger log context).
 printf 'rendered=%s\n' "$(sort logs/trigger_fixture/start_from_trigger.log 2>/dev/null | tr '\n' ' ')"
 # No trigger row survives its task.
