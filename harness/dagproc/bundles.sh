@@ -132,3 +132,89 @@ for path in files:
 print(f"extras: {len(files) - failed} discovered files correctly parse to no DAG")
 sys.exit(1 if failed else 0)
 PY
+
+# --- a provider bundle: Git from a local bare repository (no network) ----------------------
+# The bundle classes stay Python (provider code): the child initializes, refreshes and reports
+# their version, and recovers after a call killed in the middle of git work. Rust only decides
+# when to call it and what to do with the answer.
+GIT_BUNDLE="$WORK/.git-bundle"
+rm -rf "$GIT_BUNDLE"
+mkdir -p "$GIT_BUNDLE/src"
+git init -q -b main "$GIT_BUNDLE/src"
+git -C "$GIT_BUNDLE/src" config user.email harness@example.com
+git -C "$GIT_BUNDLE/src" config user.name harness
+printf 'from airflow import DAG\n' > "$GIT_BUNDLE/src/dag_git.py"
+git -C "$GIT_BUNDLE/src" add .
+git -C "$GIT_BUNDLE/src" commit -qm first
+git clone -q --bare "$GIT_BUNDLE/src" "$GIT_BUNDLE/bare.git"
+mkdir -p "$GIT_BUNDLE/storage"
+
+GIT_BUNDLE_CONFIG='[{"name":"harness-git","classpath":"airflow.providers.git.bundles.git.GitDagBundle","kwargs":{"tracking_ref":"main","repo_url":"file:///work/.git-bundle/bare.git"}}]'
+
+bundle_pool() {
+  $COMPOSE run --rm -T --no-deps \
+    -e "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=$GIT_BUNDLE_CONFIG" \
+    -e AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_STORAGE_PATH=/work/.git-bundle/storage \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+    -v "$(pwd)/scripts:/scripts:ro" -v "$WORK:/work:rw" \
+    --entrypoint python airflow-dag-processor /scripts/dagproc_child.py --pool
+}
+
+bundle_request() {
+  printf '%s\n' "$1" '{"mode":"shutdown"}' | bundle_pool 2>/dev/null | tail -1
+}
+
+bundle_field() {
+  .venv/bin/python -c "import json,sys; r=json.loads(sys.argv[1]); assert r['ok'], r; print(r['result'][sys.argv[2]])" "$1" "$2"
+}
+
+specs=$(bundle_request '{"mode":"bundles"}')
+.venv/bin/python - "$specs" <<'PY'
+import json
+import sys
+
+reply = json.loads(sys.argv[1])
+assert reply["ok"], reply
+spec = next(item for item in reply["result"] if item["name"] == "harness-git")
+assert spec["classpath"].endswith("GitDagBundle"), spec
+assert spec["supports_versioning"] is True, spec
+assert spec["refresh_interval"] == 300.0, spec
+print("git bundle spec: versioning supported, refresh interval 300")
+PY
+
+first=$(bundle_request '{"mode":"bundle-refresh","id":1,"bundle_name":"harness-git"}')
+first_version=$(bundle_field "$first" version)
+expected=$(git -C "$GIT_BUNDLE/src" rev-parse HEAD)
+[ "$first_version" = "$expected" ] || { echo "git version $first_version != $expected" >&2; exit 1; }
+[ -f "$GIT_BUNDLE/storage/harness-git/tracking_repo/dag_git.py" ] || { echo "git working copy missing" >&2; exit 1; }
+echo "git bundle: first version $first_version"
+
+printf 'from airflow import DAG\n' > "$GIT_BUNDLE/src/dag_two.py"
+git -C "$GIT_BUNDLE/src" add .
+git -C "$GIT_BUNDLE/src" commit -qm second
+# The bundle clones the bare repository, so a new commit is visible only after the push.
+git -C "$GIT_BUNDLE/src" push -q "$GIT_BUNDLE/bare.git" main
+second=$(bundle_request '{"mode":"bundle-refresh","id":2,"bundle_name":"harness-git"}')
+second_version=$(bundle_field "$second" version)
+expected=$(git -C "$GIT_BUNDLE/src" rev-parse HEAD)
+[ "$second_version" = "$expected" ] || { echo "git version $second_version != $expected" >&2; exit 1; }
+[ "$second_version" != "$first_version" ] || { echo "git version did not move" >&2; exit 1; }
+[ -f "$GIT_BUNDLE/storage/harness-git/tracking_repo/dag_two.py" ] || { echo "new git file missing" >&2; exit 1; }
+echo "git bundle: second version $second_version"
+
+# A killed git leaves index.lock behind; without the recover flag the call fails, with it the
+# tracking copy is usable again.
+touch "$GIT_BUNDLE/storage/harness-git/tracking_repo/.git/index.lock"
+blocked=$(bundle_request '{"mode":"bundle-refresh","id":3,"bundle_name":"harness-git","recover":false}')
+.venv/bin/python -c "import json,sys; r=json.loads(sys.argv[1]); assert r['ok'] is False, r" "$blocked"
+recovered=$(bundle_request '{"mode":"bundle-refresh","id":4,"bundle_name":"harness-git","recover":true}')
+bundle_field "$recovered" version >/dev/null
+[ ! -f "$GIT_BUNDLE/storage/harness-git/tracking_repo/.git/index.lock" ] || { echo "index.lock not removed" >&2; exit 1; }
+echo "git bundle: recovered from a leftover index.lock"
+
+# A half clone (no .git) is dropped and cloned again by the bundle class itself.
+rm -rf "$GIT_BUNDLE/storage/harness-git/tracking_repo/.git"
+healed=$(bundle_request '{"mode":"bundle-refresh","id":5,"bundle_name":"harness-git"}')
+bundle_field "$healed" version >/dev/null
+[ -f "$GIT_BUNDLE/storage/harness-git/tracking_repo/dag_two.py" ] || { echo "half clone not healed" >&2; exit 1; }
+echo "git bundle: recovered from a half clone"
