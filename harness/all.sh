@@ -446,6 +446,7 @@ step "scheduler/canary" scheduler_canary
 step "scheduler/auto-pause" sh harness/scheduler/auto-pause.sh
 step "scheduler/dag-changed" sh harness/scheduler/dag-changed.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
+step "scheduler/task-limits" sh harness/scheduler/task-limits.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab

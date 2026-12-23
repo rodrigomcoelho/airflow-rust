@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use airflow_dags::task_settings::DagTasks;
-use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, publish, token};
+use airflow_executor::publish;
 use airflow_timetable::RunInfo;
 
 #[path = "schedule.rs"]
@@ -25,6 +25,9 @@ mod schedule;
 
 #[path = "dag_changed.rs"]
 mod dag_changed;
+
+#[path = "queueing.rs"]
+mod queueing;
 
 /// `DBLocks.SCHEDULER_CRITICAL_SECTION` (`utils/db.py`).
 const SCHEDULER_LOCK: i64 = 2;
@@ -194,6 +197,13 @@ impl SchedulerConfig {
                 .filter(|value| *value > 0.0)
                 .unwrap_or(fallback)
         };
+        // Limits where 0 is meaningful: `core.parallelism = 0` runs nothing and
+        // `[scheduler] max_tis_per_query = 0` means the free slots (`SJR:1347-1352`).
+        let count = |section: &str, key: &str, fallback: i64| {
+            airflow_config::get(section, key)
+                .and_then(|value| value.trim().parse::<i64>().ok())
+                .unwrap_or(fallback)
+        };
         SchedulerConfig {
             num_runs: airflow_config::get("scheduler", "num_runs")
                 .and_then(|value| value.trim().parse::<i64>().ok())
@@ -205,7 +215,7 @@ impl SchedulerConfig {
                 .unwrap_or_else(|_| "redis://localhost:16379/0".to_string()),
             heartbeat_secs: number("scheduler", "scheduler_heartbeat_sec", 5.0),
             idle_sleep_secs: number("scheduler", "scheduler_idle_sleep_time", 1.0),
-            parallel_slots: number("core", "parallelism", 32.0) as i64,
+            parallel_slots: count("core", "parallelism", 32),
             max_dagruns_per_loop: number("scheduler", "max_dagruns_to_create_per_loop", 10.0)
                 as i64,
             max_dagruns_per_loop_to_schedule: number(
@@ -213,7 +223,7 @@ impl SchedulerConfig {
                 "max_dagruns_per_loop_to_schedule",
                 20.0,
             ) as i64,
-            max_tis_per_query: number("scheduler", "max_tis_per_query", 16.0) as i64,
+            max_tis_per_query: count("scheduler", "max_tis_per_query", 16),
             orphaned_check_interval_secs: number(
                 "scheduler",
                 "orphaned_tasks_check_interval",
@@ -343,6 +353,9 @@ pub struct Scheduler {
     /// Effective tasks per Dag, keyed by `dag_version_id` plus `dag_hash`: `write_dag` can rewrite
     /// a version row in place, so the version id alone is not a safe key.
     effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
+    /// Pool warnings already printed, so a pool that can never run is reported when its line
+    /// changes instead of once per pass.
+    pub(crate) warned_pool_lines: std::sync::Mutex<HashSet<String>>,
 }
 
 /// The latest version of a Dag and its hash. `serialized_dag` keeps one row per Dag version,
@@ -755,6 +768,7 @@ impl Scheduler {
             )),
             run_failures: std::sync::Mutex::new(HashMap::new()),
             effective: std::sync::Mutex::new(HashMap::new()),
+            warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
         };
         let _ = scheduler.adopt_or_reset_orphaned_tasks().await?;
         Ok(scheduler)
@@ -1893,250 +1907,6 @@ impl Scheduler {
                 )
             })
             .collect())
-    }
-
-    /// The critical section: advisory lock, pool capacity, `scheduled` → `queued`, then publish.
-    async fn queue_scheduled(&self) -> Result<usize, SchedulerError> {
-        let mut tx = self.pool.begin().await?;
-        let locked: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
-            .bind(SCHEDULER_LOCK)
-            .fetch_one(&mut *tx)
-            .await?;
-        if !locked {
-            tx.rollback().await?;
-            return Ok(0);
-        }
-
-        // `slot_pool FOR UPDATE NOWAIT`: another scheduler refreshing the pools must not block us.
-        let pools = match sqlx::query(
-            "select pool, slots, include_deferred from slot_pool for update nowait",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        {
-            Ok(pools) => pools,
-            Err(err)
-                if err
-                    .as_database_error()
-                    .and_then(|error| error.code())
-                    .as_deref()
-                    == Some("55P03") =>
-            {
-                tx.rollback().await?;
-                return Ok(0);
-            }
-            Err(err) => return Err(err.into()),
-        };
-        let mut capacity: HashMap<String, i64> = pools
-            .iter()
-            .map(|row| (row.get("pool"), row.get::<i32, _>("slots") as i64))
-            .collect();
-        let mut include_deferred: HashMap<String, bool> = pools
-            .iter()
-            .map(|row| (row.get("pool"), row.get("include_deferred")))
-            .collect();
-        let used = sqlx::query(
-            r#"
-            select pool,
-                   count(*) filter (where state in ('queued', 'running')) as queued,
-                   count(*) filter (where state = 'deferred') as deferred
-            from task_instance
-            where state in ('queued', 'running', 'deferred') and working_set
-            group by pool
-            "#,
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        for row in &used {
-            let pool: String = row.get("pool");
-            let queued: i64 = row.get("queued");
-            let deferred: i64 = row.get("deferred");
-            let used = queued
-                + if include_deferred.remove(&pool).unwrap_or(false) {
-                    deferred
-                } else {
-                    0
-                };
-            let slots = capacity.get(&pool).copied().unwrap_or(0);
-            capacity.insert(pool, if slots < 0 { i64::MAX } else { slots - used });
-        }
-        // `core.parallelism` caps every queued+running TI, across pools.
-        let total_active: i64 = sqlx::query_scalar(
-            "select count(*) from task_instance where state in ('queued', 'running') and working_set",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        let mut global_free = (self.config.parallel_slots - total_active).max(0);
-
-        let candidates = sqlx::query(
-            r#"
-            select ti.id::text as id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number,
-                   ti.dag_version_id::text as dag_version_id, ti.region_index, ti.queue,
-                   ti.pool, ti.pool_slots, ti.priority_weight, ti.hostname,
-                   ti.context_carrier, d.relative_fileloc, d.bundle_name, d.bundle_version,
-                   d.max_active_tasks,
-                   dr.context_carrier as run_carrier,
-                   (select count(*) from task_instance t2 where t2.dag_id = ti.dag_id
-                      and t2.state in ('queued', 'running') and t2.working_set) as dag_active
-            from task_instance ti
-            join dag d on d.dag_id = ti.dag_id
-            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-            where ti.state = 'scheduled' and ti.working_set
-            order by -ti.priority_weight, dr.logical_date, ti.region_index
-            limit $1
-            "#,
-        )
-        .bind(self.config.max_tis_per_query.max(1))
-        .fetch_all(&mut *tx)
-        .await?;
-
-        let mut frames = Vec::new();
-        let mut labels = Vec::new();
-        let mut queues = Vec::new();
-        let mut ids = Vec::new();
-        let mut dag_active: HashMap<String, i64> = HashMap::new();
-        let default_queue = airflow_config::get("operators", "default_queue")
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "default".to_string());
-        for row in &candidates {
-            let dag_id: String = row.get("dag_id");
-            let active = dag_active
-                .entry(dag_id.clone())
-                .or_insert(row.get("dag_active"));
-            // `dag.max_active_tasks` caps the Dag's queued+running tasks across its runs.
-            let dag_cap = row.get::<i32, _>("max_active_tasks") as i64;
-            if *active >= dag_cap.min(self.config.parallel_slots) {
-                continue;
-            }
-            let pool: String = row.get("pool");
-            let need = row.get::<Option<i32>, _>("pool_slots").unwrap_or(1).max(1) as i64;
-            let free = capacity.entry(pool.clone()).or_insert(0);
-            if *free <= 0 || global_free <= 0 {
-                continue;
-            }
-            *free -= need;
-            global_free -= 1;
-            *active += 1;
-
-            let external_id = uuid::Uuid::new_v4().to_string();
-            let updated = sqlx::query(
-                r#"
-                update task_instance
-                   set state = 'queued', queued_dttm = now(), queued_by_job_id = $2,
-                       external_executor_id = $3, hostname = ''
-                 where id = $1::uuid and state = 'scheduled' and working_set
-                "#,
-            )
-            .bind(row.get::<String, _>("id"))
-            .bind(self.job_id)
-            .bind(&external_id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            if updated == 0 {
-                continue;
-            }
-
-            let try_number: i32 = row.get("try_number");
-            let run_id: String = row.get("run_id");
-            let task_id: String = row.get("task_id");
-            let carrier: Option<Value> = row.try_get::<Option<Value>, _>("context_carrier")?;
-            let carrier = carrier
-                .and_then(|value| value.get("__var").cloned())
-                .unwrap_or(Value::Null);
-            let queue: String = row
-                .try_get::<Option<String>, _>("queue")?
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| default_queue.clone());
-            let ti = TiRef {
-                id: row.get("id"),
-                task_id: task_id.clone(),
-                dag_id: dag_id.clone(),
-                run_id: run_id.clone(),
-                try_number: try_number as i64,
-                dag_version_id: row.get("dag_version_id"),
-                map_index: row.get::<i32, _>("region_index") as i64,
-                hostname: Some(String::new()),
-                context_carrier: Some(carrier),
-                queue: queue.clone(),
-                pool_slots: row.get::<Option<i32>, _>("pool_slots").unwrap_or(1) as i64,
-                priority_weight: row.get::<Option<i32>, _>("priority_weight").unwrap_or(1) as i64,
-            };
-            let workload = Workload {
-                token: token(&ti, 600).map_err(SchedulerError::Workload)?,
-                dag_rel_path: row
-                    .try_get::<Option<String>, _>("relative_fileloc")?
-                    .unwrap_or_default(),
-                bundle_info: BundleInfo {
-                    name: row.get("bundle_name"),
-                    version: row.try_get("bundle_version")?,
-                    version_data: None,
-                },
-                log_path: Some(format!(
-                    "dag_id={dag_id}/run_id={run_id}/task_id={task_id}/attempt={try_number}.log"
-                )),
-                ti,
-                sentry_integration: "sentry_sdk.integrations.celery.CeleryIntegration".to_string(),
-                type_: WorkloadType::ExecuteTask,
-            };
-            frames.push(frame(&workload, &external_id));
-            labels.push(format!("{dag_id}.{task_id} try={try_number}"));
-            queues.push(queue);
-            ids.push(row.get::<String, _>("id"));
-        }
-        tx.commit().await?;
-
-        let mut broker_down = false;
-        let mut last_heartbeat = std::time::Instant::now();
-        for (((value, label), queue), id) in frames.iter().zip(labels).zip(queues).zip(ids) {
-            // Once one publish has used up its retries, do not pay the full cost for the rest of
-            // the batch: one cheap attempt each, and a success closes the breaker again.
-            let retries = if broker_down {
-                0
-            } else {
-                publish_max_retries()
-            };
-            match publish_with_retries(&self.config.redis_url, &queue, value, retries).await {
-                Ok(()) => {
-                    broker_down = false;
-                    println!("airflow-scheduler: queued {label}");
-                }
-                Err(err) => {
-                    broker_down = true;
-                    eprintln!("airflow-scheduler: cannot publish {label}: {err}");
-                    // 3.4.1's `_handle_executor_events` logs the mismatch before turning the
-                    // executor's FAILED event into `handle_failure`.
-                    let executor = airflow_config::get("core", "executor")
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| "CeleryExecutor".to_string());
-                    insert_event_for(
-                        self.pool,
-                        &id,
-                        "state mismatch",
-                        &format!(
-                            "Executor {executor} reported that the task instance {label} finished with state failed, but the task instance's state attribute is queued. Learn more: https://airflow.apache.org/docs/apache-airflow/stable/troubleshooting.html#task-state-changed-externally"
-                        ),
-                    )
-                    .await?;
-                    self.handle_attempt_failure(
-                        &id,
-                        &["queued"],
-                        &format!("Task could not be published to the broker ({err})."),
-                        None,
-                    )
-                    .await?;
-                }
-            }
-            // The publish attempts can take seconds; keep the scheduler job alive meanwhile, but
-            // do not pay an UPDATE on the job row for every task of a batch.
-            if last_heartbeat.elapsed().as_secs_f64() >= self.heartbeat_secs() {
-                self.heartbeat().await?;
-                last_heartbeat = std::time::Instant::now();
-            }
-        }
-        Ok(frames.len())
     }
 
     pub fn idle_sleep_secs(&self) -> f64 {

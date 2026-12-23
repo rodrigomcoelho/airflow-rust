@@ -185,6 +185,7 @@ mod tests {
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            warned_pool_lines: Mutex::new(HashSet::new()),
         };
         let runs = scheduler.running_runs().await.expect("running runs");
         assert_eq!(
