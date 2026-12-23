@@ -524,6 +524,59 @@ pub async fn create_task_instances(
     logical_date: Option<DateTime<Utc>>,
     carrier: &Value,
 ) -> Result<(), CreateTaskInstancesError> {
+    create_task_instances_for(
+        tx,
+        dag_id,
+        run_id,
+        dag_version_id,
+        data,
+        logical_date,
+        carrier,
+        None,
+    )
+    .await
+}
+
+/// The creation half of `DagRun.verify_integrity` (`models/dagrun.py:2077-2091`): only the tasks
+/// of `data` that have no instance in the run yet (`task_filter`). `existing_task_ids` is the set
+/// the caller already read, so no second query is spent.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_missing_task_instances(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    dag_version_id: &str,
+    data: &Value,
+    logical_date: Option<DateTime<Utc>>,
+    carrier: &Value,
+    existing_task_ids: &HashSet<String>,
+) -> Result<(), CreateTaskInstancesError> {
+    create_task_instances_for(
+        tx,
+        dag_id,
+        run_id,
+        dag_version_id,
+        data,
+        logical_date,
+        carrier,
+        Some(existing_task_ids),
+    )
+    .await
+}
+
+/// The one creation engine: a run's first instances (`skip` None) or the missing ones of an
+/// existing run (`skip` Some).
+#[allow(clippy::too_many_arguments)]
+async fn create_task_instances_for(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    dag_version_id: &str,
+    data: &Value,
+    logical_date: Option<DateTime<Utc>>,
+    carrier: &Value,
+    skip: Option<&HashSet<String>>,
+) -> Result<(), CreateTaskInstancesError> {
     // The inner Dag object is not enough: a caller passing it would create a run with no rows.
     if data.get("dag").is_none() {
         return Err(CreateTaskInstancesError::Database(sqlx::Error::Protocol(
@@ -545,6 +598,9 @@ pub async fn create_task_instances(
     // `_check_for_removed_or_restored_tasks` + `task_filter`: the tasks this run creates.
     let mut selected = Vec::new();
     for (task_id, _task) in tasks.tasks() {
+        if skip.is_some_and(|skip| skip.contains(task_id)) {
+            continue;
+        }
         let Some((start_date, end_date)) = tasks.date_range(task_id) else {
             continue;
         };

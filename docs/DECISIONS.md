@@ -2338,7 +2338,46 @@ abaixo de upstream, XCom, `expand_kwargs`, mapped group aninhado, segunda ordem,
 3.4.1: 125 linhas idênticas. A expansão posterior à criação (scheduler) é a metade seguinte desta
 mesma linha.
 
-## ADR-126: Expansão em tempo de execução das tasks mapped no scheduler
+## ADR-126: Um Dag que não grava vira import error do arquivo, e erros de banco são retentados
+
+Status: accepted (2026-12-23)
+Context: na 3.4.1, `update_dag_parsing_results_in_db` (`dag_processing/collection.py:601-717`)
+grava primeiro o bulk (`SerializedDAG.bulk_write_to_db`: linhas de `dag`, tags, assets) e depois
+cada Dag em `_serialize_dag_capturing_errors` (`:256-310`): um erro que não seja
+`OperationalError` vira `import_error` do arquivo do Dag, com o traceback cortado em
+`[core] dagbag_import_error_traceback_depth`, e os outros Dags do arquivo continuam. A escrita
+inteira é repetida em `run_with_db_retries` (`utils/retries.py:38-53`): `[database]
+max_db_retries` (3 tentativas), espera exponencial aleatória (`multiplier=0.5`, teto 5 s), e erro
+de tentativa anterior não é registrado. `_update_import_errors` e `_update_dag_warnings` vêm
+depois, cada um com o seu `try/except`: os Dags ficam quando só eles falham. No port nativo,
+`airflow-dagproc/src/port.rs::persist` gravava o arquivo inteiro numa transação: um erro de um Dag
+derrubava todos, com uma linha de log e nada na UI.
+Decision: `persist` faz uma primeira passada com exatamente os statements de hoje (sem
+savepoint). Um erro retentável (`retryable_sqlx`: SQLSTATE 08xxx, 40001, 40P01, 55P03, 53300,
+57P01/57P02/57P03, 57014 só de timeout, ou perda de conexão/pool) não dorme no writer: o arquivo
+volta para a fila com `WriteRetries` (espera exponencial aleatória `0,5 s × 2^(n-1)`, teto 5 s, até
+`max_db_retries` tentativas) e a descoberta não o reparseia antes da hora; depois da última
+tentativa a espera cresce até `min_file_process_interval`, sem `import_error`. Um erro não retentável repete
+o arquivo uma vez com um savepoint por Dag: o Dag que falha volta ao savepoint e vira
+`import_error` do seu arquivo (Dag id + motivo, cortado em `dagbag_import_error_traceback_depth`,
+sem senha nem DSN), os outros são gravados; `import_error` e `dag_warning` têm savepoint próprio.
+Um erro de bulk não retentável (tags, assets, referências) não é
+retentado: a transação volta, as últimas versões boas ficam, e um `import_error` do arquivo é
+escrito em transação própria. Quando esse import error foi escrito, o arquivo conta como parseado
+(com o snapshot), então uma falha permanente não é reparseada a cada volta nem impede o parse
+periódico dos outros arquivos; se nem o import error pôde ser escrito, vale o backoff.
+Consequences: `harness/dagproc/write-errors.sh` compara, contra o dag-processor de referência, o
+arquivo com um Dag bom e um Dag não serializável (`dag`, `serialized_dag`, `import_error` com o
+motivo final): 1 Dag bom gravado e 1 import error dos dois lados. Diferenças conhecidas,
+documentadas no harness: um valor jsonb com NUL - a 3.4.1 aborta a transação do arquivo e nenhuma
+linha de `dag`/`serialized_dag` aparece; numa tentativa seguinte ela pode gravar um `import_error`
+enganoso (`ForeignKeyViolation` da sessão abortada, verificado na imagem 3.4.1), enquanto o nativo
+desfaz só o Dag ruim, mantém o bom e grava o import error real. `has_import_errors`/`is_stale`: a 3.4.1
+marca `true`/stale na linha do Dag que falhou (o bulk já a tinha gravado); no nativo o savepoint
+desfaz a linha do Dag que falhou, então ela só é marcada se já existia - um Dag novo que falha não
+aparece, mas o import error do arquivo aparece. Um arquivo saudável não ganha nenhum statement
+(savepoint = 0, uma escrita por Dag, provado em teste com `ScratchDatabase`).
+## ADR-127: Expansão em tempo de execução das tasks mapped no scheduler
 
 Status: accepted (2026-12-23)
 Context: a 3.4.1 expande o placeholder `-1` em `_get_ready_tis` (`dagrun.py:1767-1830`) depois que as

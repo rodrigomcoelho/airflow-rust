@@ -133,6 +133,17 @@ for _ in $(seq 1 240); do
 done
 if [ "$open" != "0" ]; then
   P "select 'unfinished ' || dag_id || '/' || run_id || ' state=' || coalesce(state, 'null') || ' tis=' || (select string_agg(task_id || ':' || region_index || ':' || coalesce(state, 'null'), ',' order by task_id, region_index) from task_instance where dag_id = d.dag_id and run_id = d.run_id) from dag_run d where (dag_id, run_id) in $RUNS and (state is null or state not in ('success', 'failed'))" >&2
+  if [ "$MODE" = "--rust" ]; then
+    echo "--- rust front door log ---" >&2
+    tail -40 /tmp/mapped-sched-front.log >&2 || true
+    echo "--- rust scheduler log ---" >&2
+    tail -40 /tmp/rust-scheduler.log >&2 || true
+  else
+    echo "--- reference apiserver log ---" >&2
+    $COMPOSE logs --no-color --tail 40 airflow-apiserver >&2 || true
+    echo "--- reference scheduler log ---" >&2
+    $COMPOSE logs --no-color --tail 40 airflow-scheduler >&2 || true
+  fi
   exit 1
 fi
 
@@ -170,7 +181,8 @@ dump() {
       where dag_id = '$dag' and run_id = '$run' and task_id = 'value' and region_index in (0, 1)")
     printf 'full=%s\n' "$full"
     if [ "${SC2_RAW_FULL:-0}" = "1" ]; then
-      P "select to_jsonb(ti)::text from task_instance ti where dag_id = '$dag' and run_id = '$run' and task_id = 'value' and region_index in (0, 1) order by region_index" > "/tmp/sc2-full-$label.txt"
+      local mode="${MODE#--}"
+      P "select to_jsonb(ti)::text from task_instance ti where dag_id = '$dag' and run_id = '$run' and task_id = 'value' and region_index in (0, 1) order by region_index" > "/tmp/sc2-full-$mode-$dag-$run.txt"
     fi
   fi
 }
