@@ -4,12 +4,14 @@
 //! `models/dynamic_region.py:383-405,520-587`, `execution_api/routes/task_instances.py:1470-1812`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::mapped::{self, PinnedDag, Region};
 use crate::port::ExecutionError;
 use crate::task_reads::Filters;
 
@@ -27,15 +29,6 @@ fn internal(message: impl Into<String>) -> ExecutionError {
 
 fn slot_conflict() -> ExecutionError {
     ExecutionError::Conflict(json!("Multiple live task instances share a task slot"))
-}
-
-/// One `dynamic_region` row of an ancestry.
-#[derive(Debug, Clone)]
-struct Region {
-    node_id: String,
-    parent_region_id: Option<Uuid>,
-    parent_region_index: Option<i32>,
-    forked_from_region_id: Option<Uuid>,
 }
 
 /// A task's pinned definition, reduced to what the coordinate resolver asks of it.
@@ -58,56 +51,12 @@ struct TiRow {
     slot: i32,
 }
 
-/// One serialized Dag: its `dag` root.
-struct DagDoc {
-    root: Value,
-}
-
-impl DagDoc {
-    fn parse(document: Value) -> Option<Self> {
-        Some(DagDoc {
-            root: document.get("dag")?.clone(),
-        })
-    }
-
-    fn task(&self, task_id: &str) -> Option<&Value> {
-        self.root.get("tasks")?.as_array()?.iter().find_map(|task| {
-            let var = task.get("__var")?;
-            (var.get("task_id")?.as_str()? == task_id).then_some(var)
-        })
-    }
-}
-
-/// `child_group` (`serialization/definitions/taskgroup.py:82-90`).
-struct Group {
-    id: Option<String>,
-    raw: bool,
-    prefix: bool,
-}
-
-fn child_group(group: &Value, parent: Option<&Group>) -> Group {
-    let raw = group.get("_group_id").and_then(Value::as_str);
-    let id = raw.map(|raw| match parent {
-        Some(parent) if parent.raw && parent.prefix => parent
-            .id
-            .as_deref()
-            .map_or_else(|| raw.into(), |id| format!("{id}.{raw}")),
-        _ => raw.into(),
-    });
-    Group {
-        id,
-        raw: raw.is_some(),
-        prefix: group
-            .get("prefix_group_id")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-    }
-}
+type DagDoc = PinnedDag;
 
 /// `SerializedDAG.task_group_dict` (`taskgroup.py:176-186`).
-fn group_dict(root: &Value) -> HashMap<String, Value> {
-    fn walk(group: &Value, parent: Option<&Group>, out: &mut HashMap<String, Value>) {
-        let context = child_group(group, parent);
+fn group_dict(root: Option<&Value>) -> HashMap<String, Value> {
+    fn walk(group: &Value, parent: Option<&mapped::Group>, out: &mut HashMap<String, Value>) {
+        let context = mapped::child_group(group, parent);
         if let Some(id) = &context.id {
             out.insert(id.clone(), group.clone());
         }
@@ -122,7 +71,7 @@ fn group_dict(root: &Value) -> HashMap<String, Value> {
         }
     }
     let mut out = HashMap::new();
-    if let Some(group) = root.get("task_group") {
+    if let Some(group) = root {
         walk(group, None, &mut out);
     }
     out
@@ -151,106 +100,19 @@ fn group_task_ids(group: &Value) -> Vec<String> {
     out
 }
 
-/// `enclosing_loop` (`task_coordinates.py:86-93`): the innermost loop group holding the task.
-fn enclosing_loop(root: &Value, task_id: &str) -> Option<String> {
-    fn find(
-        group: &Value,
-        parent: Option<&Group>,
-        found: Option<String>,
-        task_id: &str,
-    ) -> Option<String> {
-        let context = child_group(group, parent);
-        let current = match group.get("loop").filter(|loop_| !loop_.is_null()) {
-            Some(_) => context.id.clone().or(found),
-            None => found,
-        };
-        for child in group.get("children")?.as_object()?.values() {
-            match (child.get(0).and_then(Value::as_str), child.get(1)) {
-                (Some("operator"), Some(task)) if task.as_str() == Some(task_id) => return current,
-                (Some("taskgroup"), Some(value)) => {
-                    if let Some(found) = find(value, Some(&context), current.clone(), task_id) {
-                        return Some(found);
-                    }
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-    find(root.get("task_group")?, None, None, task_id)
-}
-
-fn needs_expansion(task: &Value) -> bool {
-    let flag = |key: &str| task.get(key).and_then(Value::as_bool) == Some(true);
-    flag("_is_mapped") || flag("_needs_expansion")
-}
-
 fn task_info(dag: &DagDoc, task_id: &str) -> Option<TaskInfo> {
     let task = dag.task(task_id)?;
     Some(TaskInfo {
-        mapped: needs_expansion(task),
-        loop_node_id: enclosing_loop(&dag.root, task_id),
+        mapped: mapped::needs_expansion(task),
+        loop_node_id: mapped::enclosing_loop(dag, task_id).map(|(node_id, _)| node_id),
     })
-}
-
-/// `loop_position` (`models/dynamic_region.py:546-571`): the loop's fork family root and iteration.
-fn loop_position(
-    regions: &HashMap<Uuid, Region>,
-    mut coordinate_id: Uuid,
-    mut index: i32,
-    loop_node_id: &str,
-) -> Result<Option<(Uuid, i32)>, String> {
-    let mut seen = HashSet::new();
-    while coordinate_id != SENTINEL {
-        if !seen.insert(coordinate_id) {
-            return Err("Cyclic region ancestry".into());
-        }
-        let region = regions
-            .get(&coordinate_id)
-            .ok_or_else(|| format!("region {coordinate_id} not found"))?;
-        if region.node_id == loop_node_id {
-            let mut family = coordinate_id;
-            let mut lineage = HashSet::new();
-            while let Some(forked) = regions
-                .get(&family)
-                .ok_or_else(|| format!("region {family} not found"))?
-                .forked_from_region_id
-            {
-                if !lineage.insert(family) {
-                    return Err("Cyclic region lineage".into());
-                }
-                family = forked;
-            }
-            return Ok(Some((family, index)));
-        }
-        match (region.parent_region_id, region.parent_region_index) {
-            (Some(parent), Some(parent_index)) => (coordinate_id, index) = (parent, parent_index),
-            _ => break,
-        }
-    }
-    Ok(None)
-}
-
-fn decode_document(
-    data: Option<Value>,
-    compressed: Option<Vec<u8>>,
-) -> Result<Option<Value>, ExecutionError> {
-    match data.filter(|value| !value.is_null()) {
-        Some(document) => Ok(Some(document)),
-        None => match compressed {
-            Some(blob) => airflow_db::decode_compressed_payload(&blob)
-                .map(Some)
-                .map_err(|err| internal(format!("cannot decode the serialized Dag: {err}"))),
-            None => Ok(None),
-        },
-    }
 }
 
 /// The pinned-Dag and region-ancestry caches of one request.
 struct Resolver<'a> {
     pool: &'a PgPool,
-    dags: HashMap<Uuid, Option<DagDoc>>,
-    latest: HashMap<String, DagDoc>,
+    dags: HashMap<Uuid, Option<Arc<DagDoc>>>,
+    latest: HashMap<String, Arc<DagDoc>>,
     regions: HashMap<(String, String), HashMap<Uuid, Region>>,
 }
 
@@ -269,22 +131,16 @@ impl<'a> Resolver<'a> {
             return Ok(None);
         };
         if !self.dags.contains_key(&version) {
-            let row = sqlx::query(
-                "select data, data_compressed from serialized_dag where dag_version_id = $1",
-            )
-            .bind(version)
-            .fetch_optional(self.pool)
-            .await?;
-            let dag = match row {
-                None => None,
-                Some(row) => {
-                    decode_document(row.try_get("data")?, row.try_get("data_compressed")?)?
-                        .and_then(DagDoc::parse)
-                }
-            };
+            let pool = self.pool;
+            let mut conn = pool.acquire().await?;
+            let dag = mapped::cached_dag(&mut conn, version).await?;
             self.dags.insert(version, dag);
         }
-        Ok(self.dags.get(&version).and_then(Option::as_ref))
+        Ok(self
+            .dags
+            .get(&version)
+            .and_then(Option::as_ref)
+            .map(Arc::as_ref))
     }
 
     async fn task_info(
@@ -301,28 +157,25 @@ impl<'a> Resolver<'a> {
     /// The latest serialized Dag of a Dag id (`SerializedDagModel.get`, `serialized_dag.py:824-847`).
     async fn latest_dag(&mut self, dag_id: &str) -> Result<Option<&DagDoc>, ExecutionError> {
         if !self.latest.contains_key(dag_id) {
-            let row = sqlx::query(
-                "select sd.data, sd.data_compressed from serialized_dag sd \
+            let pool = self.pool;
+            let mut conn = pool.acquire().await?;
+            let version: Option<Uuid> = sqlx::query_scalar(
+                "select sd.dag_version_id from serialized_dag sd \
                  join dag_version dv on dv.id = sd.dag_version_id \
                  where sd.dag_id = $1 order by dv.version_number desc limit 1",
             )
             .bind(dag_id)
-            .fetch_optional(self.pool)
+            .fetch_optional(&mut *conn)
             .await?;
-            let Some(row) = row else {
+            let Some(version) = version else {
                 return Ok(None);
             };
-            let Some(document) =
-                decode_document(row.try_get("data")?, row.try_get("data_compressed")?)?
-            else {
-                return Ok(None);
-            };
-            let Some(dag) = DagDoc::parse(document) else {
+            let Some(dag) = mapped::cached_dag(&mut conn, version).await? else {
                 return Ok(None);
             };
             self.latest.insert(dag_id.to_string(), dag);
         }
-        Ok(self.latest.get(dag_id))
+        Ok(self.latest.get(dag_id).map(Arc::as_ref))
     }
 
     /// `load_region_ancestry` (`dynamic_region.py:520-544`), cached per Dag run.
@@ -338,47 +191,11 @@ impl<'a> Resolver<'a> {
             .get(&key)
             .is_some_and(|regions| regions.contains_key(&region_id) || region_id == SENTINEL);
         if !known {
-            let mut regions: HashMap<Uuid, Region> = HashMap::new();
-            let mut pending: HashSet<Uuid> = HashSet::from([region_id]);
-            pending.remove(&SENTINEL);
-            while !pending.is_empty() {
-                let ids: Vec<Uuid> = pending.iter().copied().collect();
-                let rows = sqlx::query(
-                    "select id, node_id, parent_region_id, parent_region_index, forked_from_region_id \
-                     from dynamic_region where dag_id = $1 and run_id = $2 and id = any($3::uuid[])",
-                )
-                .bind(dag_id)
-                .bind(run_id)
-                .bind(&ids)
-                .fetch_all(self.pool)
-                .await?;
-                if rows.len() != pending.len() {
-                    return Err(internal(
-                        "Region context does not belong to the requested DagRun",
-                    ));
-                }
-                let mut next = HashSet::new();
-                for row in rows {
-                    let id: Uuid = row.try_get("id")?;
-                    let region = Region {
-                        node_id: row.try_get("node_id")?,
-                        parent_region_id: row.try_get("parent_region_id")?,
-                        parent_region_index: row.try_get("parent_region_index")?,
-                        forked_from_region_id: row.try_get("forked_from_region_id")?,
-                    };
-                    for reference in [region.parent_region_id, region.forked_from_region_id]
-                        .into_iter()
-                        .flatten()
-                    {
-                        if !regions.contains_key(&reference) {
-                            next.insert(reference);
-                        }
-                    }
-                    regions.insert(id, region);
-                }
-                pending = next;
-            }
-            self.regions.entry(key.clone()).or_default().extend(regions);
+            let pool = self.pool;
+            let mut conn = pool.acquire().await?;
+            let loaded = mapped::load_region_ancestry(&mut conn, dag_id, run_id, region_id).await?;
+            drop(conn);
+            self.regions.entry(key.clone()).or_default().extend(loaded);
         }
         Ok(self.regions.get(&key).expect("inserted above"))
     }
@@ -399,9 +216,7 @@ impl<'a> Resolver<'a> {
             return Ok(Vec::new());
         };
         let regions = self.ancestry(dag_id, &row.run_id, row.region_id).await?;
-        match loop_position(regions, row.region_id, row.region_index, &loop_node_id)
-            .map_err(internal)?
-        {
+        match mapped::loop_position(regions, row.region_id, row.region_index, &loop_node_id)? {
             Some((_, iteration)) => Ok(vec![(loop_node_id, iteration)]),
             None => Err(internal(
                 "Task coordinates do not belong to the pinned loop",
@@ -517,7 +332,7 @@ async fn group_tasks(
     let Some(dag) = resolver.latest_dag(dag_id).await? else {
         return Err(internal(format!("Dag {dag_id} not found")));
     };
-    let groups = group_dict(&dag.root);
+    let groups = group_dict(dag.group());
     let Some(group) = groups.get(group_id) else {
         return Err(ExecutionError::NotFound(json!({
             "reason": "not_found",
@@ -1072,6 +887,7 @@ mod tests {
             parent_region_id: parent.map(|p| p.0),
             parent_region_index: parent.map(|p| p.1),
             forked_from_region_id: fork,
+            resumes_from_index: None,
         }
     }
 
@@ -1084,23 +900,13 @@ mod tests {
                     "b": ["operator", "outer.inner.b"]}}]}}],
             "plain": ["taskgroup", {"_group_id": "plain", "prefix_group_id": false, "children": {
                 "c": ["operator", "plain.c"]}}]}}});
-        let groups = group_dict(&root);
+        let groups = group_dict(root.get("task_group"));
         assert!(groups.contains_key("outer"));
         assert!(groups.contains_key("outer.inner"));
         assert!(groups.contains_key("plain"));
         let mut tasks = group_task_ids(&groups["outer"]);
         tasks.sort();
         assert_eq!(tasks, ["outer.a", "outer.inner.b"]);
-    }
-
-    #[test]
-    fn the_enclosing_loop_is_the_innermost_one() {
-        let root = json!({"task_group": {"_group_id": null, "prefix_group_id": true, "children": {
-            "body": ["taskgroup", {"_group_id": "body", "prefix_group_id": true,
-                "loop": {"max_iterations": 3}, "children": {
-                    "work": ["operator", "body.work"]}}]}}});
-        assert_eq!(enclosing_loop(&root, "body.work").as_deref(), Some("body"));
-        assert_eq!(enclosing_loop(&root, "other"), None);
     }
 
     #[test]
@@ -1113,9 +919,9 @@ mod tests {
             (fork, region("body", None, Some(original))),
             (nested, region("body.work", Some((fork, 3)), None)),
         ]);
-        assert_eq!(loop_position(&regions, nested, 0, "body").unwrap(), Some((original, 3)));
-        assert_eq!(loop_position(&regions, original, 1, "body").unwrap(), Some((original, 1)));
-        assert_eq!(loop_position(&regions, nested, 0, "other").unwrap(), None);
+        assert_eq!(mapped::loop_position(&regions, nested, 0, "body").unwrap(), Some((original, 3)));
+        assert_eq!(mapped::loop_position(&regions, original, 1, "body").unwrap(), Some((original, 1)));
+        assert_eq!(mapped::loop_position(&regions, nested, 0, "other").unwrap(), None);
     }
 
     #[test]

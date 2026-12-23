@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Triggerer semantics A/B on the shared reference stack: multi-event, timeout, user cancel and
+# SIGTERM. Assumes harness/triggerer/run.sh already started the triggerer for this mode.
+set -euo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/../.."
+
+MODE="${1:-original}"
+TRIGGERER_PID="${2:-}"
+BASE="${BASE:-http://localhost:8080}"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
+TOKEN="$(cat .dev-token)"
+MARKERS="$PWD/logs/trigger_fixture/markers.log"
+mkdir -p "$PWD/logs/trigger_fixture"
+
+psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
+api() { curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@"; }
+has() { [ -f "$MARKERS" ] && grep -qx "$1" "$MARKERS"; }
+count() { [ -f "$MARKERS" ] && grep -c "^$1" "$MARKERS" || true; }
+yes_no() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+
+for _ in $(seq 1 90); do
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$BASE/api/v2/dags/trigger_semantics")" = "200" ] && break
+  sleep 1
+done
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$BASE/api/v2/dags/trigger_semantics")
+[ "$code" = "200" ] || { echo "trigger_semantics DAG not available (HTTP $code)" >&2; exit 1; }
+api -X PATCH -d '{"is_paused": false}' "$BASE/api/v2/dags/trigger_semantics" > /dev/null
+
+trigger_run() {
+  rm -f "$MARKERS"
+  local logical_date
+  logical_date=$(.venv/bin/python -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).isoformat())')
+  api -X POST -d "{\"logical_date\":\"$logical_date\",\"conf\":{\"scenario\":\"$1\"}}" "$BASE/api/v2/dags/trigger_semantics/dagRuns" > /dev/null
+}
+wait_marker() {
+  local name="$1" timeout="${2:-90}"
+  for _ in $(seq 1 "$timeout"); do
+    if has "$name"; then return 0; fi
+    sleep 1
+  done
+  echo "timed out waiting for marker $name (have: $(tr '\n' ' ' < "$MARKERS" 2>/dev/null))" >&2
+  return 1
+}
+ti_state() {
+  psql_q "select state from task_instance where dag_id = 'trigger_semantics' and task_id = '$1' order by id desc limit 1"
+}
+wait_ti_state() {
+  local task="$1" want="$2" timeout="${3:-120}"
+  for _ in $(seq 1 "$timeout"); do
+    [ "$(ti_state "$task")" = "$want" ] && return 0
+    sleep 1
+  done
+  echo "timed out waiting for $task=$want (have $(ti_state "$task"))" >&2
+  return 1
+}
+
+# Multi-event: the runner stays alive after the first event and still runs cleanup.
+trigger_run multi
+wait_marker multi-event-0 60
+wait_marker multi-cleanup 90
+printf 'multi: events=%s cleanup=%s\n' "$(count multi-event-)" "$(yes_no has multi-cleanup)"
+[ "$(count multi-event-)" -ge 2 ]
+
+# Trigger timeout: cancelled without on_kill once trigger_timeout expires.
+trigger_run timeout
+wait_marker timeout-start 60
+wait_marker timeout-cleanup 120
+printf 'timeout: cleanup=%s on-kill=%s\n' "$(yes_no has timeout-cleanup)" "$(yes_no has timeout-on-kill)"
+
+# User cancel: the task is failed directly, the trigger row disappears and on_kill runs.
+trigger_run user
+wait_marker user-start 60
+psql_q "update task_instance set state = 'failed'
+         where dag_id = 'trigger_semantics' and task_id = 'user' and state = 'deferred'" > /dev/null
+wait_marker user-on-kill 90
+wait_marker user-cleanup 90
+printf 'user: on-kill=%s cleanup=%s\n' "$(yes_no has user-on-kill)" "$(yes_no has user-cleanup)"
+
+# User stdout must not corrupt the protocol record: the task still completes.
+trigger_run printing
+wait_ti_state printing success 120
+printf 'printing: task=success marker=%s\n' "$(yes_no has printing-event)"
+
+# A trigger that ends without an event fails its task instead of being re-created forever.
+trigger_run no-event
+wait_ti_state no_event failed 120
+printf 'no-event: task=failed\n'
+
+# A module that exits on import fails only its trigger; the healthy one still runs.
+trigger_run bad-import
+wait_ti_state bad_import failed 120
+wait_ti_state healthy_import success 180
+printf 'bad-import: task=failed healthy=success\n'
+
+# A blocking trigger delays the loop, but both tasks still complete.
+trigger_run blocking
+rm -f "$PWD/logs/trigger_fixture/blocked-once"
+wait_ti_state blocking success 180
+wait_ti_state healthy_blocking success 180
+printf 'blocking: task=success healthy=success\n'
+
+# SIGTERM: graceful stop cancels with cleanup and without on_kill.
+trigger_run sigterm
+wait_marker sigterm-start 60
+if [ "$MODE" = "--rust" ]; then
+  kill -TERM "$TRIGGERER_PID"
+  for _ in $(seq 1 90); do kill -0 "$TRIGGERER_PID" 2>/dev/null || break; sleep 1; done
+else
+  $COMPOSE stop -t 30 airflow-triggerer > /dev/null
+fi
+wait_marker sigterm-cleanup 60
+printf 'sigterm: cleanup=%s on-kill=%s\n' "$(yes_no has sigterm-cleanup)" "$(yes_no has sigterm-on-kill)"

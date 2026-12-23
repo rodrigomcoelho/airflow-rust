@@ -14,12 +14,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
-use crate::port::{ExecutionError, reject_reserved_xcom_key};
-
-/// The public map index (`task_coordinates.py:106-116`): a plain row reports its region index, a
-/// regional row is collapsed to -1.
-/// shortcut: a mapped row keeps -1 here; `task_groups` owns the region-aware expression.
-const PUBLIC_INDEX: &str = "case when ti.region_id = '00000000-0000-0000-0000-000000000000' then ti.region_index else -1 end";
+use crate::port::ExecutionError;
 
 /// Filters shared by `count` and `states` (`task_instances.py:1546-1560`).
 #[derive(Default)]
@@ -88,74 +83,6 @@ pub async fn set_dag_run_note(
     .execute(pool)
     .await?;
     Ok(())
-}
-
-/// `DELETE /execution/xcoms/...` (`delete_xcom` + `_find_writer_id`): the caller's own attempt is
-/// deleted, otherwise the single live producer of the coordinates.
-pub async fn delete_xcom(
-    pool: &PgPool,
-    token_id: &str,
-    dag_id: &str,
-    run_id: &str,
-    task_id: &str,
-    key: &str,
-    map_index: i32,
-) -> Result<Value, ExecutionError> {
-    reject_reserved_xcom_key(key)?;
-    let caller = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"
-        select id::text as id, {PUBLIC_INDEX} as public_index
-          from task_instance ti
-         where ti.id = $1::uuid and ti.dag_id = $2 and ti.run_id = $3 and ti.task_id = $4
-        "#
-    )))
-    .bind(token_id)
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .fetch_optional(pool)
-    .await?;
-    let caller_matches = caller.as_ref().is_some_and(|row| {
-        row.try_get::<i32, _>("public_index")
-            .is_ok_and(|index| index == map_index)
-    });
-
-    let target = if let Some(row) = caller.filter(|_| caller_matches) {
-        Some(row.try_get::<String, _>("id")?)
-    } else {
-        let ids = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"
-            select ti.id::text as id
-              from task_instance ti
-             where ti.working_set and ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
-               and {PUBLIC_INDEX} = $4
-             limit 2
-            "#
-        )))
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(map_index)
-        .fetch_all(pool)
-        .await?;
-        match ids.len() {
-            0 => None,
-            1 => Some(ids[0].try_get("id")?),
-            _ => {
-                return Err(ExecutionError::Conflict(json!(format!(
-                    "More than one live task instance matches {dag_id}.{task_id} in run {run_id}"
-                ))));
-            }
-        }
-    };
-    if let Some(target) = target {
-        sqlx::query("delete from xcom_v2 where task_instance_id = $1::uuid and key = $2")
-            .bind(target)
-            .bind(key)
-            .execute(pool)
-            .await?;
-    }
-    Ok(json!({ "message": format!("XCom with key: {key} successfully deleted.") }))
 }
 
 /// `GET /execution/task-instances/{id}/validate-inlets-and-outlets`
