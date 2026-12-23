@@ -2002,6 +2002,8 @@ mod tests {
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            warned_pool_lines: Mutex::new(HashSet::new()),
+            last_pool_warning: Mutex::new(None),
         };
         let first = scheduler
             .dag_facts(&mut tx, "d", None)
@@ -2177,6 +2179,8 @@ mod tests {
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            warned_pool_lines: Mutex::new(HashSet::new()),
+            last_pool_warning: Mutex::new(None),
         };
         let facts = scheduler
             .dag_facts(&mut tx, "d", None)
