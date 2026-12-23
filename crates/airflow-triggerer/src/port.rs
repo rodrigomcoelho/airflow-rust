@@ -1106,6 +1106,11 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
             }
         }
         event::RunnerFrame::EventError { id, reason, error } => {
+            if let Some(run) = state.lock().await.runs.get_mut(&id) {
+                // The task is failed through __fail__ here; the finished frame must not fail it
+                // a second time.
+                run.failed = true;
+            }
             event_error(pool, id, &reason, &error).await;
         }
         event::RunnerFrame::Finished { id } => {
