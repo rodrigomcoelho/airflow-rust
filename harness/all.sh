@@ -354,6 +354,7 @@ priority_ab() {
     diff -q /tmp/suite-priority-original.txt /tmp/suite-priority-rust.txt
 }
 step "dagproc/errors" sh harness/dagproc/errors.sh
+step "dagproc/write-errors" sh harness/dagproc/write-errors.sh
 step "dagproc/priority" priority_ab
 step "dagproc/callbacks" callbacks_ab
 step "dagproc/incremental" sh harness/dagproc/incremental.sh

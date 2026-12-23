@@ -482,7 +482,7 @@ def _validate_custom_family(value, kind: str, cls_path: str) -> None:
     registered = getattr(plugins_manager, getters[kind])()
     if cls_path not in registered:
         messages = {
-            "timetable": f"Timetable class {cls_path!r} is not registered or you have a top level database access that disrupted the session.",
+            "timetable": f"Timetable class {cls_path!r} is not registered or you have a top level database access that disrupted the session. Please check the airflow best practices documentation.",
             "mapper": f"PartitionMapper class {cls_path!r} could not be imported or you have a top level database access that disrupted the session.",
             "window": f"Window class {cls_path!r} is not registered. Custom Window subclasses must be registered via the ``windows`` attribute on an AirflowPlugin.",
         }
