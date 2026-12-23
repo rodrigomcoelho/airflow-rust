@@ -791,7 +791,7 @@ impl Scheduler {
         let row = sqlx::query(
             r#"
             select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.try_number, ti.max_tries,
-                   ti.state, ti.working_set,
+                   ti.state as ti_state, ti.working_set,
                    ti.last_heartbeat_at < now() - make_interval(secs => $2) as heartbeat_expired,
                    coalesce(
                        ti.dag_version_id,
@@ -821,7 +821,7 @@ impl Scheduler {
         let Some(row) = row else {
             return Ok(false);
         };
-        let state: Option<String> = row.get("state");
+        let state: Option<String> = row.get("ti_state");
         let working_set: bool = row.get("working_set");
         if !working_set
             || !state

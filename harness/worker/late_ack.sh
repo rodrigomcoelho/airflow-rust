@@ -23,6 +23,7 @@ psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "
 redis_cli() { $COMPOSE exec -T redis redis-cli -n 0 --raw "$@" < /dev/null | tr -d '\r'; }
 
 cleanup() {
+  status=$?
   # macOS bash 3.2 errors on "${arr[@]}" when the array is empty under `set -u`.
   for pid in ${WORKER_PIDS[@]+"${WORKER_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   kill_own "target/debug/airflow-worker"
@@ -30,7 +31,11 @@ cleanup() {
   kill_own "target/debug/airflow-execution"
   rm -f dags/late_ack.py "$SIDE_EFFECT"
   $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
-  rm -rf "$HOME_DIR"
+  if [ "$status" = 0 ]; then
+    rm -rf "$HOME_DIR"
+  else
+    echo "a case failed: the worker and task logs are kept in $HOME_DIR" >&2
+  fi
 }
 trap cleanup EXIT
 
