@@ -13,6 +13,8 @@ name = "airflow_dagrow"
 path = "src/lib.rs"
 
 [dependencies]
+airflow-config = { workspace = true }
+airflow-fernet = { workspace = true }
 serde = { workspace = true }
 # `preserve_order`: asset expressions and partition mapper entries keep the key order the
 # dag-processor's ORM read returns.
@@ -21,4 +23,7 @@ chrono = { workspace = true, features = ["serde"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
 
 [dev-dependencies]
+airflow-db = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# The statement-count test listens to the tracing events sqlx emits per query.
+tracing = "0.1"

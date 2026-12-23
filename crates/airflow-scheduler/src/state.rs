@@ -142,6 +142,8 @@ pub struct DagFacts {
     /// (0 = off). The serialized Dag carries it already filled from config when the Dag did
     /// not set it; the caller applies the config fallback for a document without the key.
     pub max_consecutive_failed_dag_runs: i64,
+    /// Asset scheduling facts from the serialized timetable (triggered, gated, condition).
+    pub assets: crate::assets::AssetSchedule,
 }
 
 impl DagFacts {
@@ -188,6 +190,7 @@ impl DagFacts {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             max_consecutive_failed_dag_runs: auto_pause_limit(dag, 0),
+            assets: crate::assets::AssetSchedule::from_dag(dag),
         };
         facts.leaves = facts.effective_leaves();
         facts.setup_ancestors = facts
