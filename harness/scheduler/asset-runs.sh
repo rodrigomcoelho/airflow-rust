@@ -145,6 +145,17 @@ dump() {
   } > "$out.txt"
 }
 
+# The worker runs on the host while its task child runs in a container: the host's own address is
+# the one URL both can reach (host.docker.internal does not resolve on the host).
+host_address() {
+  local address=""
+  if command -v ipconfig >/dev/null 2>&1; then
+    address=$(ipconfig getifaddr "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" 2>/dev/null || true)
+  fi
+  [ -n "$address" ] || address=$(hostname -I 2>/dev/null | awk '{print $1}')
+  printf '%s' "$address"
+}
+
 # Native runtime end to end: the producer's task succeeds through the Rust worker and the
 # Execution API (no row inserted by hand), which writes the asset event and queues the consumer;
 # the consumer's asset-triggered run is created and finishes too.
@@ -173,12 +184,18 @@ run_end_to_end() {
   done
   sh scripts/run-rust-scheduler.sh > "$WORK/e2e-scheduler.log" 2>&1 &
   RUST_PIDS+=("$!")
+  local address
+  address=$(host_address)
+  if [ -z "$address" ]; then
+    echo "cannot determine the host address the worker and its task container share" >&2
+    return 1
+  fi
   # Same ambient configuration the other native scripts load from .env.
   (
     set -a
     . ./.env
     set +a
-    RUST_WORKER_EXECUTION_URL="http://host.docker.internal:18093/execution/" \
+    RUST_WORKER_EXECUTION_URL="http://$address:18093/execution/" \
       exec target/debug/airflow-worker
   ) > "$WORK/e2e-worker.log" 2>&1 &
   RUST_PIDS+=("$!")
