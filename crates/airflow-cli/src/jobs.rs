@@ -102,8 +102,11 @@ async fn check(args: &[String]) -> Option<i32> {
     }
     if local {
         match airflow_config::hostname::get_hostname() {
-            Some(value) => hostname = Some(value),
-            None => return None,
+            Ok(value) => hostname = Some(value),
+            Err(error) => {
+                eprintln!("{error}");
+                return None;
+            }
         }
     }
     let job_type = job_type.unwrap_or_default();

@@ -298,8 +298,9 @@ fn escape_single_quotes(value: &str) -> String {
 }
 
 fn origin() -> String {
+    // The worker already refuses to start on a broken callable; this is the producer identity.
     let hostname =
-        airflow_config::hostname::get_hostname().unwrap_or_else(|| "localhost".to_string());
+        airflow_config::hostname::get_hostname().unwrap_or_else(|_| "localhost".to_string());
     format!("gen{}@{}", std::process::id(), hostname)
 }
 

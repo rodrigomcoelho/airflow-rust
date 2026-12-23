@@ -123,6 +123,8 @@ pub enum SchedulerError {
     Publish(airflow_executor::PublishError),
     /// A task's executor config could not be decoded while creating its run's task instances.
     ExecutorConfig(String),
+    /// A configuration value that cannot be used, such as a broken hostname callable.
+    Config(String),
 }
 
 impl std::fmt::Display for SchedulerError {
@@ -133,6 +135,7 @@ impl std::fmt::Display for SchedulerError {
             SchedulerError::Workload(err) => write!(f, "workload token: {err}"),
             SchedulerError::Publish(err) => write!(f, "publish: {err}"),
             SchedulerError::ExecutorConfig(message) => write!(f, "executor config: {message}"),
+            SchedulerError::Config(message) => write!(f, "config: {message}"),
         }
     }
 }
@@ -915,8 +918,7 @@ impl Scheduler {
             .ok_or_else(|| SchedulerError::Database(sqlx::Error::PoolClosed))?;
         let (result_source, result_line) = crate::executor_events::ResultSource::from_config();
         println!("{result_line}");
-        let hostname =
-            airflow_config::hostname::get_hostname().unwrap_or_else(|| "localhost".to_string());
+        let hostname = airflow_config::hostname::get_hostname().map_err(SchedulerError::Config)?;
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         let executor = airflow_config::get("core", "executor")
             .filter(|value| !value.is_empty())

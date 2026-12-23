@@ -331,8 +331,7 @@ impl Triggerer {
                 )));
             }
         }
-        let hostname =
-            airflow_config::hostname::get_hostname().unwrap_or_else(|| "localhost".to_string());
+        let hostname = airflow_config::hostname::get_hostname().map_err(TriggererError::Config)?;
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         // A previous triggerer whose heartbeat stopped is failed, as `Trigger.assign_unassigned`
         // treats it as dead and reassigns its triggers.
