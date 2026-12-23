@@ -312,16 +312,19 @@ fi
 # Every built-in mapper of 3.4.1 maps the event through airflow-assets/src/mappers.rs. The
 # partitioned Dag's serialized timetable is rewritten for each case; the reference and the
 # native API read the same row, so the A/B covers the whole `_queue_partitioned_dags` write.
+# The values are exactly `encode_partition_mapper(...)` of 3.4.1 (every field the reference
+# deserializer requires, not just the ones the port defaults).
 IDENTITY_MAPPER='{"__type":"airflow.partition_mappers.identity.IdentityMapper","__var":{}}'
-FANOUT_MAPPER='{"__type":"airflow.partition_mappers.temporal.FanOutMapper","__var":{"upstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfWeekMapper","__var":{}},"window":{"__type":"airflow.partition_mappers.window.WeekWindow","__var":{"direction":"forward"}},"downstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{}}}}'
-CAPPED_MAPPER='{"__type":"airflow.partition_mappers.temporal.FanOutMapper","__var":{"upstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfWeekMapper","__var":{}},"window":{"__type":"airflow.partition_mappers.window.WeekWindow","__var":{"direction":"forward"}},"downstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{}},"max_downstream_keys":3}}'
-ROLLUP_MAPPER='{"__type":"airflow.partition_mappers.base.RollupMapper","__var":{"upstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{}},"window":{"__type":"airflow.partition_mappers.window.DayWindow","__var":{}},"wait_policy":{"__type":"airflow.partition_mappers.wait_policy.WaitForAll","__var":{}}}}'
-PRODUCT_MAPPER='{"__type":"airflow.partition_mappers.product.ProductMapper","__var":{"delimiter":"|","mappers":[{"__type":"airflow.partition_mappers.identity.IdentityMapper","__var":{}},{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{}}]}}'
-CHAIN_MAPPER='{"__type":"airflow.partition_mappers.chain.ChainMapper","__var":{"mappers":[{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{}},{"__type":"airflow.partition_mappers.temporal.StartOfMonthMapper","__var":{"input_format":"%Y-%m-%d"}}]}}'
+FANOUT_MAPPER='{"__type":"airflow.partition_mappers.temporal.FanOutMapper","__var":{"upstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfWeekMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d (W%V)"}},"window":{"__type":"airflow.partition_mappers.window.WeekWindow","__var":{"direction":"forward"}},"downstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}}}}'
+CAPPED_MAPPER='{"__type":"airflow.partition_mappers.temporal.FanOutMapper","__var":{"upstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfWeekMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d (W%V)"}},"window":{"__type":"airflow.partition_mappers.window.WeekWindow","__var":{"direction":"forward"}},"downstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}},"max_downstream_keys":3}}'
+ROLLUP_MAPPER='{"__type":"airflow.partition_mappers.base.RollupMapper","__var":{"upstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}},"window":{"__type":"airflow.partition_mappers.window.DayWindow","__var":{"direction":"forward"}},"wait_policy":{"__type":"airflow.partition_mappers.wait_policy.WaitForAll","__var":{}}}}'
+PRODUCT_MAPPER='{"__type":"airflow.partition_mappers.product.ProductMapper","__var":{"delimiter":"|","mappers":[{"__type":"airflow.partition_mappers.identity.IdentityMapper","__var":{}},{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}}]}}'
+CHAIN_MAPPER='{"__type":"airflow.partition_mappers.chain.ChainMapper","__var":{"mappers":[{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}},{"__type":"airflow.partition_mappers.temporal.StartOfMonthMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%d","output_format":"%Y-%m"}}]}}'
 ALLOWED_MAPPER='{"__type":"airflow.partition_mappers.allowed_key.AllowedKeyMapper","__var":{"allowed_keys":["us","eu"]}}'
 # 3.4.1 maps this one (%b is a valid strftime directive); the port records the event, queues
 # the other consumers and leaves one `unsupported partition mapper` row instead.
-DIRECTIVE_MAPPER='{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"output_format":"%Y-%b-%d"}}'
+DIRECTIVE_MAPPER='{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%b-%d"}}'
+DAY_MAPPER='{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}}'
 
 set_mapper() {
   local dag="$1" mapper="$2" batch="$3"
@@ -346,7 +349,7 @@ scenario_mapped "mapper chain" "$CHAIN_MAPPER" false "$PLAIN_BODY" "2026-01-05T0
 scenario_mapped "mapper above the cap" "$CAPPED_MAPPER" true "$PLAIN_BODY" "2026-01-05T00:00:00" "2026-01-05T00:00:00Z"
 scenario_mapped "mapper bad key" "$ALLOWED_MAPPER" true "$PLAIN_BODY" "br" ""
 scenario_mapped "mapper carries partition_date" "$IDENTITY_MAPPER" false "$PLAIN_BODY" "2026-01-05" "2026-01-05T00:00:00Z"
-scenario_mapped "mapper derives partition_date" '{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{}}' false "$PLAIN_BODY" "2026-01-05T03:00:00" "2026-01-05T00:00:00Z"
+scenario_mapped "mapper derives partition_date" "$DAY_MAPPER" false "$PLAIN_BODY" "2026-01-05T03:00:00" "2026-01-05T00:00:00Z"
 
 # Unsupported mapper next to a good consumer: 3.4.1 queues both Dags; the port records the
 # event, queues the good one and logs the unsupported one, so the two dumps differ exactly by
