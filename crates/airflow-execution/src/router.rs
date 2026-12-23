@@ -383,6 +383,7 @@ fn unauthorized() -> Response {
 async fn run(
     State(app): State<std::sync::Arc<App>>,
     Path(id): Path<String>,
+    Extension(api_version): Extension<ApiVersion>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -421,7 +422,16 @@ async fn run(
                 .into_response();
         }
     };
-    match run_task_instance(app.pool, &id, scope, &payload, app.refresh.as_ref()).await {
+    match run_task_instance(
+        app.pool,
+        &id,
+        scope,
+        &payload,
+        app.refresh.as_ref(),
+        api_version.0,
+    )
+    .await
+    {
         Ok(context) => {
             let mut response = (
                 StatusCode::OK,
