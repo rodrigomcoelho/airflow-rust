@@ -567,6 +567,16 @@ fn encode_deferred_trigger_kwargs(
     }
 }
 
+/// `[state_store] backend` default (`config.yml`): the backend that keeps its keys in
+/// `task_state_store`. Any other backend is user code with its own storage.
+const METASTORE_BACKEND: &str = "airflow.state.metastore.MetastoreBackend";
+
+fn metastore_state_backend() -> bool {
+    airflow_config::get("state_store", "backend")
+        .map(|backend| backend.trim() == METASTORE_BACKEND)
+        .unwrap_or(true)
+}
+
 /// `State.unfinished` (`utils/state.py`): the task states `_stop_remaining_tasks` fetches, plus NULL.
 const UNFINISHED_STATES: [&str; 8] = [
     "scheduled",
@@ -758,6 +768,7 @@ pub async fn update_state(
                 r#"
                 update task_instance
                    set state = $2, end_date = $3,
+                       updated_at = clock_timestamp(),
                        duration = case when start_date is not null
                                        then extract(epoch from ($3::timestamptz - start_date))
                                        else duration end,
@@ -1045,26 +1056,34 @@ pub async fn update_state(
     .await?;
 
     // `[state_store] clear_on_success` (`routes/task_instances.py:763-784`): the attempt's keys
-    // go away with its success, in the same transaction.
+    // go away with its success, in the same transaction. A custom backend is user code: the
+    // metastore rows are not its storage, so leave them and say so.
     if state == "success"
         && airflow_config::get("state_store", "clear_on_success")
             .and_then(|value| airflow_config::parse_bool(&value))
             .unwrap_or(false)
     {
-        sqlx::query(
-            r#"
-            delete from task_state_store
-             where dag_id = $1 and run_id = $2 and task_id = $3
-               and region_id = $4 and region_index = $5
-            "#,
-        )
-        .bind(row.try_get::<String, _>("dag_id")?)
-        .bind(row.try_get::<String, _>("run_id")?)
-        .bind(row.try_get::<String, _>("task_id")?)
-        .bind(row.try_get::<uuid::Uuid, _>("region_id")?)
-        .bind(row.try_get::<i32, _>("region_index")?)
-        .execute(&mut *tx)
-        .await?;
+        if metastore_state_backend() {
+            sqlx::query(
+                r#"
+                delete from task_state_store
+                 where dag_id = $1 and run_id = $2 and task_id = $3
+                   and region_id = $4 and region_index = $5
+                "#,
+            )
+            .bind(row.try_get::<String, _>("dag_id")?)
+            .bind(row.try_get::<String, _>("run_id")?)
+            .bind(row.try_get::<String, _>("task_id")?)
+            .bind(row.try_get::<uuid::Uuid, _>("region_id")?)
+            .bind(row.try_get::<i32, _>("region_index")?)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            eprintln!(
+                "airflow-execution: [state_store] backend is not the metastore backend; \
+                 the task state store was not cleared on success"
+            );
+        }
     }
 
     tx.commit().await?;
@@ -1082,8 +1101,19 @@ async fn stop_remaining_tasks(
     let run_id: String = row.try_get("run_id")?;
     let task_id: String = row.try_get("task_id")?;
     let version_id = run_version(tx, row).await?;
-    let Some(data) = run_serialized_data(tx, &dag_id, version_id).await? else {
-        return Ok(());
+    // An unreadable Dag document must not roll back the failure it arrived with: keep the state
+    // and say why nothing was stopped. Only a database error ends the request.
+    let data = match run_serialized_data(tx, &dag_id, version_id).await {
+        Ok(Some(data)) => data,
+        Ok(None) => return Ok(()),
+        Err(sqlx::Error::Protocol(reason)) => {
+            eprintln!(
+                "airflow-execution: cannot decode the serialized Dag of {dag_id} \
+                 (version {version_id:?}): {reason}; not stopping the run's tasks"
+            );
+            return Ok(());
+        }
+        Err(err) => return Err(err),
     };
     let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
     // `dag.task_dict.get(ti.task_id)` and `task.is_teardown`.
@@ -1125,23 +1155,28 @@ async fn stop_remaining_tasks(
 
     // One statement for the run: `ti.error()` keeps only the state, `ti.set_state(SKIPPED)` also
     // fills the start/end dates, the duration and clears the retry policy of a retrying attempt.
+    // `updated_at` has an `onupdate` in 3.4.1; one wall-clock value per run serves the dates and
+    // the duration, since the transaction may have waited for the run lock.
     sqlx::query(
         r#"
+        with at as materialized (select clock_timestamp() as now)
         update task_instance ti
            set state = case when ti.state = 'running' then 'failed'
                             else 'skipped' end,
                start_date = case when ti.state = 'running' then ti.start_date
-                                 else coalesce(ti.start_date, now()) end,
+                                 else coalesce(ti.start_date, at.now) end,
                end_date = case when ti.state = 'running' then ti.end_date
-                               else coalesce(ti.end_date, now()) end,
+                               else coalesce(ti.end_date, at.now) end,
                duration = case when ti.state = 'running' then ti.duration
-                               else extract(epoch from (coalesce(ti.end_date, now())
-                                                        - coalesce(ti.start_date, now()))) end,
+                               else extract(epoch from (coalesce(ti.end_date, at.now)
+                                                        - coalesce(ti.start_date, at.now))) end,
                retry_reason = case when ti.state = 'up_for_retry' then null
                                    else ti.retry_reason end,
                retry_delay_override = case when ti.state = 'up_for_retry' then null
                                            else ti.retry_delay_override end,
-               retry_at = case when ti.state = 'up_for_retry' then null else ti.retry_at end
+               retry_at = case when ti.state = 'up_for_retry' then null else ti.retry_at end,
+               updated_at = at.now
+          from at
          where ti.dag_id = $1 and ti.run_id = $2
            and ti.task_id <> $3
            and ti.task_id = any($4::text[])

@@ -15,6 +15,7 @@ const HEAD_VERSION: &str = "2026-12-01";
 const SUCCESS_TI: &str = "00000000-0000-4000-8000-0000000000c1";
 const CLEARED_TI: &str = "00000000-0000-4000-8000-0000000000c2";
 const FAILED_TI: &str = "00000000-0000-4000-8000-0000000000c3";
+const CUSTOM_TI: &str = "00000000-0000-4000-8000-0000000000c4";
 
 async fn seed(pool: &PgPool) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -35,6 +36,8 @@ async fn seed(pool: &PgPool) {
                ('{CLEARED_TI}'::uuid, 'cleared', '{DAG}', '{RUN}', 1, 0, 'default_pool', 1,
                 'running', true, 'test', 42, now()),
                ('{FAILED_TI}'::uuid, 'failed', '{DAG}', '{RUN}', 1, 0, 'default_pool', 1,
+                'running', true, 'test', 42, now()),
+               ('{CUSTOM_TI}'::uuid, 'custom', '{DAG}', '{RUN}', 1, 0, 'default_pool', 1,
                 'running', true, 'test', 42, now());
         insert into task_state_store (dag_run_id, dag_id, run_id, task_id, region_id,
                                       region_index, key, value, updated_at)
@@ -44,7 +47,7 @@ async fn seed(pool: &PgPool) {
           join task_instance ti on ti.run_id = dr.run_id and ti.dag_id = dr.dag_id
           cross join (values ('first'), ('second')) as k(key)
          where dr.run_id = '{RUN}' and ti.id in ('{SUCCESS_TI}'::uuid, '{CLEARED_TI}'::uuid,
-                                                 '{FAILED_TI}'::uuid);
+                                                 '{FAILED_TI}'::uuid, '{CUSTOM_TI}'::uuid);
         "#
     )))
     .execute(pool)
@@ -103,4 +106,11 @@ async fn success_clears_the_task_state_store_when_configured() {
     .await
     .expect("failure");
     assert_eq!(count_for(pool, FAILED_TI).await, 2);
+
+    // A custom backend keeps its keys elsewhere (it is user code): the metastore rows stay.
+    unsafe { std::env::set_var("AIRFLOW__STATE_STORE__BACKEND", "my.backend.StateStore") };
+    update_state(pool, CUSTOM_TI, "execution", &success_body(), HEAD_VERSION)
+        .await
+        .expect("custom backend success");
+    assert_eq!(count_for(pool, CUSTOM_TI).await, 2);
 }

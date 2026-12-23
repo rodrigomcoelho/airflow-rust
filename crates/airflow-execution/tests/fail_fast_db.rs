@@ -277,6 +277,25 @@ async fn failed_terminal_state_stops_the_remaining_tasks() {
     assert_eq!(state(pool, FINISHED).await.as_deref(), Some("success"));
     // An archived attempt outside the working set keeps its state but still gets the log row.
     assert_eq!(state(pool, ARCHIVED).await.as_deref(), Some("queued"));
+    // `updated_at` is set on every written row (its 3.4.1 onupdate), and only on those.
+    for (id, changed) in [
+        (QUEUED, true),
+        (RUNNING, true),
+        (RETRY, true),
+        (TEARDOWN, false),
+        (OUTSIDE, false),
+        (FINISHED, false),
+        (ARCHIVED, false),
+    ] {
+        let updated: bool = sqlx::query_scalar(
+            "select updated_at is not null from task_instance where id = $1::uuid",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .expect("updated_at");
+        assert_eq!(updated, changed, "{id}");
+    }
 
     let logs: Vec<(String, String)> =
         sqlx::query_as("select task_id, event from log where run_id = $1 order by task_id, event")
@@ -437,4 +456,25 @@ async fn two_failures_of_one_run_do_not_deadlock_and_change_each_task_once() {
             ("concurrent_b".to_string(), 1),
         ]
     );
+}
+
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_EXECUTION_DSN"]
+async fn unreadable_serialized_dag_keeps_the_failure() {
+    let scratch = scratch().await;
+    let pool = scratch.pool();
+    seed(pool, true).await;
+    seed_attempts(pool).await;
+    sqlx::query("update serialized_dag set data = null, data_compressed = $1")
+        .bind(b"not a zlib payload".as_slice())
+        .execute(pool)
+        .await
+        .expect("corrupt serialized dag");
+
+    update_state(pool, TRIGGER, "execution", &failed_body(), HEAD_VERSION)
+        .await
+        .expect("the failure is still recorded");
+    assert_eq!(state(pool, TRIGGER).await.as_deref(), Some("failed"));
+    assert_eq!(state(pool, QUEUED).await.as_deref(), Some("queued"));
+    assert_eq!(state(pool, RUNNING).await.as_deref(), Some("running"));
 }
