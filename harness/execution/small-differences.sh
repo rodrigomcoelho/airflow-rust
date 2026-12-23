@@ -5,6 +5,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
 
 BASE="${1:-http://localhost:8080}"
 NATIVE="${2:-http://localhost:18093}"
@@ -69,7 +70,7 @@ compare_values() { # label reference native
 
 cp harness/execution/fixtures/partitioned.py dags/
 cleanup() {
-  pkill -f "airflow-execution" 2>/dev/null || true
+  kill_own target/debug/airflow-execution
   rm -f dags/partitioned.py
   $COMPOSE up -d airflow-scheduler airflow-worker >/dev/null 2>&1 || true
 }
@@ -82,7 +83,7 @@ for _ in $(seq 1 30); do
   curl -s -o /dev/null -m 1 http://localhost:18093/execution/health && break
   sleep 1
 done
-for dag in partitioned partitioned_at_runtime; do
+for dag in partitioned partitioned_at_runtime partitioned_asset; do
   for _ in $(seq 1 90); do
     [ "$(psql_q "select count(*) from dag where dag_id = '$dag'")" = "1" ] && break
     sleep 2
@@ -130,6 +131,15 @@ runtime_native_row=$(row partitioned_at_runtime runtime_native)
 psql_q "delete from dag_run where dag_id = 'partitioned_at_runtime' and run_id = 'runtime_native'" >/dev/null
 compare_values "partition-at-runtime" "$runtime_ref_row" "$runtime_native_row"
 # Errors: not partitioned, bad key format, reserved conf keys (422 before the route).
+# partitioned asset Dag: the mappers give the date for a good key and reject a bad one.
+trigger "$BASE" partitioned_asset asset_ref '{"logical_date":"2026-11-20T00:00:00Z","partition_key":"2026-11-02"}'
+asset_ref_row=$(row partitioned_asset asset_ref)
+psql_q "delete from dag_run where dag_id = 'partitioned_asset' and run_id = 'asset_ref'" >/dev/null
+trigger "$NATIVE" partitioned_asset asset_native '{"logical_date":"2026-11-20T00:00:00Z","partition_key":"2026-11-02"}'
+asset_native_row=$(row partitioned_asset asset_native)
+psql_q "delete from dag_run where dag_id = 'partitioned_asset' and run_id = 'asset_native'" >/dev/null
+compare_values "partition-asset-date" "$asset_ref_row" "$asset_native_row"
+compare "partition-asset-bad-key" POST "/execution/dag-runs/partitioned_asset/asset_bad" '{"partition_key":"nope"}'
 compare "not-partitioned" POST "/execution/dag-runs/canary/error_1" '{"partition_key":"2026-11-02"}'
 compare "invalid-partition-key" POST "/execution/dag-runs/partitioned/error_2" '{"partition_key":"nope"}'
 compare "reserved-conf" POST "/execution/dag-runs/canary/error_3" '{"conf":{"__var":1}}'

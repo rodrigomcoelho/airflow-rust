@@ -20,6 +20,10 @@ use chrono::{
 use chrono_tz::Tz;
 use serde_json::Value;
 
+use airflow_timetable::strptime::{
+    ParseError, parse_fields as shared_fields, parse_key as shared_key,
+};
+
 /// A mapper failure: either the mapper ran and rejected the key, or it needs a Python feature
 /// this stack does not implement ([`MapperError::is_unsupported`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -662,103 +666,24 @@ fn localize(timezone: &MapperTimezone, naive: NaiveDateTime) -> DateTime<chrono:
     .fixed_offset()
 }
 
-/// The fields a format directive asks for while parsing a key.
-#[derive(Default)]
-struct Fields {
-    year: Option<i32>,
-    month: Option<u32>,
-    day: Option<u32>,
-    hour: Option<u32>,
-    minute: Option<u32>,
-    second: Option<u32>,
-    quarter: Option<u32>,
-}
-
-/// A small `strptime`: the directives the built-in formats use.
+/// The shared `strptime` reports a directive it does not know as unsupported: 3.4.1's full
+/// parser would have read it, so the key is not invalid.
 fn parse_key(key: &str, format: &str) -> MapperResult<Option<NaiveDateTime>> {
-    let Some(fields) = parse_fields(key, format)? else {
-        return Ok(None);
-    };
-    let year = fields.year.unwrap_or(1900);
-    let month = fields.month.unwrap_or(1);
-    let day = fields.day.unwrap_or(1);
-    let hour = fields.hour.unwrap_or(0);
-    let minute = fields.minute.unwrap_or(0);
-    let second = fields.second.unwrap_or(0);
-    Ok(NaiveDate::from_ymd_opt(year, month, day)
-        .and_then(|date| date.and_hms_opt(hour, minute, second)))
+    shared_key(key, format).map_err(parse_error)
 }
 
-/// `Ok(None)` is a key that does not match the format; an unsupported directive is an
-/// [`MapperError::is_unsupported`] error, because 3.4.1 (which uses the full strptime) would
-/// have parsed it.
-fn parse_fields(key: &str, format: &str) -> MapperResult<Option<Fields>> {
-    let mut fields = Fields::default();
-    let mut rest = key;
-    let mut chars = format.char_indices().peekable();
-    while let Some((_, character)) = chars.next() {
-        if character == '%' {
-            let Some((_, directive)) = chars.next() else {
-                return Ok(None);
-            };
-            let (min_width, max_width) = match directive {
-                'Y' => (4, 4),
-                'm' | 'd' | 'H' | 'M' | 'S' => (1, 2),
-                'V' | 'U' | 'W' => (2, 2),
-                other => {
-                    return unsupported(format!("unsupported strptime directive %{other}"));
-                }
-            };
-            let width = rest
-                .char_indices()
-                .take_while(|(_, c)| c.is_ascii_digit())
-                .count()
-                .min(max_width);
-            if width < min_width || !rest.is_char_boundary(width) {
-                return Ok(None);
-            }
-            let (value, tail) = rest.split_at(width);
-            let Ok(value) = value.parse::<u32>() else {
-                return Ok(None);
-            };
-            match directive {
-                'Y' => fields.year = Some(value as i32),
-                'm' => fields.month = Some(value),
-                'd' => fields.day = Some(value),
-                'H' => fields.hour = Some(value),
-                'M' => fields.minute = Some(value),
-                'S' => fields.second = Some(value),
-                // %V/%U/%W are only informative in the week format: the year, month and day
-                // of the key give the date back (as StartOfWeekMapper.decode_downstream does).
-                _ => {}
-            }
-            rest = tail;
-        } else if character == '{' {
-            let mut name = String::new();
-            for (_, next) in chars.by_ref() {
-                if next == '}' {
-                    break;
-                }
-                name.push(next);
-            }
-            if name != "quarter" {
-                return unsupported(format!("unsupported format placeholder {{{name}}}"));
-            }
-            let end = rest
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(rest.len());
-            if end == 0 {
-                return Ok(None);
-            }
-            fields.quarter = rest[..end].parse().ok();
-            rest = &rest[end..];
-        } else if let Some(tail) = rest.strip_prefix(character) {
-            rest = tail;
-        } else {
-            return Ok(None);
-        }
+fn parse_fields(
+    key: &str,
+    format: &str,
+) -> MapperResult<Option<airflow_timetable::strptime::Fields>> {
+    shared_fields(key, format).map_err(parse_error)
+}
+
+fn parse_error(error: ParseError) -> MapperError {
+    match error {
+        ParseError::Unsupported(message) => MapperError::unsupported(message),
+        ParseError::TrailingPercent => MapperError::failed(error.to_string()),
     }
-    Ok(rest.is_empty().then_some(fields))
 }
 
 /// A small `strftime`: the directives the built-in formats use.

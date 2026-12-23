@@ -262,12 +262,29 @@ pub async fn trigger(
                  partition_key cannot be validated"
             )));
         };
-        match timetable.resolve_partition_date(Some(partition_key)) {
-            Ok(date) => partition_date = date,
-            Err(airflow_timetable::TimetableError::InvalidPartitionKey(message)) => {
-                return Err(rejected("invalid_partition_key", message));
+        if matches!(
+            timetable,
+            airflow_timetable::Timetable::Never { partitioned: true }
+        ) {
+            // The partition date of a partitioned asset timetable comes from its mappers
+            // (`timetables/simple.py:402-440`), which live in airflow-assets.
+            match airflow_assets::events::partition_date(&serialized["timetable"], partition_key) {
+                Ok(date) => partition_date = date,
+                Err(airflow_assets::events::PartitionDateError::InvalidKey(message)) => {
+                    return Err(rejected("invalid_partition_key", message));
+                }
+                Err(airflow_assets::events::PartitionDateError::Unsupported(message)) => {
+                    return Err(ExecutionError::NotPorted(message));
+                }
             }
-            Err(err) => return Err(ExecutionError::NotPorted(err.to_string())),
+        } else {
+            match timetable.resolve_partition_date(Some(partition_key)) {
+                Ok(date) => partition_date = date,
+                Err(airflow_timetable::TimetableError::InvalidPartitionKey(message)) => {
+                    return Err(rejected("invalid_partition_key", message));
+                }
+                Err(err) => return Err(ExecutionError::NotPorted(err.to_string())),
+            }
         }
     }
 

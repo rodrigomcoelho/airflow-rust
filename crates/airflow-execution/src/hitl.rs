@@ -89,7 +89,12 @@ impl CreateBody {
                 }
             },
             Some(other) => {
-                errors.push(string_type("ti_id", other));
+                errors.push(json!({
+                    "type": "uuid_type",
+                    "loc": ["ti_id"],
+                    "msg": "UUID input should be a string, bytes or UUID object",
+                    "input": other,
+                }));
                 uuid::Uuid::nil()
             }
         };
@@ -182,16 +187,23 @@ impl CreateBody {
 
         let multiple = match object.get("multiple") {
             None => false,
-            Some(Value::Bool(flag)) => *flag,
-            Some(other) => {
-                errors.push(json!({
-                    "type": "bool_type",
-                    "loc": ["multiple"],
-                    "msg": "Input should be a valid boolean",
-                    "input": other,
-                }));
-                false
-            }
+            Some(value) => match lax_bool(value) {
+                Ok(flag) => flag,
+                Err(kind) => {
+                    let msg = if kind == "bool_parsing" {
+                        "Input should be a valid boolean, unable to interpret input"
+                    } else {
+                        "Input should be a valid boolean"
+                    };
+                    errors.push(json!({
+                        "type": kind,
+                        "loc": ["multiple"],
+                        "msg": msg,
+                        "input": value,
+                    }));
+                    false
+                }
+            },
         };
 
         let params = match object.get("params") {
@@ -290,6 +302,25 @@ fn missing_member(field: &str, index: usize, input: &Value) -> Value {
     })
 }
 
+/// Pydantic's lax bool: real booleans, 0/1 integers and the usual words. The error kind is
+/// `bool_parsing` for a value of an accepted shape that cannot be read, `bool_type` otherwise.
+fn lax_bool(value: &Value) -> Result<bool, &'static str> {
+    match value {
+        Value::Bool(flag) => Ok(*flag),
+        Value::Number(number) => match number.as_i64() {
+            Some(0) => Ok(false),
+            Some(1) => Ok(true),
+            _ => Err("bool_parsing"),
+        },
+        Value::String(text) => match text.to_ascii_lowercase().as_str() {
+            "0" | "off" | "f" | "false" | "n" | "no" => Ok(false),
+            "1" | "on" | "t" | "true" | "y" | "yes" => Ok(true),
+            _ => Err("bool_parsing"),
+        },
+        _ => Err("bool_type"),
+    }
+}
+
 /// Pydantic's UUID parsing message for the common failures.
 fn parse_uuid(text: &str) -> Result<uuid::Uuid, String> {
     if let Some((index, character)) = text
@@ -297,6 +328,25 @@ fn parse_uuid(text: &str) -> Result<uuid::Uuid, String> {
         .find(|(_, character)| !character.is_ascii_hexdigit() && *character != '-')
     {
         return Err(format!("invalid character: found `{character}` at {index}"));
+    }
+    let groups: Vec<&str> = text.split('-').collect();
+    if groups.len() > 1 {
+        const EXPECTED: [usize; 5] = [8, 4, 4, 4, 12];
+        if groups.len() != EXPECTED.len() {
+            return Err(format!(
+                "invalid group count: expected {}, found {}",
+                EXPECTED.len(),
+                groups.len()
+            ));
+        }
+        for (index, (group, expected)) in groups.iter().zip(EXPECTED).enumerate() {
+            if group.len() != expected {
+                return Err(format!(
+                    "invalid group length in group {index}: expected {expected}, found {}",
+                    group.len()
+                ));
+            }
+        }
     }
     uuid::Uuid::parse_str(text).map_err(|_| format!("invalid length: found {}", text.len()))
 }
@@ -582,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn uuid_errors_name_the_character_or_the_length() {
+    fn uuid_errors_name_the_character_the_length_or_the_group() {
         assert_eq!(
             parse_uuid("not-a-uuid").expect_err("invalid"),
             "invalid character: found `n` at 0"
@@ -591,19 +641,31 @@ mod tests {
             parse_uuid("abc").expect_err("short"),
             "invalid length: found 3"
         );
+        assert_eq!(
+            parse_uuid("0199c1f0-0000-7000-8000-0000").expect_err("group"),
+            "invalid group length in group 4: expected 12, found 4"
+        );
+        assert_eq!(
+            parse_uuid("0199c1f00000-7000-8000-000000000001").expect_err("count"),
+            "invalid group count: expected 5, found 4"
+        );
         assert!(parse_uuid("0199c1f0-0000-7000-8000-000000000001").is_ok());
     }
 
     #[test]
-    fn the_upsert_locks_the_task_then_the_detail() {
-        // The lock order is in `create`; a regression would show as a deadlock under the DB tests.
-        let source = include_str!("hitl.rs");
-        let ti = source
-            .find("from task_instance where id = $1 for update")
-            .expect("ti lock");
-        let detail = source
-            .find("from hitl_detail where ti_id = $1 for update")
-            .expect("hitl lock");
-        assert!(ti < detail);
+    fn a_lax_bool_takes_words_and_numbers() {
+        for (value, expected) in [
+            (json!(true), true),
+            (json!("true"), true),
+            (json!("YES"), true),
+            (json!(1), true),
+            (json!(0), false),
+            (json!("off"), false),
+        ] {
+            assert_eq!(lax_bool(&value).expect("bool"), expected, "{value}");
+        }
+        assert_eq!(lax_bool(&json!("maybe")), Err("bool_parsing"));
+        assert_eq!(lax_bool(&json!(2)), Err("bool_parsing"));
+        assert_eq!(lax_bool(&json!([])), Err("bool_type"));
     }
 }

@@ -50,6 +50,37 @@ fn body() -> HitlCreateBody {
 
 #[tokio::test]
 #[ignore = "needs a PostgreSQL server in AIRFLOW_EXECUTION_DSN"]
+async fn the_upsert_waits_for_the_task_instance_lock() {
+    let dsn = std::env::var("AIRFLOW_EXECUTION_DSN")
+        .expect("AIRFLOW_EXECUTION_DSN (a PostgreSQL server, never the Airflow installation DSN)");
+    let scratch = ScratchDatabase::migrated(&dsn).await;
+    let pool = scratch.pool();
+    seed(pool).await;
+
+    // Another writer holds the task instance row: the upsert must wait for it (the reference's
+    // first lock) instead of writing past it.
+    let mut holder = pool.begin().await.expect("holder transaction");
+    sqlx::query("select id from task_instance where id = $1::uuid for update")
+        .bind(TI)
+        .execute(&mut *holder)
+        .await
+        .expect("lock the task instance");
+    let waiting = {
+        let pool = pool.clone();
+        tokio::spawn(async move { human::create(&pool, TI, &body()).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !waiting.is_finished(),
+        "the upsert finished while another transaction held the task instance"
+    );
+    holder.commit().await.expect("release");
+    let created = waiting.await.expect("join").expect("create after release");
+    assert_eq!(created["subject"], "Review the canary");
+}
+
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_EXECUTION_DSN"]
 async fn the_hitl_upsert_rewrites_the_request_and_drops_the_response() {
     let dsn = std::env::var("AIRFLOW_EXECUTION_DSN")
         .expect("AIRFLOW_EXECUTION_DSN (a PostgreSQL server, never the Airflow installation DSN)");

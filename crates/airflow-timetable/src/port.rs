@@ -658,29 +658,19 @@ impl Timetable {
                 timetable,
                 key_format,
                 ..
-            } => {
-                // A date-only key format has no time part for `NaiveDateTime`; Python's
-                // strptime fills it with midnight.
-                let naive = chrono::NaiveDateTime::parse_from_str(partition_key, key_format)
-                    .or_else(|_| {
-                        chrono::NaiveDate::parse_from_str(partition_key, key_format).map(|date| {
-                            date.and_hms_opt(0, 0, 0).expect("midnight is a valid time")
-                        })
-                    })
-                    .map_err(|_| {
-                        TimetableError::InvalidPartitionKey(format!(
-                            "Partition key '{partition_key}' does not match the timetable's \
-                             key_format '{key_format}': time data '{partition_key}' does not \
-                             match format '{key_format}'"
-                        ))
-                    })?;
-                Ok(Some(
-                    timetable
-                        .schedule()
-                        .localize_partition(naive)
-                        .unwrap_or_else(|_| naive.and_utc()),
-                ))
-            }
+            } => match crate::strptime::parse_key(partition_key, key_format) {
+                Ok(Some(naive)) => Ok(Some(timetable.schedule().localize_partition(naive)?)),
+                Ok(None) => Err(TimetableError::InvalidPartitionKey(format!(
+                    "Partition key '{partition_key}' does not match the timetable's \
+                     key_format '{key_format}': time data '{partition_key}' does not \
+                     match format '{key_format}'"
+                ))),
+                // 3.4.1's full strptime knows it; this port does not, so it is not a bad key.
+                Err(crate::strptime::ParseError::Unsupported(message)) => {
+                    Err(TimetableError::Unsupported(message))
+                }
+                Err(error) => Err(TimetableError::Invalid(error.to_string())),
+            },
             _ => Ok(None),
         }
     }
@@ -1893,6 +1883,55 @@ mod tests {
                 .contains("does not match the timetable's key_format"),
             "{err}"
         );
+    }
+
+    fn cron_partition(timezone: &str, key_format: &str) -> Timetable {
+        from_serialized(&serde_json::json!({
+            "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+            "__var": {
+                "expression": "0 0 * * *",
+                "timezone": timezone,
+                "run_immediately": false,
+                "run_offset": 0,
+                "key_format": key_format,
+            }
+        }))
+        .expect("cron partition")
+    }
+
+    #[test]
+    fn partition_key_formats_fill_pythons_defaults() {
+        // %Y-%m: the first day of the month; %Y-%m-%dT%H: minute and second zero.
+        assert_eq!(
+            cron_partition("UTC", "%Y-%m")
+                .resolve_partition_date(Some("2026-11"))
+                .expect("date")
+                .expect("some")
+                .to_rfc3339(),
+            "2026-11-01T00:00:00+00:00"
+        );
+        assert_eq!(
+            cron_partition("UTC", "%Y-%m-%dT%H")
+                .resolve_partition_date(Some("2026-11-02T07"))
+                .expect("date")
+                .expect("some")
+                .to_rfc3339(),
+            "2026-11-02T07:00:00+00:00"
+        );
+        // 02:30 does not exist on this day in New York; pendulum gives the pre-gap offset.
+        assert_eq!(
+            cron_partition("America/New_York", "%Y-%m-%d %H:%M")
+                .resolve_partition_date(Some("2026-03-08 02:30"))
+                .expect("date")
+                .expect("some")
+                .to_rfc3339(),
+            "2026-03-08T07:30:00+00:00"
+        );
+        // A directive this port does not implement is not an invalid key.
+        assert!(matches!(
+            cron_partition("UTC", "%Y-%m-%d %z").resolve_partition_date(Some("2026-11-02 +0000")),
+            Err(TimetableError::Unsupported(_))
+        ));
     }
 
     #[test]
