@@ -152,7 +152,7 @@ dump() {
           select 'log', task_id, event, '', '', '', '',
                  coalesce(map_index::text, '-'), coalesce(owner, '-'),
                  coalesce(try_number::text, '-'), coalesce(logical_date::text, '-'),
-                 coalesce(extra, '-'), ''
+                 coalesce(extra, '-')
             from log where dag_id = 'canary' and run_id = '$RUN'
            and event in ('fail task', 'skip task')
           order by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12" | sed 's/|/ | /g'
