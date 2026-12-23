@@ -366,6 +366,10 @@ fn handle_frame(
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if airflow_worker::local::is_local(&args) {
+        std::process::exit(airflow_worker::local::run_local(&args));
+    }
     let url = std::env::var("RUST_WORKER_REDIS_URL")
         .unwrap_or_else(|_| "redis://localhost:16379/0".to_string());
     let node = std::env::var("RUST_WORKER_NODENAME").unwrap_or_else(|_| {
