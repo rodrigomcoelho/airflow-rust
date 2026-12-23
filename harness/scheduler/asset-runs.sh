@@ -43,15 +43,6 @@ cleanup() {
 trap cleanup EXIT
 
 install_corpus() { cp harness/scheduler/fixtures/asset_runs.py dags/asset_runs.py; }
-install_edited() {
-  sed 's/make("sc4_stale", \[stale, stale_other\])/make("sc4_stale", None)/' \
-    harness/scheduler/fixtures/asset_runs.py > dags/asset_runs.py
-}
-
-# Force a bundle rescan now instead of waiting for the Dag processor's refresh interval.
-rescan_bundle() {
-  $COMPOSE restart airflow-dag-processor >/dev/null
-}
 
 wait_parsed() {
   local seen=""
@@ -80,11 +71,6 @@ fixed_slots() {
                  next_dagrun_data_interval_end = '2026-01-02T00:00:00Z',
                  next_dagrun_create_after = '2026-01-02T00:00:00Z'
            where dag_id in ('sc4_gated', 'sc4_time_limited', 'sc4_time_timeout')" >/dev/null
-  fixed_asset_slots
-}
-
-# Only the asset-triggered/time corpus slots, after a reparse recalculated every Dag.
-fixed_asset_slots() {
   psql_q "update dag set next_dagrun = '2027-06-01T00:00:00Z',
                  next_dagrun_data_interval_start = '2027-05-31T00:00:00Z',
                  next_dagrun_data_interval_end = '2027-06-01T00:00:00Z',
@@ -265,29 +251,14 @@ run_side() {
   run_scheduler "$1-pass2" || return 1
   dump "$1-pass2"
 
-  # Phase 3: a Dag that stops depending on an asset; its queued rows are deleted, no run.
-  install_edited
-  rescan_bundle
-  local edited=false
-  for _ in $(seq 1 150); do
-    if [ "$(psql_q "select (asset_expression is null)::text from dag where dag_id = 'sc4_stale'")" = "true" ]; then
-      edited=true
-      break
-    fi
-    sleep 2
-  done
-  if [ "$edited" != true ]; then
-    echo "sc4_stale was not reparsed without its asset (serialized versions: $(psql_q "select count(*) from serialized_dag where dag_id = 'sc4_stale'"))" >&2
-    return 1
-  fi
-  fixed_asset_slots
+  # Phase 3: a Dag that stops depending on an asset. The Dag processor's resulting rows (no
+  # asset expression, no schedule references) are applied directly so the phase does not depend
+  # on its refresh interval; the native and the reference schedulers then see the same state.
+  psql_q "update dag set asset_expression = null where dag_id = 'sc4_stale'" >/dev/null
+  psql_q "delete from dag_schedule_asset_reference where dag_id = 'sc4_stale'" >/dev/null
 
   run_scheduler "$1-pass3" || return 1
   dump "$1-pass3"
-
-  if [ "$MODE" = rust ]; then
-    run_end_to_end || return 1
-  fi
 }
 
 # The shared stack mounts the dags folder of whichever checkout created it: recreate it from
@@ -311,4 +282,7 @@ if [ "${runs:-0}" -lt 8 ]; then
   echo "the comparison is empty or short: only $runs corpus rows in pass 1" >&2
   exit 1
 fi
+
+# The native runtime end to end runs on the Rust side's database after the A/B matched.
+run_end_to_end
 echo "SC4 ASSET RUNS MATCH ($runs normalized rows in pass 1)"
