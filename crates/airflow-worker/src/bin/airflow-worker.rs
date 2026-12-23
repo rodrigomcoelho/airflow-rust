@@ -11,6 +11,7 @@ use std::time::Duration;
 use airflow_worker::bridge::{Bridge, BridgeConfig, BridgeError};
 use airflow_worker::broker;
 use airflow_worker::queues::{queues_from_args, resolve_queues};
+use airflow_worker::results::ResultWriter;
 use airflow_worker::supervisor::{TaskRunError, WorkerRuntime};
 
 /// `redis://user:password@host` with the password masked, for logs: the broker URL is a secret
@@ -75,6 +76,7 @@ fn consume(
     config: BridgeConfig,
     runtime: Arc<WorkerRuntime>,
     visibility_timeout: u64,
+    results: Option<ResultWriter>,
 ) {
     println!(
         "airflow-worker: slot {slot} consuming {} from {}",
@@ -124,7 +126,7 @@ fn consume(
                 requeue(url, &mut connection, &delivery, None, slot);
                 return;
             }
-            match handle_frame(&mut bridge, &runtime, &delivery.raw) {
+            match handle_frame(&mut bridge, &runtime, &delivery, results.as_ref()) {
                 DeliveryOutcome::Ack(reason) => {
                     if let Some(reason) = reason {
                         eprintln!("airflow-worker: slot {slot} discarding the delivery: {reason}");
@@ -133,12 +135,15 @@ fn consume(
                 }
                 DeliveryOutcome::Requeue(reason) => {
                     if delivery.requeues >= broker::MAX_REQUEUES {
-                        // Celery acks a task that failed `acks_on_failure` times; the scheduler's
-                        // queued timeout then retries or fails the TI.
+                        // Celery acks a task that failed `acks_on_failure` times; the failure row
+                        // lets the scheduler retry or fail the TI without waiting for its timeout.
                         eprintln!(
                             "airflow-worker: slot {slot} giving up after {} requeues: {reason}",
                             delivery.requeues
                         );
+                        if let Some(results) = &results {
+                            results.failure(delivery.task_id.as_deref(), &reason);
+                        }
                         ack(url, &mut connection, &delivery, slot);
                     } else {
                         eprintln!("airflow-worker: slot {slot} requeueing the delivery: {reason}");
@@ -233,15 +238,34 @@ enum DeliveryOutcome {
     Requeue(String),
 }
 
-fn handle_frame(bridge: &mut Bridge, runtime: &WorkerRuntime, raw: &str) -> DeliveryOutcome {
+/// An attempt that ended before it could start: record the failure when the Celery task id
+/// (the TI's external executor id) is known, then drop the delivery.
+fn reject(
+    results: Option<&ResultWriter>,
+    task_id: Option<&str>,
+    reason: String,
+) -> DeliveryOutcome {
+    if let Some(results) = results {
+        results.failure(task_id, &reason);
+    }
+    DeliveryOutcome::Ack(Some(reason))
+}
+
+fn handle_frame(
+    bridge: &mut Bridge,
+    runtime: &WorkerRuntime,
+    delivery: &broker::Delivery,
+    results: Option<&ResultWriter>,
+) -> DeliveryOutcome {
     let slot = bridge.slot();
-    let envelope: serde_json::Value = match serde_json::from_str(raw) {
+    let task_id = delivery.task_id.as_deref();
+    let envelope: serde_json::Value = match serde_json::from_str(&delivery.raw) {
         Ok(envelope) => envelope,
-        Err(err) => return DeliveryOutcome::Ack(Some(format!("non-JSON frame: {err}"))),
+        Err(err) => return reject(results, task_id, format!("non-JSON frame: {err}")),
     };
     let workload = match airflow_worker::decode_envelope(&envelope) {
         Ok(workload) => workload,
-        Err(err) => return DeliveryOutcome::Ack(Some(format!("undecodable frame: {err}"))),
+        Err(err) => return reject(results, task_id, format!("undecodable frame: {err}")),
     };
     let ti = workload.ti.clone();
     println!(
@@ -252,11 +276,18 @@ fn handle_frame(bridge: &mut Bridge, runtime: &WorkerRuntime, raw: &str) -> Deli
         let payload = match serde_json::to_string(&workload) {
             Ok(payload) => payload,
             Err(err) => {
-                return DeliveryOutcome::Ack(Some(format!("cannot serialise the workload: {err}")));
+                return reject(
+                    results,
+                    task_id,
+                    format!("cannot serialise the workload: {err}"),
+                );
             }
         };
         return match bridge.run(&payload) {
             Ok(exit_code) => {
+                if let Some(results) = results {
+                    results.success(task_id);
+                }
                 println!(
                     "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
                     ti.dag_id, ti.task_id
@@ -264,10 +295,16 @@ fn handle_frame(bridge: &mut Bridge, runtime: &WorkerRuntime, raw: &str) -> Deli
                 DeliveryOutcome::Ack(None)
             }
             // The workload itself was rejected: the attempt is over, like a Celery failure.
-            Err(BridgeError::Workload(message)) => DeliveryOutcome::Ack(Some(format!(
-                "{}.{} bridge rejected the workload: {message}",
-                ti.dag_id, ti.task_id
-            ))),
+            Err(BridgeError::Workload(message)) => {
+                let reason = format!(
+                    "{}.{} bridge rejected the workload: {message}",
+                    ti.dag_id, ti.task_id
+                );
+                if let Some(results) = results {
+                    results.failure(task_id, &reason);
+                }
+                DeliveryOutcome::Ack(Some(reason))
+            }
             // The bridge died before it could run the workload: the message can run again.
             Err(err) => DeliveryOutcome::Requeue(format!(
                 "{}.{} bridge error: {err}",
@@ -278,25 +315,49 @@ fn handle_frame(bridge: &mut Bridge, runtime: &WorkerRuntime, raw: &str) -> Deli
     let payload = match airflow_worker::port::decode_payload(&envelope) {
         Ok(payload) => payload,
         Err(err) => {
-            return DeliveryOutcome::Ack(Some(format!("cannot read the workload payload: {err}")));
+            return reject(
+                results,
+                task_id,
+                format!("cannot read the workload payload: {err}"),
+            );
         }
     };
     let value: serde_json::Value = match serde_json::from_str(&payload) {
         Ok(value) => value,
         Err(err) => {
-            return DeliveryOutcome::Ack(Some(format!("cannot parse the workload payload: {err}")));
+            return reject(
+                results,
+                task_id,
+                format!("cannot parse the workload payload: {err}"),
+            );
         }
     };
-    match runtime.run_task(&value) {
+    let mut on_started = |pid: u32| {
+        if let Some(results) = results {
+            results.started(task_id, pid);
+        }
+    };
+    match runtime.run_task(&value, &mut on_started) {
         Ok(exit_code) => {
+            // `/state` already ran inside the supervisor: the terminal row comes before the ack.
+            if let Some(results) = results {
+                results.success(task_id);
+            }
             println!(
                 "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
                 ti.dag_id, ti.task_id
             );
             DeliveryOutcome::Ack(None)
         }
-        Err(TaskRunError::Ack(message)) => {
+        Err(TaskRunError::Ignore(message)) => {
             DeliveryOutcome::Ack(Some(format!("{}.{}: {message}", ti.dag_id, ti.task_id)))
+        }
+        Err(TaskRunError::Ack(message)) => {
+            let reason = format!("{}.{}: {message}", ti.dag_id, ti.task_id);
+            if let Some(results) = results {
+                results.failure(task_id, &reason);
+            }
+            DeliveryOutcome::Ack(Some(reason))
         }
         Err(TaskRunError::Requeue(message)) => {
             DeliveryOutcome::Requeue(format!("{}.{}: {message}", ti.dag_id, ti.task_id))
@@ -352,7 +413,7 @@ fn main() {
             None
         }
     };
-    airflow_worker::pidbox::spawn(&url, node);
+    airflow_worker::pidbox::spawn(&url, node.clone());
     println!(
         "airflow-worker: {concurrency} slot(s) on {}",
         queues.join(",")
@@ -402,14 +463,24 @@ fn main() {
         });
     }
     let visibility_timeout = visibility_timeout();
+    let results = ResultWriter::from_config(&node);
     let mut slots = Vec::with_capacity(concurrency);
     for slot in 0..concurrency {
         let url = url.clone();
         let queues = queues.clone();
         let config = bridge_config.clone();
         let runtime = Arc::clone(&runtime);
+        let results = results.clone();
         slots.push(std::thread::spawn(move || {
-            consume(&url, &queues, slot, config, runtime, visibility_timeout)
+            consume(
+                &url,
+                &queues,
+                slot,
+                config,
+                runtime,
+                visibility_timeout,
+                results,
+            )
         }));
     }
     for slot in slots {

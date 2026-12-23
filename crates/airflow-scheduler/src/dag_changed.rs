@@ -88,6 +88,10 @@ pub(crate) async fn verify_if_dag_changed(
         Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => Err(
             super::dag_data_error(dag_id, Some(version), err.to_string()),
         ),
+        // A hook that raised or timed out skips this Dag for the pass, as 3.4.1 logs it.
+        Err(airflow_dags::CreateTaskInstancesError::Hook(message)) => {
+            Err(super::dag_data_error(dag_id, Some(version), message))
+        }
     }
 }
 
@@ -180,11 +184,16 @@ mod tests {
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),
             last_orphanage: Mutex::new(None),
+            last_executor_events: Mutex::new(None),
+            executor_events_down: Mutex::new(None),
+            result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: Mutex::new(HashSet::new()),
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            warned_pool_lines: Mutex::new(HashSet::new()),
+            last_pool_warning: Mutex::new(None),
         };
         let runs = scheduler.running_runs().await.expect("running runs");
         assert_eq!(

@@ -22,7 +22,7 @@ use crate::api_error::{
     model_error, parse_body, unprocessable,
 };
 use crate::executor_config::UnsupportedExecutorConfig;
-use crate::task_settings::DagTasks;
+use crate::task_settings::{DagTasks, TaskInstanceSettings};
 
 pub(crate) const PATCH_FIELDS: [&str; 2] = ["is_paused", "scheduling_state"];
 const TRIGGER_FIELDS: [&str; 10] = [
@@ -484,6 +484,8 @@ impl UuidClock {
 pub enum CreateTaskInstancesError {
     Database(sqlx::Error),
     ExecutorConfig(UnsupportedExecutorConfig),
+    /// `task_instance_mutation_hook` raised, timed out or changed something unstorable.
+    Hook(String),
 }
 
 impl std::fmt::Display for CreateTaskInstancesError {
@@ -491,6 +493,7 @@ impl std::fmt::Display for CreateTaskInstancesError {
         match self {
             Self::Database(error) => write!(formatter, "{error}"),
             Self::ExecutorConfig(error) => write!(formatter, "{error}"),
+            Self::Hook(message) => write!(formatter, "{message}"),
         }
     }
 }
@@ -631,7 +634,16 @@ async fn create_task_instances_for(
         .collect();
     let regions = ensure_original_regions(tx, dag_id, run_id, &expanding).await?;
 
+    // Ids are drawn before the hook: the child must see the same row ids the insert writes.
+    struct Planned<'a> {
+        task_id: &'a str,
+        settings: &'a TaskInstanceSettings,
+        region_id: String,
+        indexes: Vec<i32>,
+        ids: Vec<String>,
+    }
     let mut clock = UuidClock::default();
+    let mut planned = Vec::with_capacity(selected.len());
     for (task_id, settings, count) in &selected {
         // `expand_literals=True`: a fully literal expansion is created whole; a zero-length or
         // run-time one keeps its placeholder and is decided by the scheduling pass.
@@ -645,19 +657,83 @@ async fn create_task_instances_for(
             },
             None => (crate::task_scope::SENTINEL.to_string(), vec![-1]),
         };
+        let ids = indexes.iter().map(|_| clock.next().to_string()).collect();
+        planned.push(Planned {
+            task_id,
+            settings,
+            region_id,
+            indexes,
+            ids,
+        });
+    }
+
+    // `task_instance_mutation_hook` runs inside this transaction, after the run row is written,
+    // as in 3.4.1 (`_get_task_creator.create_ti`). Its changed columns are written back after the
+    // insert; with no hook registered nothing here runs.
+    let mut hook_rows: HashMap<String, Value> = HashMap::new();
+    let mut hook_results = Vec::new();
+    if crate::ti_mutation::enabled() {
+        let mut payloads = Vec::new();
+        for item in &planned {
+            for (index, id) in item.indexes.iter().zip(&item.ids) {
+                let row = crate::ti_mutation::new_row(
+                    id,
+                    dag_id,
+                    run_id,
+                    item.task_id,
+                    &item.region_id,
+                    *index,
+                    dag_version_id,
+                    &unixname,
+                    item.settings,
+                    carrier,
+                );
+                payloads.push(crate::ti_mutation::TiPayload {
+                    id: id.clone(),
+                    task_id: item.task_id.to_string(),
+                    run_id: run_id.to_string(),
+                    region_id: item.region_id.clone(),
+                    region_index: *index,
+                    dag_version_id: Some(dag_version_id.to_string()),
+                    row: row.clone(),
+                });
+                hook_rows.insert(id.clone(), row);
+            }
+        }
+        if !payloads.is_empty() {
+            let document = crate::ti_mutation::DagDocument {
+                version_id: dag_version_id,
+                data,
+            };
+            let run = crate::ti_mutation::run_payload(tx, dag_id, run_id).await?;
+            hook_results = crate::ti_mutation::mutate(
+                crate::ti_mutation::Mode::Create,
+                &document,
+                &run,
+                &payloads,
+            )
+            .await
+            .map_err(|error| CreateTaskInstancesError::Hook(error.to_string()))?;
+        }
+    }
+
+    for item in &planned {
         insert_task_instances(
             tx,
             dag_id,
             run_id,
             dag_version_id,
-            settings,
-            &region_id,
-            &indexes,
+            item.settings,
+            &item.region_id,
+            &item.ids,
+            &item.indexes,
             carrier,
             &unixname,
-            &mut clock,
         )
         .await?;
+    }
+    if !hook_results.is_empty() {
+        crate::ti_mutation::apply_changes(tx, &hook_rows, &hook_results).await?;
     }
 
     // The empty literal expansions `verify_integrity` skips right away: a root task with no
@@ -788,7 +864,7 @@ async fn load_original_regions(
 
 /// Single-slot form of [`ensure_original_regions`], for a caller that already holds the run row
 /// lock (clear, or a run being created).
-pub(crate) async fn ensure_original_region(
+pub async fn ensure_original_region(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
@@ -810,12 +886,11 @@ async fn insert_task_instances(
     dag_version_id: &str,
     settings: &crate::task_settings::TaskInstanceSettings,
     region_id: &str,
+    ids: &[String],
     indexes: &[i32],
     carrier: &Value,
     unixname: &str,
-    clock: &mut UuidClock,
 ) -> Result<(), sqlx::Error> {
-    let ids: Vec<String> = indexes.iter().map(|_| clock.next().to_string()).collect();
     sqlx::query(
         r#"
         insert into task_instance (
@@ -829,7 +904,7 @@ async fn insert_task_instances(
           from unnest($1::text[], $2::int[]) as slot(id, region_index)
         "#,
     )
-    .bind(&ids)
+    .bind(ids)
     .bind(indexes)
     .bind(&settings.task_id)
     .bind(dag_id)
@@ -1189,6 +1264,8 @@ pub async fn create_run(
     .map_err(|err| match err {
         CreateTaskInstancesError::Database(err) => internal(err),
         CreateTaskInstancesError::ExecutorConfig(err) => ApiError::NotPorted(err.to_string()),
+        // 3.4.1 lets the hook exception become a 500 and rolls the run back.
+        CreateTaskInstancesError::Hook(message) => ApiError::Internal(message),
     })?;
     crate::deadlines::create_for_run(&mut tx, dag_id, run_pk, &dag_version_id)
         .await
