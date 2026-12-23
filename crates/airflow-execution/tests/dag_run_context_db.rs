@@ -1,17 +1,26 @@
-//! `GET /execution/dag-runs/{dag_id}/{run_id}` against a real schema: the consumed asset events
-//! and the team of the run that `TIRunContext.dag_run` and the DagRun routes serialize.
+//! DagRun serialization of the Execution API against a real schema: the consumed asset events
+//! and the team of the run.
+//!
+//! `GET /execution/dag-runs/{dag_id}/{run_id}` (`routes/dag_runs.py:67-83`) validates the DagRun
+//! ORM row, and `safe_extract_from_orm` (`datamodels/taskinstance.py:420-447`) fills an unloaded
+//! `consumed_asset_events` with `[]` instead of lazy-loading it, so the route always answers an
+//! empty list. The `/run` context (`routes/task_instances.py:293-326`) eager-loads it and carries
+//! the real events.
 //!
 //! Ignored by default: needs a PostgreSQL server in `AIRFLOW_EXECUTION_DSN`. The test creates its
 //! own scratch database and drops it at the end, so the configured database is never touched. It
 //! owns its process (one test), so it can set the configuration variables.
 
 use airflow_db::scratch::ScratchDatabase;
+use airflow_execution::port::{RunPayload, run_task_instance};
 use airflow_execution::runtime::dag_run;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 
 const DAG: &str = "ctx_dag";
 const RUN: &str = "ctx_run";
+const TI: &str = "00000000-0000-4000-8000-0000000000e1";
+const HEAD_VERSION: &str = "2026-12-01";
 
 async fn seed(pool: &PgPool) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -32,6 +41,10 @@ async fn seed(pool: &PgPool) {
         values (424242, '{DAG}', '{RUN}', 'asset_triggered', '2026-11-19T00:00:00Z', 'running',
                 '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z', '2026-11-19T01:00:00Z',
                 null, null, 3, '{{"k":1}}'::jsonb, 'someone', 'pk', '2026-11-19T00:00:00Z');
+        insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                   pool_slots, state, working_set)
+        values ('{TI}'::uuid, 'consumer', '{DAG}', '{RUN}', 1, 0, 'default_pool', 1, 'queued',
+                true);
         insert into asset (id, name, uri, "group", extra, created_at, updated_at)
         values (990101, 'ctx_asset', 's3://ctx/asset', 'asset', '{{"a":1}}', now(), now());
         insert into asset_event (id, asset_id, extra, source_task_id, source_dag_id,
@@ -48,9 +61,23 @@ async fn seed(pool: &PgPool) {
     .expect("seed");
 }
 
+fn consumed() -> Value {
+    json!([{
+        "asset": {"name": "ctx_asset", "uri": "s3://ctx/asset", "extra": {"a": 1}},
+        "extra": {"e": 2},
+        "source_task_id": "producer",
+        "source_dag_id": "upstream_dag",
+        "source_run_id": "upstream_run",
+        "source_map_index": 4,
+        "source_aliases": [{"name": "ctx_alias"}],
+        "timestamp": "2026-11-18T10:30:00.123456Z",
+        "partition_key": "part-7",
+    }])
+}
+
 #[tokio::test]
 #[ignore = "needs a PostgreSQL server in AIRFLOW_EXECUTION_DSN"]
-async fn dag_run_reads_include_consumed_asset_events_and_team() {
+async fn dag_run_reads_and_run_context_serialize_events_and_team() {
     let dsn = std::env::var("AIRFLOW_EXECUTION_DSN")
         .expect("AIRFLOW_EXECUTION_DSN (a PostgreSQL server, never the Airflow installation DSN)");
     let scratch = ScratchDatabase::migrated(&dsn).await;
@@ -59,6 +86,7 @@ async fn dag_run_reads_include_consumed_asset_events_and_team() {
     // SAFETY: single test in this process, set before the multi-team lookup runs.
     unsafe { std::env::set_var("AIRFLOW__CORE__MULTI_TEAM", "true") };
 
+    // The DagRun route never loads the association: `safe_extract_from_orm` answers [].
     let body = dag_run(pool, DAG, RUN).await.expect("dag run");
     assert_eq!(
         body,
@@ -76,17 +104,7 @@ async fn dag_run_reads_include_consumed_asset_events_and_team() {
             "state": "running",
             "conf": {"k": 1},
             "triggering_user_name": "someone",
-            "consumed_asset_events": [{
-                "asset": {"name": "ctx_asset", "uri": "s3://ctx/asset", "extra": {"a": 1}},
-                "extra": {"e": 2},
-                "source_task_id": "producer",
-                "source_dag_id": "upstream_dag",
-                "source_run_id": "upstream_run",
-                "source_map_index": 4,
-                "source_aliases": [{"name": "ctx_alias"}],
-                "timestamp": "2026-11-18T10:30:00.123456Z",
-                "partition_key": "part-7",
-            }],
+            "consumed_asset_events": [],
             "partition_key": "pk",
             "partition_date": "2026-11-19T00:00:00Z",
             // The route's plain select never loads the note relationship.
@@ -94,4 +112,25 @@ async fn dag_run_reads_include_consumed_asset_events_and_team() {
             "team_name": "team_a",
         })
     );
+
+    // The /run context eager-loads the association and carries the real events.
+    let context = run_task_instance(
+        pool,
+        TI,
+        "execution",
+        &RunPayload {
+            state: "running".to_string(),
+            hostname: "test".to_string(),
+            unixname: "test".to_string(),
+            pid: 42,
+            start_date: None,
+        },
+        None,
+        HEAD_VERSION,
+    )
+    .await
+    .expect("run context");
+    let context: Value = serde_json::from_str(&context.body).expect("context json");
+    assert_eq!(context["dag_run"]["consumed_asset_events"], consumed());
+    assert_eq!(context["dag_run"]["team_name"], json!("team_a"));
 }

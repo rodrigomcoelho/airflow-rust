@@ -245,26 +245,6 @@ pub async fn previous_successful_dagrun(pool: &PgPool, id: &str) -> Result<Value
     }))
 }
 
-/// `DagRun.consumed_asset_events` (`datamodels/taskinstance.py:350-362`): the reference
-/// lazy-loads the association, so this is one extra query, and only for a run that has events.
-async fn with_consumed_asset_events(
-    pool: &PgPool,
-    row: &sqlx::postgres::PgRow,
-    body: &mut Value,
-) -> Result<(), ExecutionError> {
-    if !row.try_get::<bool, _>("has_consumed_asset_events")? {
-        return Ok(());
-    }
-    let mut connection = pool.acquire().await?;
-    let events =
-        crate::asset_changes::consumed_asset_events(&mut connection, row.try_get("dag_run_id")?)
-            .await?;
-    if let Some(object) = body.as_object_mut() {
-        object.insert("consumed_asset_events".to_string(), events);
-    }
-    Ok(())
-}
-
 fn empty_previous() -> Value {
     json!({
         "data_interval_start": Value::Null,
@@ -282,9 +262,6 @@ pub async fn dag_run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Value,
                dr.run_after, dr.start_date as dr_start_date, dr.end_date as dr_end_date,
                dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
                dr.triggering_user_name, dr.partition_key, dr.partition_date,
-               dr.id as dag_run_id,
-               exists (select 1 from dagrun_asset_event dae where dae.dag_run_id = dr.id)
-                 as has_consumed_asset_events,
                (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
                (select bt.team_name from dag d
                   left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
@@ -301,7 +278,6 @@ pub async fn dag_run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Value,
         return Err(dag_run_not_found(dag_id, run_id));
     };
     let mut body = dag_run_json(&row)?;
-    with_consumed_asset_events(pool, &row, &mut body).await?;
     // `safe_extract_from_orm` copies `note` only from the already-loaded relationship
     // (`datamodels/taskinstance.py:440-447`), and this route's plain `select` never loads it: the
     // reference answers null on a run that has a note.
@@ -350,9 +326,6 @@ pub async fn previous_dag_run(
                dr.run_after, dr.start_date as dr_start_date, dr.end_date as dr_end_date,
                dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
                dr.triggering_user_name, dr.partition_key, dr.partition_date,
-               dr.id as dag_run_id,
-               exists (select 1 from dagrun_asset_event dae where dae.dag_run_id = dr.id)
-                 as has_consumed_asset_events,
                (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
                (select bt.team_name from dag d
                   left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
@@ -373,7 +346,6 @@ pub async fn previous_dag_run(
         None => Ok(None),
         Some(row) => {
             let mut body = dag_run_json(&row)?;
-            with_consumed_asset_events(pool, &row, &mut body).await?;
             if let Some(object) = body.as_object_mut() {
                 object.insert("note".to_string(), Value::Null);
             }
