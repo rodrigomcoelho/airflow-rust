@@ -821,25 +821,20 @@ fn encoded_dict(value: &Value) -> Option<&Map<String, Value>> {
     value.as_object()
 }
 
-/// The plain value behind a `list`/`tuple`/`set` envelope; a `xcomref` or `mapped_argument`
-/// envelope has no parse-time value.
-fn plain_encoded(value: &Value) -> Option<Value> {
+/// The plain value behind an envelope; a `xcomref` or `mapped_argument` envelope has no
+/// parse-time value (it is resolved when the task runs).
+fn plain_encoded(value: &Value) -> Option<&Value> {
+    static NULL: Value = Value::Null;
     match value {
-        Value::Object(map) => {
-            if let Some(kind) = map.get("__type") {
-                match kind.as_str() {
-                    Some("list" | "tuple" | "set") => Some(
-                        map.get("__var")
-                            .cloned()
-                            .unwrap_or_else(|| Value::Array(Vec::new())),
-                    ),
-                    _ => None,
-                }
-            } else {
-                Some(value.clone())
+        Value::Object(map) => match map.get("__type").and_then(Value::as_str) {
+            Some("xcomref" | "mapped_argument") => None,
+            Some("dict" | "list" | "tuple" | "set" | "str") => {
+                Some(map.get("__var").unwrap_or(&NULL))
             }
-        }
-        other => Some(other.clone()),
+            Some(_) => None,
+            None => Some(value),
+        },
+        other => Some(other),
     }
 }
 
@@ -1124,6 +1119,30 @@ mod tests {
                     {"__type": "operator", "__var": mapped_task("kwargs", json!({
                         "type": "list-of-dicts", "value": [{"x": 1}, {"x": 2}]
                     }))},
+                    {"__type": "operator", "__var": mapped_task("dict", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "dict", "__var": {"a": 1, "b": 2}}}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("tuple", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "tuple", "__var": [1, 2, 3]}}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("set", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "set", "__var": [1, 2]}}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("string", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": "abcd"}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("mapped_argument", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "mapped_argument", "__var": {}}}}
+                    }))},
+                    {"__type": "operator", "__var": mapped_task("datetime", json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "datetime", "__var": 1.5}}}
+                    }))},
                     {"__type": "operator", "__var": {"task_id": "op.member", "task_type": "EmptyOperator"}},
                     {"__type": "operator", "__var": mapped_task("op.nested", json!({
                         "type": "dict-of-lists", "value": {"__var": {"v": [1, 2]}, "__type": "dict"}
@@ -1134,6 +1153,10 @@ mod tests {
                     "plain": ["operator", "plain"], "lit": ["operator", "lit"],
                     "none": ["operator", "none"], "zero": ["operator", "zero"],
                     "kwargs": ["operator", "kwargs"],
+                    "dict": ["operator", "dict"], "tuple": ["operator", "tuple"],
+                    "set": ["operator", "set"], "string": ["operator", "string"],
+                    "mapped_argument": ["operator", "mapped_argument"],
+                    "datetime": ["operator", "datetime"],
                     "op": ["taskgroup", {"_group_id": "op", "is_mapped": true,
                         "expand_input": {"type": "dict-of-lists",
                             "value": {"__type": "dict", "__var": {"num": [1, 2, 3]}}},
@@ -1153,6 +1176,14 @@ mod tests {
         assert_eq!(tasks.literal_expansion_count("none"), None);
         assert_eq!(tasks.literal_expansion_count("zero"), Some(0));
         assert_eq!(tasks.literal_expansion_count("kwargs"), Some(2));
+        // len() of the argument decides: a dict, tuple, set or string is known at parse time.
+        assert_eq!(tasks.literal_expansion_count("dict"), Some(2));
+        assert_eq!(tasks.literal_expansion_count("tuple"), Some(3));
+        assert_eq!(tasks.literal_expansion_count("set"), Some(2));
+        assert_eq!(tasks.literal_expansion_count("string"), Some(4));
+        // Only a run-time reference (or a value with no len()) is unknown.
+        assert_eq!(tasks.literal_expansion_count("mapped_argument"), None);
+        assert_eq!(tasks.literal_expansion_count("datetime"), None);
         // A group member's count is the product of every mapped ancestor group.
         assert_eq!(tasks.literal_expansion_count("op.member"), Some(3));
         // op.nested is inside op (3) and expands 2 more; op.inner.task is inside op and inner.

@@ -557,29 +557,33 @@ pub async fn create_task_instances(
         let Some(settings) = tasks.settings(task_id) else {
             continue;
         };
-        selected.push((task_id.as_str(), settings?));
+        selected.push((
+            task_id.as_str(),
+            settings?,
+            tasks.literal_expansion_count(task_id),
+        ));
     }
 
     // `_create_tasks` (`dagrun.py:2484-2520`): one region per task that expands. A task inside
     // a loop keeps today's sentinel placeholder; loop regions are SC5.
     let expanding: Vec<&str> = selected
         .iter()
-        .filter(|(task_id, _)| {
+        .filter(|(task_id, _, _)| {
             tasks.needs_expansion(task_id) && !tasks.mapped_context(task_id).in_loop
         })
-        .map(|(task_id, _)| *task_id)
+        .map(|(task_id, _, _)| *task_id)
         .collect();
     let regions = ensure_original_regions(tx, dag_id, run_id, &expanding).await?;
 
     let mut clock = UuidClock::default();
-    for (task_id, settings) in &selected {
+    for (task_id, settings, count) in &selected {
         // `expand_literals=True`: a fully literal expansion is created whole; a zero-length or
         // run-time one keeps its placeholder and is decided by the scheduling pass.
         let (region_id, indexes) = match regions.get(*task_id) {
-            Some(region_id) => match tasks.literal_expansion_count(task_id) {
-                Some(count) if count > 0 => (
+            Some(region_id) => match count {
+                Some(count) if *count > 0 => (
                     region_id.clone(),
-                    (0..count).map(|index| index as i32).collect(),
+                    (0..*count).map(|index| index as i32).collect(),
                 ),
                 _ => (region_id.clone(), vec![-1]),
             },
@@ -605,8 +609,8 @@ pub async fn create_task_instances(
     // waiting for an expansion that can never produce an instance.
     let empty: Vec<String> = selected
         .iter()
-        .filter(|(task_id, _)| tasks.literal_expansion_count(task_id) == Some(0))
-        .filter(|(task_id, _)| {
+        .filter(|(_, _, count)| *count == Some(0))
+        .filter(|(task_id, _, _)| {
             tasks.effective(task_id).is_some_and(|task| {
                 task.get("upstream_task_ids")
                     .and_then(Value::as_array)
@@ -615,7 +619,7 @@ pub async fn create_task_instances(
                     && task.get("wait_for_downstream").and_then(Value::as_bool) != Some(true)
             })
         })
-        .map(|(task_id, _)| task_id.to_string())
+        .map(|(task_id, _, _)| task_id.to_string())
         .collect();
     if !empty.is_empty() {
         sqlx::query(
@@ -734,11 +738,10 @@ pub(crate) async fn ensure_original_region(
     run_id: &str,
     node_id: &str,
 ) -> Result<String, sqlx::Error> {
-    Ok(ensure_original_regions(tx, dag_id, run_id, &[node_id])
+    ensure_original_regions(tx, dag_id, run_id, &[node_id])
         .await?
-        .get(node_id)
-        .cloned()
-        .expect("the requested slot was created or found"))
+        .remove(node_id)
+        .ok_or(sqlx::Error::RowNotFound)
 }
 
 /// One `task_instance` row per index, in one statement: a placeholder passes `&[-1]`, a literal

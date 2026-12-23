@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Row SC2: the mapped rows a Dag run is born with, A/B against 3.4.1.
 #
-# For every expansion shape (literal expand, literal cross product, zero length at the root and
-# under an upstream, expand over an XCom, expand_kwargs literal and over an XCom, mapped task
-# group, nested mapped group, second-order mapping, a plain consumer of a mapped result) it
-# dumps the `dynamic_region` and `task_instance` rows the run creation wrote, through the API
-# and through a backfill. The scheduler is stopped: expansion after creation is the scheduler
-# half (PR 2).
+# For every expansion shape (literal expand, literal cross product, dict and tuple expand, zero
+# length at the root and under an upstream, expand over an XCom, expand_kwargs literal and over an
+# XCom, mapped task group, nested mapped group, second-order mapping, a plain consumer of a mapped
+# result, and tasks outside the run's date window) it dumps the `dynamic_region` and
+# `task_instance` rows the run creation wrote, through the API and through a backfill. The
+# scheduler is stopped: expansion after creation is the scheduler half (PR 2).
 #
 #   sh harness/api/mapped-creation.sh            # reference API
 #   sh harness/api/mapped-creation.sh --rust     # native API
@@ -27,12 +27,16 @@ if [ "$MODE" = "--rust" ]; then
   rm -f "$FALLBACK_LOG"
   (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh \
     > /tmp/mapped-creation-front.log 2>&1 &)
-  for _ in $(seq 1 90); do
+  for _ in $(seq 1 150); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
     sleep 2
   done
-  [ "$code" = "200" ] || { echo "the front door did not become healthy" >&2; exit 1; }
+  [ "$code" = "200" ] || {
+    echo "the front door did not become healthy" >&2
+    tail -20 /tmp/mapped-creation-front.log >&2 || true
+    exit 1
+  }
   BASE="http://localhost:18080"
 fi
 
@@ -53,7 +57,7 @@ for _ in $(seq 1 90); do
 done
 [ "$(psql_q "select count(*) from dag where dag_id = '$PROBE'")" = "1" ] || {
   echo "$PROBE was not parsed" >&2
-  psql_q "select dag_id || '|' || coalesce(stacktrace, '') from import_error" >&2 || true
+  psql_q "select filename || '|' || coalesce(stacktrace, '') from import_error" >&2 || true
   exit 1
 }
 # Creation must be the only writer: no scheduling pass, no worker.

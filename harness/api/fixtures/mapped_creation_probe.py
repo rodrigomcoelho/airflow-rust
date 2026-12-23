@@ -62,6 +62,18 @@ with DAG(
     def consume(value):
         return value
 
+    @task
+    def collection(value):
+        return value
+
+    @task(start_date=datetime(2027, 1, 1))
+    def future_start():
+        return 1
+
+    @task(end_date=datetime(2020, 1, 1))
+    def past_end():
+        return 1
+
     literal.expand(value=[1, 2, 3])
     cross.expand(value=[1, 2], other=["a", "b", "c"])
     zero_root.expand(value=[])
@@ -71,6 +83,10 @@ with DAG(
     kwargs_literal.expand_kwargs([{"value": 1, "other": "a"}, {"value": 2, "other": "b"}])
     second_order.expand(value=expanded)
     consume(expanded)
+    collection.expand(value={"a": 1, "b": 2})
+    collection.override(task_id="collection_tuple").expand(value=(1, 2, 3))
+    future_start()
+    past_end()
 
     @task_group
     def group_literal(number):
