@@ -1096,3 +1096,10 @@ until its blocking conditions in this phase have landed.
 | `fail_fast` / `max_consecutive_failed_dag_runs` | pendente (PR3) |
 | Expansão de mapped tasks, `_revise_map_indexes_if_mapped` | pendente (SC2+); instâncias já expandidas são lidas |
 | `_set_exceeds_max_active_runs` no timeout | pendente; o run falha e as TIs não terminadas viram `skipped` |
+
+## EXS: Execution API task state store (2026-12-23)
+
+| Item | Today |
+|---|---|
+| `[state_store] clear_on_success` with a custom `[state_store] backend` | The custom backend is user code (U) and owns its storage: the Rust `PATCH /state` does not delete `task_state_store` rows for it and logs one warning. The default metastore backend clears the attempt's rows. |
+| `[state_store] clear_on_success` with the metastore backend | Rust: the delete runs in the state update's transaction (`routes/task_instances.py:763-784`) |
