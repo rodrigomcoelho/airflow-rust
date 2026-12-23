@@ -158,6 +158,23 @@ class RetryTrigger(BaseTrigger):
             yield TaskSuccessEvent(xcoms={"retry_xcom": "second"})
 
 
+class SuccessTrigger(BaseTrigger):
+    """Yields a success event, so a task can finish from its trigger."""
+
+    def __init__(self, name: str = "success"):
+        super().__init__()
+        self.name = name
+
+    def serialize(self):
+        return ("trigger_fixtures.SuccessTrigger", {"name": self.name})
+
+    async def run(self):
+        from airflow.triggers.base import TaskSuccessEvent
+
+        marker(f"{self.name}-success")
+        yield TaskSuccessEvent(xcoms={"success_xcom": "done"})
+
+
 class CountingTrigger(BaseTrigger):
     """Marks its start: two triggerers must never run the same trigger twice."""
 

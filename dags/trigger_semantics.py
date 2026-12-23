@@ -8,7 +8,9 @@ serializable arguments, like a real deferrable operator.
 from __future__ import annotations
 
 import importlib
+import os
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from airflow.sdk import DAG
 from airflow.sdk.bases.operator import BaseOperator
@@ -95,6 +97,30 @@ with DAG(
         scenario="gate",
         trigger_name="GateTrigger",
         trigger_kwargs={"name": "gate"},
+    )
+    def _callback_marker(name):
+        def _callback(context):
+            directory = Path(
+                os.environ.get("TRIGGER_FIXTURE_DIR", "/opt/airflow/logs/trigger_fixture")
+            )
+            directory.mkdir(parents=True, exist_ok=True)
+            with (directory / "markers.log").open("a") as handle:
+                handle.write(f"callback-{name}\n")
+
+        return _callback
+
+    cb_yes = DeferOperator(
+        task_id="cb_yes",
+        scenario="callback",
+        trigger_name="SuccessTrigger",
+        trigger_kwargs={"name": "cb-yes"},
+        on_success_callback=_callback_marker("cb-yes"),
+    )
+    cb_no = DeferOperator(
+        task_id="cb_no",
+        scenario="callback",
+        trigger_name="SuccessTrigger",
+        trigger_kwargs={"name": "cb-no"},
     )
     retry = DeferOperator(
         task_id="retry",

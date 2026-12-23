@@ -129,6 +129,14 @@ wait_marker no-retry-run-1 90
 wait_ti_state no_retry failed 150
 printf 'no-retry: runs=%s task=failed\n' "$(count no-retry-run-)"
 
+# Success callback: requested only when the task has one; the callback itself is the proof.
+trigger_run callback
+wait_ti_state cb_yes success 120
+wait_ti_state cb_no success 120
+for _ in $(seq 1 60); do has callback-cb-yes && break; sleep 1; done
+printf 'callback: with=%s without=%s\n' "$(count callback-cb-yes)" "$(count callback-cb-no)"
+[ "$(count callback-cb-yes)" = "1" ] && [ "$(count callback-cb-no)" = "0" ]
+
 # Two triggerers at once: each trigger runs in exactly one of them.
 if [ "$MODE" = "--rust" ]; then
   second_home=$(mktemp -d)
