@@ -1568,11 +1568,11 @@ async fn acknowledge_server_terminated(
 
 /// `TaskInstance.complete_restart` (`models/taskinstance.py:1806-1841`): archive the cleared
 /// attempt and leave the successor for the scheduler.
-async fn restart_successor(
+pub async fn restart_successor(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     old_id: uuid::Uuid,
     row: &sqlx::postgres::PgRow,
-) -> Result<(), ExecutionError> {
+) -> Result<(), sqlx::Error> {
     let dag_id: String = row.try_get("dag_id")?;
     let run_id: String = row.try_get("run_id")?;
     let task_id: String = row.try_get("task_id")?;

@@ -17,8 +17,10 @@ name = "airflow-scheduler"
 path = "src/main.rs"
 
 [dependencies]
+airflow-assets = { workspace = true }
 airflow-config = { workspace = true }
 airflow-db = { workspace = true }
+airflow-execution = { workspace = true }
 airflow-executor = { workspace = true }
 airflow-fernet = { workspace = true }
 airflow-readiness = { workspace = true }

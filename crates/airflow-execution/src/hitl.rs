@@ -5,7 +5,6 @@
 //! 409 on a second response), `datamodels/hitl.py:30-84` (request/response models), and
 //! `models/hitl.py:60-190` (columns and `response_received`/`assigned_users` properties).
 
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 
@@ -14,21 +13,342 @@ use crate::port::ExecutionError;
 /// `HITLDetailRequest` (`datamodels/hitl.py:37-47`), `extra="forbid"`.
 /// The reference model is a plain `BaseModel`, so extra keys (the SDK's `type` discriminator) are
 /// ignored instead of rejected.
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub struct CreateBody {
-    pub ti_id: String,
+    pub ti_id: uuid::Uuid,
     pub options: Vec<String>,
     pub subject: String,
-    #[serde(default)]
     pub body: Option<String>,
-    #[serde(default)]
     pub defaults: Option<Vec<String>>,
-    #[serde(default)]
     pub multiple: bool,
-    #[serde(default)]
-    pub params: Option<Value>,
-    #[serde(default)]
-    pub assigned_users: Vec<Value>,
+    pub params: Value,
+    pub assigned_users: Vec<HitlUser>,
+}
+
+/// `HITLUser` (`datamodels/hitl.py:31-35`).
+#[derive(Debug)]
+pub struct HitlUser {
+    pub id: String,
+    pub name: String,
+}
+
+fn validation_error(mut errors: Vec<Value>) -> ExecutionError {
+    // FastAPI prefixes the body source to every location (`loc=["body", ...]`).
+    for error in &mut errors {
+        let Some(object) = error.as_object_mut() else {
+            continue;
+        };
+        let location = object.get("loc").cloned().unwrap_or(json!([]));
+        let mut prefixed = vec![json!("body")];
+        if let Some(items) = location.as_array() {
+            prefixed.extend(items.iter().cloned());
+        }
+        object.insert("loc".to_string(), Value::Array(prefixed));
+    }
+    ExecutionError::InvalidPayload(Value::Array(errors))
+}
+
+fn missing(field: &str, input: &Value) -> Value {
+    json!({"type": "missing", "loc": [field], "msg": "Field required", "input": input})
+}
+
+fn string_type(field: &str, input: &Value) -> Value {
+    json!({"type": "string_type", "loc": [field], "msg": "Input should be a valid string", "input": input})
+}
+
+impl CreateBody {
+    /// `HITLDetailRequest` validation in pydantic's field order and error shapes
+    /// (`datamodels/hitl.py:37-47`): every field is checked and all errors are returned at once.
+    pub fn parse(body: &Value) -> Result<Self, ExecutionError> {
+        let Some(object) = body.as_object() else {
+            return Err(validation_error(vec![json!({
+                "type": "model_attributes_type",
+                "loc": [],
+                "msg": "Input should be a valid dictionary or object to extract fields from",
+                "input": body,
+            })]));
+        };
+        let mut errors = Vec::new();
+
+        let ti_id = match object.get("ti_id") {
+            None => {
+                errors.push(missing("ti_id", body));
+                uuid::Uuid::nil()
+            }
+            Some(Value::String(text)) => match parse_uuid(text) {
+                Ok(id) => id,
+                Err(reason) => {
+                    errors.push(json!({
+                        "type": "uuid_parsing",
+                        "loc": ["ti_id"],
+                        "msg": format!("Input should be a valid UUID, {reason}"),
+                        "input": text,
+                        "ctx": {"error": reason},
+                    }));
+                    uuid::Uuid::nil()
+                }
+            },
+            Some(other) => {
+                errors.push(json!({
+                    "type": "uuid_type",
+                    "loc": ["ti_id"],
+                    "msg": "UUID input should be a string, bytes or UUID object",
+                    "input": other,
+                }));
+                uuid::Uuid::nil()
+            }
+        };
+
+        let mut options = Vec::new();
+        match object.get("options") {
+            None => errors.push(missing("options", body)),
+            Some(Value::Array(items)) => {
+                let mut valid = true;
+                for (index, item) in items.iter().enumerate() {
+                    match item.as_str() {
+                        Some(text) => options.push(text.to_string()),
+                        None => {
+                            valid = false;
+                            errors.push(json!({
+                                "type": "string_type",
+                                "loc": ["options", index],
+                                "msg": "Input should be a valid string",
+                                "input": item,
+                            }));
+                        }
+                    }
+                }
+                if valid && items.is_empty() {
+                    errors.push(json!({
+                        "type": "too_short",
+                        "loc": ["options"],
+                        "msg": "List should have at least 1 item after validation, not 0",
+                        "input": items,
+                        "ctx": {"field_type": "List", "min_length": 1, "actual_length": 0},
+                    }));
+                }
+            }
+            Some(other) => errors.push(json!({
+                "type": "list_type",
+                "loc": ["options"],
+                "msg": "Input should be a valid list",
+                "input": other,
+            })),
+        }
+
+        let subject = match object.get("subject") {
+            None => {
+                errors.push(missing("subject", body));
+                String::new()
+            }
+            Some(Value::String(text)) => text.clone(),
+            Some(other) => {
+                errors.push(string_type("subject", other));
+                String::new()
+            }
+        };
+
+        let body_text = match object.get("body") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(other) => {
+                errors.push(string_type("body", other));
+                None
+            }
+        };
+
+        let defaults = match object.get("defaults") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(items)) => {
+                let mut values = Vec::new();
+                for (index, item) in items.iter().enumerate() {
+                    match item.as_str() {
+                        Some(text) => values.push(text.to_string()),
+                        None => errors.push(json!({
+                            "type": "string_type",
+                            "loc": ["defaults", index],
+                            "msg": "Input should be a valid string",
+                            "input": item,
+                        })),
+                    }
+                }
+                Some(values)
+            }
+            Some(other) => {
+                errors.push(json!({
+                    "type": "list_type",
+                    "loc": ["defaults"],
+                    "msg": "Input should be a valid list",
+                    "input": other,
+                }));
+                None
+            }
+        };
+
+        let multiple = match object.get("multiple") {
+            None => false,
+            Some(value) => match lax_bool(value) {
+                Ok(flag) => flag,
+                Err(kind) => {
+                    let msg = if kind == "bool_parsing" {
+                        "Input should be a valid boolean, unable to interpret input"
+                    } else {
+                        "Input should be a valid boolean"
+                    };
+                    errors.push(json!({
+                        "type": kind,
+                        "loc": ["multiple"],
+                        "msg": msg,
+                        "input": value,
+                    }));
+                    false
+                }
+            },
+        };
+
+        let params = match object.get("params") {
+            None => json!({}),
+            Some(value @ Value::Object(_)) => value.clone(),
+            Some(other) => {
+                errors.push(json!({
+                    "type": "dict_type",
+                    "loc": ["params"],
+                    "msg": "Input should be a valid dictionary",
+                    "input": other,
+                }));
+                json!({})
+            }
+        };
+
+        let mut assigned_users = Vec::new();
+        match object.get("assigned_users") {
+            None => {}
+            Some(Value::Array(items)) => {
+                for (index, item) in items.iter().enumerate() {
+                    let Some(user) = item.as_object() else {
+                        errors.push(json!({
+                            "type": "model_attributes_type",
+                            "loc": ["assigned_users", index],
+                            "msg": "Input should be a valid dictionary or object to extract fields from",
+                            "input": item,
+                        }));
+                        continue;
+                    };
+                    let id = match user.get("id") {
+                        None => {
+                            errors.push(missing_member("id", index, item));
+                            String::new()
+                        }
+                        Some(Value::String(text)) => text.clone(),
+                        Some(other) => {
+                            errors.push(json!({
+                                "type": "string_type",
+                                "loc": ["assigned_users", index, "id"],
+                                "msg": "Input should be a valid string",
+                                "input": other,
+                            }));
+                            String::new()
+                        }
+                    };
+                    let name = match user.get("name") {
+                        None => {
+                            errors.push(missing_member("name", index, item));
+                            String::new()
+                        }
+                        Some(Value::String(text)) => text.clone(),
+                        Some(other) => {
+                            errors.push(json!({
+                                "type": "string_type",
+                                "loc": ["assigned_users", index, "name"],
+                                "msg": "Input should be a valid string",
+                                "input": other,
+                            }));
+                            String::new()
+                        }
+                    };
+                    assigned_users.push(HitlUser { id, name });
+                }
+            }
+            Some(other) => errors.push(json!({
+                "type": "list_type",
+                "loc": ["assigned_users"],
+                "msg": "Input should be a valid list",
+                "input": other,
+            })),
+        }
+
+        if !errors.is_empty() {
+            return Err(validation_error(errors));
+        }
+        Ok(Self {
+            ti_id,
+            options,
+            subject,
+            body: body_text,
+            defaults,
+            multiple,
+            params,
+            assigned_users,
+        })
+    }
+}
+
+fn missing_member(field: &str, index: usize, input: &Value) -> Value {
+    json!({
+        "type": "missing",
+        "loc": ["assigned_users", index, field],
+        "msg": "Field required",
+        "input": input,
+    })
+}
+
+/// Pydantic's lax bool: real booleans, 0/1 integers and the usual words. The error kind is
+/// `bool_parsing` for a value of an accepted shape that cannot be read, `bool_type` otherwise.
+fn lax_bool(value: &Value) -> Result<bool, &'static str> {
+    match value {
+        Value::Bool(flag) => Ok(*flag),
+        Value::Number(number) => match number.as_i64() {
+            Some(0) => Ok(false),
+            Some(1) => Ok(true),
+            _ => Err("bool_parsing"),
+        },
+        Value::String(text) => match text.to_ascii_lowercase().as_str() {
+            "0" | "off" | "f" | "false" | "n" | "no" => Ok(false),
+            "1" | "on" | "t" | "true" | "y" | "yes" => Ok(true),
+            _ => Err("bool_parsing"),
+        },
+        _ => Err("bool_type"),
+    }
+}
+
+/// Pydantic's UUID parsing message for the common failures.
+fn parse_uuid(text: &str) -> Result<uuid::Uuid, String> {
+    if let Some((index, character)) = text
+        .char_indices()
+        .find(|(_, character)| !character.is_ascii_hexdigit() && *character != '-')
+    {
+        return Err(format!("invalid character: found `{character}` at {index}"));
+    }
+    let groups: Vec<&str> = text.split('-').collect();
+    if groups.len() > 1 {
+        const EXPECTED: [usize; 5] = [8, 4, 4, 4, 12];
+        if groups.len() != EXPECTED.len() {
+            return Err(format!(
+                "invalid group count: expected {}, found {}",
+                EXPECTED.len(),
+                groups.len()
+            ));
+        }
+        for (index, (group, expected)) in groups.iter().zip(EXPECTED).enumerate() {
+            if group.len() != expected {
+                return Err(format!(
+                    "invalid group length in group {index}: expected {expected}, found {}",
+                    group.len()
+                ));
+            }
+        }
+    }
+    uuid::Uuid::parse_str(text).map_err(|_| format!("invalid length: found {}", text.len()))
 }
 
 fn detail_not_found() -> ExecutionError {
@@ -76,8 +396,24 @@ pub async fn create(
             "options must not be empty".to_string(),
         ));
     }
-    let params = body.params.clone().unwrap_or_else(|| json!({}));
-    let assignees = Value::Array(body.assigned_users.clone());
+    let assignees = Value::Array(
+        body.assigned_users
+            .iter()
+            .map(|user| json!({"id": user.id, "name": user.name}))
+            .collect(),
+    );
+    let mut tx = pool.begin().await?;
+    // Same lock order as the park transition and the Core API response path (TaskInstance, then
+    // hitl_detail), so a response landing between the read and the write cannot survive the
+    // rewrite (`routes/hitl.py:97-101`).
+    sqlx::query("select id from task_instance where id = $1 for update")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("select ti_id from hitl_detail where ti_id = $1 for update")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         r#"
         insert into hitl_detail (ti_id, options, subject, body, defaults, multiple, params,
@@ -98,16 +434,17 @@ pub async fn create(
     .bind(&body.body)
     .bind(body.defaults.as_ref().map(|defaults| json!(defaults)))
     .bind(body.multiple)
-    .bind(&params)
+    .bind(&body.params)
     .bind(&assignees)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     let row = sqlx::query(
         "select ti_id, options, subject, body, defaults, multiple, params, assignees from hitl_detail where ti_id = $1",
     )
     .bind(id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(request_json(&row)?)
 }
 
@@ -246,4 +583,89 @@ pub async fn respond(
     .fetch_one(pool)
     .await?;
     Ok(response_json(&row)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_request_body_is_validated_like_the_reference() {
+        let err = CreateBody::parse(&json!({
+            "ti_id": "not-a-uuid",
+            "options": [],
+            "subject": 1,
+            "params": [],
+            "assigned_users": [{"id": 1}],
+        }))
+        .expect_err("invalid");
+        assert_eq!(err.status(), 422);
+        assert_eq!(
+            err.body(),
+            concat!(
+                r#"{"detail":[{"type":"uuid_parsing","loc":["body","ti_id"],"msg":"Input should be a valid UUID, invalid character: found `n` at 0","input":"not-a-uuid","ctx":{"error":"invalid character: found `n` at 0"}},"#,
+                r#"{"type":"too_short","loc":["body","options"],"msg":"List should have at least 1 item after validation, not 0","input":[],"ctx":{"field_type":"List","min_length":1,"actual_length":0}},"#,
+                r#"{"type":"string_type","loc":["body","subject"],"msg":"Input should be a valid string","input":1},"#,
+                r#"{"type":"dict_type","loc":["body","params"],"msg":"Input should be a valid dictionary","input":[]},"#,
+                r#"{"type":"string_type","loc":["body","assigned_users",0,"id"],"msg":"Input should be a valid string","input":1},"#,
+                r#"{"type":"missing","loc":["body","assigned_users",0,"name"],"msg":"Field required","input":{"id":1}}"#,
+                r#"]}"#,
+            )
+        );
+    }
+
+    #[test]
+    fn a_valid_request_body_keeps_its_fields() {
+        let body = CreateBody::parse(&json!({
+            "ti_id": "0199c1f0-0000-7000-8000-000000000001",
+            "options": ["approve", "reject"],
+            "subject": "Review",
+            "multiple": true,
+            "params": {"limit": 2},
+            "assigned_users": [{"id": "u1", "name": "User One"}],
+        }))
+        .expect("valid");
+        assert_eq!(body.options.len(), 2);
+        assert!(body.multiple);
+        assert_eq!(body.params, json!({"limit": 2}));
+        assert_eq!(body.assigned_users[0].name, "User One");
+    }
+
+    #[test]
+    fn uuid_errors_name_the_character_the_length_or_the_group() {
+        assert_eq!(
+            parse_uuid("not-a-uuid").expect_err("invalid"),
+            "invalid character: found `n` at 0"
+        );
+        assert_eq!(
+            parse_uuid("abc").expect_err("short"),
+            "invalid length: found 3"
+        );
+        assert_eq!(
+            parse_uuid("0199c1f0-0000-7000-8000-0000").expect_err("group"),
+            "invalid group length in group 4: expected 12, found 4"
+        );
+        assert_eq!(
+            parse_uuid("0199c1f00000-7000-8000-000000000001").expect_err("count"),
+            "invalid group count: expected 5, found 4"
+        );
+        assert!(parse_uuid("0199c1f0-0000-7000-8000-000000000001").is_ok());
+    }
+
+    #[test]
+    fn a_lax_bool_takes_words_and_numbers() {
+        for (value, expected) in [
+            (json!(true), true),
+            (json!("true"), true),
+            (json!("YES"), true),
+            (json!(1), true),
+            (json!(0), false),
+            (json!("off"), false),
+        ] {
+            assert_eq!(lax_bool(&value).expect("bool"), expected, "{value}");
+        }
+        assert_eq!(lax_bool(&json!("maybe")), Err("bool_parsing"));
+        assert_eq!(lax_bool(&json!(2)), Err("bool_parsing"));
+        assert_eq!(lax_bool(&json!([])), Err("bool_type"));
+    }
 }

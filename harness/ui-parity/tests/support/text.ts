@@ -44,7 +44,7 @@ export function compareText(reactRaw: string, rustRaw: string): TextDiff | null 
   for (let index = 0; index < total; index += 1) {
     const left = react[index];
     const right = rust[index];
-    if (left !== right) {
+    if (left !== right && !(left !== undefined && right !== undefined && oneHourApart(left, right))) {
       return {
         line: index + 1,
         react: left ?? "<missing>",
@@ -55,6 +55,23 @@ export function compareText(reactRaw: string, rustRaw: string): TextDiff | null 
     }
   }
   return null;
+}
+
+// A grid duration-axis tick of an unfinished run counts from the server clock, so the two
+// captures, seconds apart, can floor an hour apart when the value crosses a boundary. Only
+// day-granular ticks are tolerated ("342d 10h", "343d" when the renderer drops a zero hour), and
+// only by one hour: minutes and seconds stay exact, so a real rounding error still fails.
+const DAY_TICK = /^(\d+)d(?: (\d+)h)?$/;
+
+function dayHours(line: string): number | null {
+  const match = DAY_TICK.exec(line);
+  return match === null ? null : Number(match[1]) * 24 + Number(match[2] ?? 0);
+}
+
+function oneHourApart(left: string, right: string): boolean {
+  const a = dayHours(left);
+  const b = dayHours(right);
+  return a !== null && b !== null && Math.abs(a - b) <= 1;
 }
 
 export function formatTextDiff(diff: TextDiff): string {

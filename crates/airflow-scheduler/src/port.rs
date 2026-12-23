@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use airflow_dags::task_settings::DagTasks;
-use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, publish, token};
+use airflow_executor::publish;
 use airflow_timetable::RunInfo;
 
 #[path = "schedule.rs"]
@@ -25,6 +25,9 @@ mod schedule;
 
 #[path = "dag_changed.rs"]
 mod dag_changed;
+
+#[path = "queueing.rs"]
+mod queueing;
 
 /// `DBLocks.SCHEDULER_CRITICAL_SECTION` (`utils/db.py`).
 const SCHEDULER_LOCK: i64 = 2;
@@ -123,6 +126,8 @@ pub enum SchedulerError {
     Publish(airflow_executor::PublishError),
     /// A task's executor config could not be decoded while creating its run's task instances.
     ExecutorConfig(String),
+    /// A configuration value the scheduler cannot run with.
+    Config(String),
 }
 
 impl std::fmt::Display for SchedulerError {
@@ -133,6 +138,7 @@ impl std::fmt::Display for SchedulerError {
             SchedulerError::Workload(err) => write!(f, "workload token: {err}"),
             SchedulerError::Publish(err) => write!(f, "publish: {err}"),
             SchedulerError::ExecutorConfig(message) => write!(f, "executor config: {message}"),
+            SchedulerError::Config(message) => write!(f, "{message}"),
         }
     }
 }
@@ -194,6 +200,13 @@ impl SchedulerConfig {
                 .filter(|value| *value > 0.0)
                 .unwrap_or(fallback)
         };
+        // Limits where 0 is meaningful: `[scheduler] max_tis_per_query = 0` means the free
+        // slots (`SJR:1347-1352`), and `core.parallelism` is validated at start.
+        let count = |section: &str, key: &str, fallback: i64| {
+            airflow_config::get(section, key)
+                .and_then(|value| value.trim().parse::<i64>().ok())
+                .unwrap_or(fallback)
+        };
         SchedulerConfig {
             num_runs: airflow_config::get("scheduler", "num_runs")
                 .and_then(|value| value.trim().parse::<i64>().ok())
@@ -205,7 +218,7 @@ impl SchedulerConfig {
                 .unwrap_or_else(|_| "redis://localhost:16379/0".to_string()),
             heartbeat_secs: number("scheduler", "scheduler_heartbeat_sec", 5.0),
             idle_sleep_secs: number("scheduler", "scheduler_idle_sleep_time", 1.0),
-            parallel_slots: number("core", "parallelism", 32.0) as i64,
+            parallel_slots: count("core", "parallelism", 32),
             max_dagruns_per_loop: number("scheduler", "max_dagruns_to_create_per_loop", 10.0)
                 as i64,
             max_dagruns_per_loop_to_schedule: number(
@@ -213,7 +226,7 @@ impl SchedulerConfig {
                 "max_dagruns_per_loop_to_schedule",
                 20.0,
             ) as i64,
-            max_tis_per_query: number("scheduler", "max_tis_per_query", 16.0) as i64,
+            max_tis_per_query: count("scheduler", "max_tis_per_query", 16),
             orphaned_check_interval_secs: number(
                 "scheduler",
                 "orphaned_tasks_check_interval",
@@ -331,8 +344,15 @@ pub struct Scheduler {
     last_drain: std::sync::Mutex<Option<std::time::Instant>>,
     last_heartbeat_check: std::sync::Mutex<Option<std::time::Instant>>,
     last_orphanage: std::sync::Mutex<Option<std::time::Instant>>,
+    last_executor_events: std::sync::Mutex<Option<std::time::Instant>>,
+    executor_events_down: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Where the Celery result rows live; `Unsupported` for a redis:// or rpc:// backend.
+    result_source: crate::executor_events::ResultSource,
     /// `(dag_id, dag_version_id)` of asset timetables already reported as not ported.
     pub(crate) warned_asset_timetables: std::sync::Mutex<HashSet<String>>,
+    /// `(dag_id, name, uri)` of unreachable rollup assets already warned about
+    /// (`_partition_unreachable_seen`).
+    pub(crate) partition_unreachable_seen: std::sync::Mutex<HashSet<(String, String, String)>>,
     /// Parsed Dag facts, bounded and reconciled by `(dag_version_id, dag_hash)` (ADR-033).
     dag_cache: std::sync::Mutex<crate::dag_cache::DagCache>,
     /// Backoff per run whose scheduling errored, so a broken run does not hot-loop.
@@ -340,6 +360,22 @@ pub struct Scheduler {
     /// Effective tasks per Dag, keyed by `dag_version_id` plus `dag_hash`: `write_dag` can rewrite
     /// a version row in place, so the version id alone is not a safe key.
     effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
+    /// Pool warnings already printed, so a pool that can never run is reported when its line
+    /// changes instead of once per pass.
+    pub(crate) warned_pool_lines: std::sync::Mutex<HashSet<String>>,
+    /// When the pool warning summary last ran: it reads every scheduled row.
+    last_pool_warning: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+/// `BaseExecutor.__init__` (`base_executor.py:346-347`): a scheduler with no slot must refuse to
+/// start instead of running and queueing nothing for ever.
+fn validate_parallelism(parallel_slots: i64) -> Result<(), SchedulerError> {
+    if parallel_slots <= 0 {
+        return Err(SchedulerError::Config(
+            "parallelism is set to 0 or lower".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// The latest version of a Dag and its hash. `serialized_dag` keeps one row per Dag version,
@@ -587,6 +623,9 @@ pub(crate) struct NewRun<'a> {
     pub(crate) triggered_by: &'a str,
     pub(crate) bundle_version: Option<&'a str>,
     pub(crate) dag_version_id: &'a str,
+    /// The partition a partitioned run belongs to, and its resolved date.
+    pub(crate) partition_key: Option<&'a str>,
+    pub(crate) partition_date: Option<DateTime<Utc>>,
 }
 
 /// `_create_orm_dagrun` (`serialization/definitions/dag.py:1436-1512`): the queued run pinned to
@@ -604,11 +643,11 @@ pub(crate) async fn create_queued_run(
             dag_id, queued_at, logical_date, state, run_id, run_type, triggered_by, conf,
             data_interval_start, data_interval_end, run_after, created_at, updated_at,
             clear_number, bundle_version, context_carrier, created_dag_version_id,
-            creating_job_id, log_template_id
+            creating_job_id, log_template_id, partition_key, partition_date
         )
         values ($1, clock_timestamp(), $2, 'queued', $3, $4, $5, '{}'::jsonb, $6, $7, $8,
                 clock_timestamp(), clock_timestamp(), 0, $9, $10, $11::uuid, $12,
-                (select coalesce(max(id), 0) from log_template))
+                (select coalesce(max(id), 0) from log_template), $13, $14)
         returning id
         "#,
     )
@@ -624,6 +663,8 @@ pub(crate) async fn create_queued_run(
     .bind(json!({ "__var": carrier, "__type": "dict" }))
     .bind(run.dag_version_id)
     .bind(scheduler.job_id)
+    .bind(run.partition_key)
+    .bind(run.partition_date)
     .fetch_optional(&mut **tx)
     .await?;
     let Some(inserted) = inserted else {
@@ -649,6 +690,14 @@ pub(crate) async fn create_queued_run(
                 run.dag_id
             )));
         }
+        // 3.4.1 logs the run and moves on: the Dag is skipped for the rest of the pass only.
+        Err(airflow_dags::CreateTaskInstancesError::Hook(message)) => {
+            return Err(SchedulerError::DagData(DagDataError {
+                dag_id: run.dag_id.to_string(),
+                version: Some(run.dag_version_id.to_string()),
+                reason: message,
+            }));
+        }
     }
     airflow_dags::deadlines::create_for_run(tx, run.dag_id, run_pk, run.dag_version_id).await?;
     println!("airflow-scheduler: created {} {}", run.dag_id, run.run_id);
@@ -671,21 +720,232 @@ pub(crate) fn resolved_bundle_version(
     }
 }
 
-/// `Timetable.generate_run_id`: `scheduled__<run_after>` for every non-partitioned timetable (the
-/// random suffix belongs to `CronPartitionTimetable`, which is not ported).
-fn scheduled_run_id(_timetable: &airflow_timetable::Timetable, run_after: DateTime<Utc>) -> String {
-    format!(
-        "scheduled__{}",
-        airflow_dags::dags_write::python_isoformat(run_after)
+/// `Timetable.generate_run_id`: `scheduled__<run_after>` by default, and
+/// `scheduled__<run_after>__<partition_key>__<random>` for `CronPartitionTimetable`
+/// (`timetables/trigger.py:588-600`), so two partitions of one instant stay apart.
+fn scheduled_run_id(
+    timetable: &airflow_timetable::Timetable,
+    run_after: DateTime<Utc>,
+    partition_key: Option<&str>,
+) -> String {
+    let mut suffix = airflow_dags::dags_write::python_isoformat(run_after);
+    if timetable.partitioned() {
+        if let Some(key) = partition_key {
+            suffix.push_str("__");
+            suffix.push_str(key);
+        }
+        suffix.push_str("__");
+        suffix.push_str(&crate::assets::random_suffix());
+    }
+    format!("scheduled__{suffix}")
+}
+
+/// What an executor event still requires of the attempt under the row lock: a task requeued
+/// between the poll and this transaction keeps its row id but gets a new
+/// `external_executor_id`, so the old SUCCESS row must not fail the new healthy attempt.
+pub(crate) struct FailureGuard<'a> {
+    pub external_executor_id: &'a str,
+    pub queued_by_job_id: i32,
+    /// A queued SUCCESS from before a resumed deferral must not fail the task.
+    pub reject_resumed_success: bool,
+    /// The reference writes this `Log` row in the same session as the failure.
+    pub log_event: Option<(&'a str, &'a str)>,
+}
+
+/// `handle_failure` for one attempt this scheduler owns (`SJR:1690-1830`): in one locked
+/// transaction, archive the attempt and open the next try (`up_for_retry`, so `retry_delay`
+/// applies) or fail it, then queue the dag-processor callback and write the log row.
+/// `expected` is the state set the caller read, and `guard` the attempt identity an executor
+/// event read before it: a row that changed since is left alone.
+pub(crate) async fn handle_attempt_failure(
+    pool: &PgPool,
+    id: &str,
+    expected: &[&str],
+    msg: &str,
+    heartbeat_timeout: Option<f64>,
+    guard: Option<FailureGuard<'_>>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        r#"
+        select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.try_number, ti.max_tries,
+               ti.state as ti_state, ti.working_set,
+               ti.external_executor_id, ti.queued_by_job_id, ti.next_method,
+               ti.last_heartbeat_at < now() - make_interval(secs => $2) as heartbeat_expired,
+               coalesce(
+                   ti.dag_version_id,
+                   dr.created_dag_version_id,
+                   (select id from dag_version where dag_id = ti.dag_id
+                     order by version_number desc limit 1)
+               )::text as dag_version_id,
+               ti.region_index as map_index, ti.region_id::text as region_id, ti.region_index,
+               ti.hostname, ti.context_carrier, ti.queue,
+               d.relative_fileloc, d.bundle_name,
+               dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
+               dr.start_date, dr.end_date, dr.clear_number, dr.run_type, dr.state,
+               dr.bundle_version, dr.conf, dr.triggering_user_name, dr.partition_key,
+               dr.partition_date, n.content as note
+          from task_instance ti
+          join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+          join dag d on d.dag_id = ti.dag_id
+          left join dag_run_note n on n.dag_run_id = dr.id
+         where ti.id = $1::uuid
+         for update of ti
+        "#,
     )
+    .bind(id)
+    .bind(heartbeat_timeout.unwrap_or(0.0))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let state: Option<String> = row.get("ti_state");
+    let working_set: bool = row.get("working_set");
+    if !working_set
+        || !state
+            .as_deref()
+            .is_some_and(|state| expected.contains(&state))
+    {
+        return Ok(false);
+    }
+    // The attempt may have been requeued between the caller's read and this lock: it keeps
+    // its row id, but a new external id means this event belongs to the old attempt.
+    if let Some(guard) = &guard {
+        let external: Option<String> = row.try_get("external_executor_id")?;
+        let owner: Option<i32> = row.try_get("queued_by_job_id")?;
+        let next_method: Option<String> = row.try_get("next_method")?;
+        if external.as_deref() != Some(guard.external_executor_id)
+            || owner != Some(guard.queued_by_job_id)
+            || (guard.reject_resumed_success
+                && state.as_deref() == Some("queued")
+                && next_method.is_some())
+        {
+            return Ok(false);
+        }
+    }
+    // A heartbeat may have landed between the caller's read and this lock: the task is alive.
+    if heartbeat_timeout.is_some() && !row.get::<bool, _>("heartbeat_expired") {
+        return Ok(false);
+    }
+    let try_number: i32 = row.get("try_number");
+    let max_tries: i32 = row.get("max_tries");
+    if try_number <= max_tries {
+        let next_id = reset_attempt(&mut tx, id).await?;
+        sqlx::query(
+            "update task_instance set state = 'up_for_retry', updated_at = now() where id = $1::uuid",
+        )
+        .bind(&next_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            r#"
+            update task_instance
+               set state = 'failed', end_date = now(),
+                   duration = case when start_date is not null
+                                   then extract(epoch from (now() - start_date))
+                                   else duration end,
+                   next_method = null, next_kwargs = null, trigger_id = null,
+                   updated_at = now()
+             where id = $1::uuid
+            "#,
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    // `TaskCallbackRequest` (`SJR:4120-4170`): the killed task's callback is queued for the
+    // dag-processor while `handle_failure` moves the TI out of its state.
+    let callback_type = if try_number <= max_tries {
+        "up_for_retry"
+    } else {
+        "failed"
+    };
+    let dag_id: String = row.get("dag_id");
+    let run_id: String = row.get("run_id");
+    let context_from_server = json!({
+        "dag_run": run_json(&row, &dag_id, &run_id),
+        "max_tries": max_tries,
+        "variables": [],
+        "connections": [],
+        "xcom_keys_to_clear": [],
+    });
+    let request = json!({
+        "filepath": row.get::<Option<String>, _>("relative_fileloc").unwrap_or_default(),
+        "bundle_name": row.get::<Option<String>, _>("bundle_name"),
+        "bundle_version": row.get::<Option<String>, _>("bundle_version"),
+        "version_data": Value::Null,
+        "msg": msg,
+        "ti": ti_json(&row),
+        "task_callback_type": callback_type,
+        "context_from_server": context_from_server,
+        "type": "TaskCallbackRequest",
+    });
+    let data = json!({
+        "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
+        "__type": "dict",
+    });
+    sqlx::query(
+        r#"
+        insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
+        values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
+        "#,
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(sqlx::types::Json(data))
+    .bind(row.get::<Option<String>, _>("bundle_name"))
+    .execute(&mut *tx)
+    .await?;
+    // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
+    sqlx::query(
+        r#"
+        insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
+                         try_number, logical_date, owner, extra)
+        select now(), 'failed', ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index,
+               ti.try_number, dr.logical_date, d.owners, null
+        from task_instance ti
+        join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+        join dag d on d.dag_id = ti.dag_id
+        where ti.id = $1::uuid
+        "#,
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    // The reference writes the caller's event log in the same session as the failure.
+    if let Some((event, extra)) = guard.as_ref().and_then(|guard| guard.log_event) {
+        sqlx::query(
+            r#"
+            insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
+                             try_number, logical_date, owner, extra)
+            select now(), $2, ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index,
+                   ti.try_number, dr.logical_date, d.owners, $3
+            from task_instance ti
+            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+            join dag d on d.dag_id = ti.dag_id
+            where ti.id = $1::uuid
+            "#,
+        )
+        .bind(id)
+        .bind(event)
+        .bind(extra)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 impl Scheduler {
     pub async fn start(config: SchedulerConfig) -> Result<Self, SchedulerError> {
+        validate_parallelism(config.parallel_slots)?;
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| SchedulerError::Database(sqlx::Error::PoolClosed))?;
-        let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
+        let (result_source, result_line) = crate::executor_events::ResultSource::from_config();
+        println!("{result_line}");
+        let hostname = airflow_config::hostname::get_hostname().map_err(SchedulerError::Config)?;
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         let executor = airflow_config::get("core", "executor")
             .filter(|value| !value.is_empty())
@@ -729,12 +989,18 @@ impl Scheduler {
             last_drain: std::sync::Mutex::new(None),
             last_heartbeat_check: std::sync::Mutex::new(None),
             last_orphanage: std::sync::Mutex::new(None),
+            last_executor_events: std::sync::Mutex::new(None),
+            executor_events_down: std::sync::Mutex::new(None),
+            result_source,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
+            partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(
                 crate::dag_cache::DagCache::capacity_from_env(),
             )),
             run_failures: std::sync::Mutex::new(HashMap::new()),
             effective: std::sync::Mutex::new(HashMap::new()),
+            warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
+            last_pool_warning: std::sync::Mutex::new(None),
         };
         let _ = scheduler.adopt_or_reset_orphaned_tasks().await?;
         Ok(scheduler)
@@ -824,6 +1090,7 @@ impl Scheduler {
         actions += self.create_scheduled_runs(&mut skipped).await?;
         actions += self.check_trigger_timeouts().await?;
         actions += self.check_awaiting_input_timeouts().await?;
+        actions += self.process_executor_events().await?;
         actions += self.check_stuck_queued().await?;
         actions += self.start_queued_runs().await?;
 
@@ -899,9 +1166,15 @@ impl Scheduler {
         );
         let mut actions = 0;
         for id in &ids {
-            if self
-                .handle_attempt_failure(id, &["running", "restarting"], &msg, Some(timeout))
-                .await?
+            if handle_attempt_failure(
+                self.pool,
+                id,
+                &["running", "restarting"],
+                &msg,
+                Some(timeout),
+                None,
+            )
+            .await?
             {
                 actions += 1;
             }
@@ -915,148 +1188,74 @@ impl Scheduler {
             .unwrap_or(300.0)
     }
 
-    /// `handle_failure` for one attempt this scheduler owns (`SJR:1690-1830`): in one locked
-    /// transaction, archive the attempt and open the next try (`up_for_retry`, so `retry_delay`
-    /// applies) or fail it, then queue the dag-processor callback and write the log row.
-    /// `expected` is the state set the caller read: a row that changed since is left alone.
-    async fn handle_attempt_failure(
-        &self,
-        id: &str,
-        expected: &[&str],
-        msg: &str,
-        heartbeat_timeout: Option<f64>,
-    ) -> Result<bool, SchedulerError> {
-        let mut tx = self.pool.begin().await?;
-        let row = sqlx::query(
-            r#"
-            select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.try_number, ti.max_tries,
-                   ti.state as ti_state, ti.working_set,
-                   ti.last_heartbeat_at < now() - make_interval(secs => $2) as heartbeat_expired,
-                   coalesce(
-                       ti.dag_version_id,
-                       dr.created_dag_version_id,
-                       (select id from dag_version where dag_id = ti.dag_id
-                         order by version_number desc limit 1)
-                   )::text as dag_version_id,
-                   ti.region_index as map_index, ti.region_id::text as region_id, ti.region_index,
-                   ti.hostname, ti.context_carrier, ti.queue,
-                   d.relative_fileloc, d.bundle_name,
-                   dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
-                   dr.start_date, dr.end_date, dr.clear_number, dr.run_type, dr.state,
-                   dr.bundle_version, dr.conf, dr.triggering_user_name, dr.partition_key,
-                   dr.partition_date, n.content as note
-              from task_instance ti
-              join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-              join dag d on d.dag_id = ti.dag_id
-              left join dag_run_note n on n.dag_run_id = dr.id
-             where ti.id = $1::uuid
-             for update of ti
-            "#,
-        )
-        .bind(id)
-        .bind(heartbeat_timeout.unwrap_or(0.0))
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(row) = row else {
-            return Ok(false);
+    /// `process_executor_events` (`SJR:1471-1860`): a terminal Celery row for a live attempt
+    /// repairs the TI through `handle_failure`. Polled at most once per second; the two batch
+    /// queries and the per-event transaction live in `executor_events`.
+    async fn process_executor_events(&self) -> Result<usize, SchedulerError> {
+        let due = self
+            .last_executor_events
+            .lock()
+            .map(|last| last.is_none_or(|instant| instant.elapsed().as_secs_f64() >= 1.0))
+            .unwrap_or(false);
+        if !due {
+            return Ok(0);
+        }
+        if let Ok(mut last) = self.last_executor_events.lock() {
+            *last = Some(std::time::Instant::now());
+        }
+        let Some(result_pool) = self.result_source.pool(self.pool) else {
+            return Ok(0);
         };
-        let state: Option<String> = row.get("ti_state");
-        let working_set: bool = row.get("working_set");
-        if !working_set
-            || !state
-                .as_deref()
-                .is_some_and(|state| expected.contains(&state))
-        {
-            return Ok(false);
+        if self.result_events_down() {
+            return Ok(0);
         }
-        // A heartbeat may have landed between the caller's read and this lock: the task is alive.
-        if heartbeat_timeout.is_some() && !row.get::<bool, _>("heartbeat_expired") {
-            return Ok(false);
-        }
-        let try_number: i32 = row.get("try_number");
-        let max_tries: i32 = row.get("max_tries");
-        if try_number <= max_tries {
-            let next_id = reset_attempt(&mut tx, id).await?;
-            sqlx::query("update task_instance set state = 'up_for_retry' where id = $1::uuid")
-                .bind(&next_id)
-                .execute(&mut *tx)
-                .await?;
-        } else {
-            sqlx::query(
-                r#"
-                update task_instance
-                   set state = 'failed', end_date = now(),
-                       duration = case when start_date is not null
-                                       then extract(epoch from (now() - start_date))
-                                       else duration end,
-                       next_method = null, next_kwargs = null, trigger_id = null
-                 where id = $1::uuid
-                "#,
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        }
-        // `TaskCallbackRequest` (`SJR:4120-4170`): the killed task's callback is queued for the
-        // dag-processor while `handle_failure` moves the TI out of its state.
-        let callback_type = if try_number <= max_tries {
-            "up_for_retry"
-        } else {
-            "failed"
+        let events = match crate::executor_events::poll(self.pool, result_pool).await {
+            Ok(events) => {
+                if let Ok(mut down) = self.executor_events_down.lock() {
+                    *down = None;
+                }
+                events
+            }
+            Err(err) => {
+                self.mark_result_events_down(&err);
+                return Ok(0);
+            }
         };
-        let dag_id: String = row.get("dag_id");
-        let run_id: String = row.get("run_id");
-        let context_from_server = json!({
-            "dag_run": run_json(&row, &dag_id, &run_id),
-            "max_tries": max_tries,
-            "variables": [],
-            "connections": [],
-            "xcom_keys_to_clear": [],
-        });
-        let request = json!({
-            "filepath": row.get::<Option<String>, _>("relative_fileloc").unwrap_or_default(),
-            "bundle_name": row.get::<Option<String>, _>("bundle_name"),
-            "bundle_version": row.get::<Option<String>, _>("bundle_version"),
-            "version_data": Value::Null,
-            "msg": msg,
-            "ti": ti_json(&row),
-            "task_callback_type": callback_type,
-            "context_from_server": context_from_server,
-            "type": "TaskCallbackRequest",
-        });
-        let data = json!({
-            "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
-            "__type": "dict",
-        });
-        sqlx::query(
-            r#"
-            insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
-            values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
-            "#,
-        )
-        .bind(uuid::Uuid::new_v4().to_string())
-        .bind(sqlx::types::Json(data))
-        .bind(row.get::<Option<String>, _>("bundle_name"))
-        .execute(&mut *tx)
-        .await?;
-        // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
-        sqlx::query(
-            r#"
-            insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
-                             try_number, logical_date, owner, extra)
-            select now(), 'failed', ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index,
-                   ti.try_number, dr.logical_date, d.owners, null
-            from task_instance ti
-            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-            join dag d on d.dag_id = ti.dag_id
-            where ti.id = $1::uuid
-            "#,
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(true)
+        let executor = airflow_config::get("core", "executor")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "CeleryExecutor".to_string());
+        let mut actions = 0;
+        for event in events {
+            match crate::executor_events::apply(self.pool, self.job_id, &executor, &event).await {
+                Ok(true) => actions += 1,
+                Ok(false) => {}
+                // One bad event must not end the pass or block the later ones.
+                Err(err) => {
+                    eprintln!("airflow-scheduler: executor event {}: {err}", event.label());
+                }
+            }
+        }
+        Ok(actions)
+    }
+
+    fn result_events_down(&self) -> bool {
+        self.executor_events_down
+            .lock()
+            .map(|down| down.is_some_and(|until| until > std::time::Instant::now()))
+            .unwrap_or(false)
+    }
+
+    fn mark_result_events_down(&self, err: &sqlx::Error) {
+        let now = std::time::Instant::now();
+        let Ok(mut down) = self.executor_events_down.lock() else {
+            return;
+        };
+        if down.is_none_or(|until| until <= now) {
+            eprintln!(
+                "airflow-scheduler: cannot read Celery executor events, skipping them for 60 s: {err}"
+            );
+        }
+        *down = Some(now + std::time::Duration::from_secs(60));
     }
 
     /// `_finalize_draining_dags` (`SJR:1918-1957`): a draining dag with no unfinished run becomes
@@ -1118,6 +1317,9 @@ impl Scheduler {
         limit: i64,
         skipped: &mut HashSet<String>,
     ) -> Result<usize, SchedulerError> {
+        // The partitioned path runs first, like `_create_dagruns_for_dags`, and the Dags it
+        // created a run for are left out of the other two paths this tick.
+        let partition_created = self.create_partitioned_asset_runs(tx, skipped).await?;
         let readiness = self.asset_readiness(tx, skipped).await?;
         let triggered_ids: Vec<String> = readiness.triggered.keys().cloned().collect();
         let gated_ids: Vec<String> = readiness.gated_ready.iter().cloned().collect();
@@ -1131,6 +1333,9 @@ impl Scheduler {
         let mut active_runs_by_dag: Option<HashMap<String, i64>> = None;
         let mut created = 0;
         for row in &due {
+            if partition_created.contains(&row.dag_id) {
+                continue;
+            }
             let mut savepoint = tx.begin().await?;
             let outcome = if readiness.triggered.contains_key(&row.dag_id) {
                 self.create_asset_triggered_runs(
@@ -1183,17 +1388,24 @@ impl Scheduler {
             );
             return Ok(0);
         };
-        let Some(next_dagrun) = row.next_dagrun else {
+        if row.timetable_partitioned && row.next_dagrun_partition_key.is_none() {
+            eprintln!(
+                "airflow-scheduler: {dag_id}: next_dagrun_partition_key is None; expected str"
+            );
+            return Ok(0);
+        }
+        if !row.timetable_partitioned && row.next_dagrun.is_none() {
             eprintln!("airflow-scheduler: {dag_id}: next_dagrun is None; expected datetime");
             return Ok(0);
-        };
+        }
         let interval_start = row.next_dagrun_data_interval_start;
         let interval_end = row.next_dagrun_data_interval_end;
         // `next_run_info_from_dag_model`: a run's logical date is its data interval start;
-        // `next_dagrun` is only the fallback when no explicit interval is stored.
+        // `next_dagrun` is only the fallback when no explicit interval is stored. A partitioned
+        // Dag has no logical date when its slot has no interval.
         let logical_date = match (interval_start, interval_end) {
-            (Some(start), Some(_)) => start,
-            _ => next_dagrun,
+            (Some(start), Some(_)) => Some(start),
+            _ => row.next_dagrun,
         };
 
         let Some((version, hash)) = latest_dag_version(&mut **tx, dag_id).await? else {
@@ -1235,11 +1447,18 @@ impl Scheduler {
             return Ok(0);
         }
 
+        let run_id = scheduled_run_id(
+            &timetable,
+            run_after,
+            row.next_dagrun_partition_key.as_deref(),
+        );
+        // A run already holding this slot or this run id is advanced past, never retried.
         let existing: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
-            "select run_id, run_after from dag_run where dag_id = $1 and logical_date = $2",
+            "select run_id, run_after from dag_run where dag_id = $1 and (logical_date = $2 or run_id = $3)",
         )
         .bind(dag_id)
-        .bind(next_dagrun)
+        .bind(row.next_dagrun)
+        .bind(&run_id)
         .fetch_optional(&mut **tx)
         .await?;
         if let Some((_run_id, previous_run_after)) = existing {
@@ -1251,12 +1470,12 @@ impl Scheduler {
                 &serialized,
                 &timetable,
                 RunInfo {
-                    logical_date: Some(logical_date),
-                    data_interval_start: Some(interval_start.unwrap_or(logical_date)),
-                    data_interval_end: Some(interval_end.unwrap_or(logical_date)),
+                    logical_date,
+                    data_interval_start: interval_start.or(logical_date),
+                    data_interval_end: interval_end.or(logical_date),
                     run_after: previous_run_after.unwrap_or(run_after),
-                    partition_key: None,
-                    partition_date: None,
+                    partition_key: row.next_dagrun_partition_key.clone(),
+                    partition_date: row.next_dagrun_partition_date,
                 },
             )
             .await?;
@@ -1307,7 +1526,6 @@ impl Scheduler {
             None
         };
 
-        let run_id = scheduled_run_id(&timetable, run_after);
         let bundle_version = resolved_bundle_version(&serialized, row.bundle_version.as_deref());
         let Some(run_pk) = create_queued_run(
             self,
@@ -1315,18 +1533,23 @@ impl Scheduler {
             &NewRun {
                 dag_id,
                 run_id: &run_id,
-                logical_date: Some(logical_date),
+                logical_date,
                 data_interval: interval_start.zip(interval_end),
                 run_after,
                 run_type: "scheduled",
                 triggered_by: "TIMETABLE",
                 bundle_version: bundle_version.as_deref(),
                 dag_version_id: &version,
+                partition_key: row.next_dagrun_partition_key.as_deref(),
+                partition_date: row.next_dagrun_partition_date,
             },
             &data,
         )
         .await?
         else {
+            // The insert returns a row unless it collided; say it instead of retrying the slot
+            // forever in silence.
+            eprintln!("airflow-scheduler: {dag_id}: no run was created for {run_id}");
             return Ok(0);
         };
         if let Some((locked_ids, consumed_events)) = gated {
@@ -1344,12 +1567,12 @@ impl Scheduler {
             &serialized,
             &timetable,
             RunInfo {
-                logical_date: Some(logical_date),
-                data_interval_start: Some(interval_start.unwrap_or(logical_date)),
-                data_interval_end: Some(interval_end.unwrap_or(logical_date)),
+                logical_date,
+                data_interval_start: interval_start.or(logical_date),
+                data_interval_end: interval_end.or(logical_date),
                 run_after,
-                partition_key: None,
-                partition_date: None,
+                partition_key: row.next_dagrun_partition_key.clone(),
+                partition_date: row.next_dagrun_partition_date,
             },
         )
         .await?;
@@ -1402,7 +1625,9 @@ impl Scheduler {
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
         };
-        let next = match timetable.next_run_info(Some(&previous), Utc::now(), &restriction) {
+        // `next_dagrun_info_v2`, like `calculate_dagrun_date_fields`: only CronPartition differs
+        // from the classic call, and it is the one that carries the partition key and date.
+        let next = match timetable.next_dagrun_info(Some(&previous), Utc::now(), &restriction) {
             Ok(next) => next,
             Err(err) => {
                 // An invalid schedule value is one Dag's problem: keep its slot and retry next
@@ -1418,7 +1643,8 @@ impl Scheduler {
                     r#"
                     update dag
                        set next_dagrun = $2, next_dagrun_data_interval_start = $3,
-                           next_dagrun_data_interval_end = $4, next_dagrun_create_after = $5
+                           next_dagrun_data_interval_end = $4, next_dagrun_create_after = $5,
+                           next_dagrun_partition_key = $6, next_dagrun_partition_date = $7
                      where dag_id = $1
                     "#,
                 )
@@ -1427,12 +1653,14 @@ impl Scheduler {
                 .bind(next.data_interval_start)
                 .bind(next.data_interval_end)
                 .bind(next.run_after)
+                .bind(next.partition_key)
+                .bind(next.partition_date)
                 .execute(&mut **tx)
                 .await?;
             }
             None => {
                 sqlx::query(
-                    "update dag set next_dagrun = null, next_dagrun_data_interval_start = null, next_dagrun_data_interval_end = null, next_dagrun_create_after = null where dag_id = $1",
+                    "update dag set next_dagrun = null, next_dagrun_data_interval_start = null, next_dagrun_data_interval_end = null, next_dagrun_create_after = null, next_dagrun_partition_key = null, next_dagrun_partition_date = null where dag_id = $1",
                 )
                 .bind(dag_id)
                 .execute(&mut **tx)
@@ -1846,250 +2074,6 @@ impl Scheduler {
             .collect())
     }
 
-    /// The critical section: advisory lock, pool capacity, `scheduled` → `queued`, then publish.
-    async fn queue_scheduled(&self) -> Result<usize, SchedulerError> {
-        let mut tx = self.pool.begin().await?;
-        let locked: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
-            .bind(SCHEDULER_LOCK)
-            .fetch_one(&mut *tx)
-            .await?;
-        if !locked {
-            tx.rollback().await?;
-            return Ok(0);
-        }
-
-        // `slot_pool FOR UPDATE NOWAIT`: another scheduler refreshing the pools must not block us.
-        let pools = match sqlx::query(
-            "select pool, slots, include_deferred from slot_pool for update nowait",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        {
-            Ok(pools) => pools,
-            Err(err)
-                if err
-                    .as_database_error()
-                    .and_then(|error| error.code())
-                    .as_deref()
-                    == Some("55P03") =>
-            {
-                tx.rollback().await?;
-                return Ok(0);
-            }
-            Err(err) => return Err(err.into()),
-        };
-        let mut capacity: HashMap<String, i64> = pools
-            .iter()
-            .map(|row| (row.get("pool"), row.get::<i32, _>("slots") as i64))
-            .collect();
-        let mut include_deferred: HashMap<String, bool> = pools
-            .iter()
-            .map(|row| (row.get("pool"), row.get("include_deferred")))
-            .collect();
-        let used = sqlx::query(
-            r#"
-            select pool,
-                   count(*) filter (where state in ('queued', 'running')) as queued,
-                   count(*) filter (where state = 'deferred') as deferred
-            from task_instance
-            where state in ('queued', 'running', 'deferred') and working_set
-            group by pool
-            "#,
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        for row in &used {
-            let pool: String = row.get("pool");
-            let queued: i64 = row.get("queued");
-            let deferred: i64 = row.get("deferred");
-            let used = queued
-                + if include_deferred.remove(&pool).unwrap_or(false) {
-                    deferred
-                } else {
-                    0
-                };
-            let slots = capacity.get(&pool).copied().unwrap_or(0);
-            capacity.insert(pool, if slots < 0 { i64::MAX } else { slots - used });
-        }
-        // `core.parallelism` caps every queued+running TI, across pools.
-        let total_active: i64 = sqlx::query_scalar(
-            "select count(*) from task_instance where state in ('queued', 'running') and working_set",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        let mut global_free = (self.config.parallel_slots - total_active).max(0);
-
-        let candidates = sqlx::query(
-            r#"
-            select ti.id::text as id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number,
-                   ti.dag_version_id::text as dag_version_id, ti.region_index, ti.queue,
-                   ti.pool, ti.pool_slots, ti.priority_weight, ti.hostname,
-                   ti.context_carrier, d.relative_fileloc, d.bundle_name, d.bundle_version,
-                   d.max_active_tasks,
-                   dr.context_carrier as run_carrier,
-                   (select count(*) from task_instance t2 where t2.dag_id = ti.dag_id
-                      and t2.state in ('queued', 'running') and t2.working_set) as dag_active
-            from task_instance ti
-            join dag d on d.dag_id = ti.dag_id
-            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-            where ti.state = 'scheduled' and ti.working_set
-            order by -ti.priority_weight, dr.logical_date, ti.region_index
-            limit $1
-            "#,
-        )
-        .bind(self.config.max_tis_per_query.max(1))
-        .fetch_all(&mut *tx)
-        .await?;
-
-        let mut frames = Vec::new();
-        let mut labels = Vec::new();
-        let mut queues = Vec::new();
-        let mut ids = Vec::new();
-        let mut dag_active: HashMap<String, i64> = HashMap::new();
-        let default_queue = airflow_config::get("operators", "default_queue")
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "default".to_string());
-        for row in &candidates {
-            let dag_id: String = row.get("dag_id");
-            let active = dag_active
-                .entry(dag_id.clone())
-                .or_insert(row.get("dag_active"));
-            // `dag.max_active_tasks` caps the Dag's queued+running tasks across its runs.
-            let dag_cap = row.get::<i32, _>("max_active_tasks") as i64;
-            if *active >= dag_cap.min(self.config.parallel_slots) {
-                continue;
-            }
-            let pool: String = row.get("pool");
-            let need = row.get::<Option<i32>, _>("pool_slots").unwrap_or(1).max(1) as i64;
-            let free = capacity.entry(pool.clone()).or_insert(0);
-            if *free <= 0 || global_free <= 0 {
-                continue;
-            }
-            *free -= need;
-            global_free -= 1;
-            *active += 1;
-
-            let external_id = uuid::Uuid::new_v4().to_string();
-            let updated = sqlx::query(
-                r#"
-                update task_instance
-                   set state = 'queued', queued_dttm = now(), queued_by_job_id = $2,
-                       external_executor_id = $3, hostname = ''
-                 where id = $1::uuid and state = 'scheduled' and working_set
-                "#,
-            )
-            .bind(row.get::<String, _>("id"))
-            .bind(self.job_id)
-            .bind(&external_id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            if updated == 0 {
-                continue;
-            }
-
-            let try_number: i32 = row.get("try_number");
-            let run_id: String = row.get("run_id");
-            let task_id: String = row.get("task_id");
-            let carrier: Option<Value> = row.try_get::<Option<Value>, _>("context_carrier")?;
-            let carrier = carrier
-                .and_then(|value| value.get("__var").cloned())
-                .unwrap_or(Value::Null);
-            let queue: String = row
-                .try_get::<Option<String>, _>("queue")?
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| default_queue.clone());
-            let ti = TiRef {
-                id: row.get("id"),
-                task_id: task_id.clone(),
-                dag_id: dag_id.clone(),
-                run_id: run_id.clone(),
-                try_number: try_number as i64,
-                dag_version_id: row.get("dag_version_id"),
-                map_index: row.get::<i32, _>("region_index") as i64,
-                hostname: Some(String::new()),
-                context_carrier: Some(carrier),
-                queue: queue.clone(),
-                pool_slots: row.get::<Option<i32>, _>("pool_slots").unwrap_or(1) as i64,
-                priority_weight: row.get::<Option<i32>, _>("priority_weight").unwrap_or(1) as i64,
-            };
-            let workload = Workload {
-                token: token(&ti, 600).map_err(SchedulerError::Workload)?,
-                dag_rel_path: row
-                    .try_get::<Option<String>, _>("relative_fileloc")?
-                    .unwrap_or_default(),
-                bundle_info: BundleInfo {
-                    name: row.get("bundle_name"),
-                    version: row.try_get("bundle_version")?,
-                    version_data: None,
-                },
-                log_path: Some(format!(
-                    "dag_id={dag_id}/run_id={run_id}/task_id={task_id}/attempt={try_number}.log"
-                )),
-                ti,
-                sentry_integration: "sentry_sdk.integrations.celery.CeleryIntegration".to_string(),
-                type_: WorkloadType::ExecuteTask,
-            };
-            frames.push(frame(&workload, &external_id));
-            labels.push(format!("{dag_id}.{task_id} try={try_number}"));
-            queues.push(queue);
-            ids.push(row.get::<String, _>("id"));
-        }
-        tx.commit().await?;
-
-        let mut broker_down = false;
-        let mut last_heartbeat = std::time::Instant::now();
-        for (((value, label), queue), id) in frames.iter().zip(labels).zip(queues).zip(ids) {
-            // Once one publish has used up its retries, do not pay the full cost for the rest of
-            // the batch: one cheap attempt each, and a success closes the breaker again.
-            let retries = if broker_down {
-                0
-            } else {
-                publish_max_retries()
-            };
-            match publish_with_retries(&self.config.redis_url, &queue, value, retries).await {
-                Ok(()) => {
-                    broker_down = false;
-                    println!("airflow-scheduler: queued {label}");
-                }
-                Err(err) => {
-                    broker_down = true;
-                    eprintln!("airflow-scheduler: cannot publish {label}: {err}");
-                    // 3.4.1's `_handle_executor_events` logs the mismatch before turning the
-                    // executor's FAILED event into `handle_failure`.
-                    let executor = airflow_config::get("core", "executor")
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| "CeleryExecutor".to_string());
-                    insert_event_for(
-                        self.pool,
-                        &id,
-                        "state mismatch",
-                        &format!(
-                            "Executor {executor} reported that the task instance {label} finished with state failed, but the task instance's state attribute is queued. Learn more: https://airflow.apache.org/docs/apache-airflow/stable/troubleshooting.html#task-state-changed-externally"
-                        ),
-                    )
-                    .await?;
-                    self.handle_attempt_failure(
-                        &id,
-                        &["queued"],
-                        &format!("Task could not be published to the broker ({err})."),
-                        None,
-                    )
-                    .await?;
-                }
-            }
-            // The publish attempts can take seconds; keep the scheduler job alive meanwhile, but
-            // do not pay an UPDATE on the job row for every task of a batch.
-            if last_heartbeat.elapsed().as_secs_f64() >= self.heartbeat_secs() {
-                self.heartbeat().await?;
-                last_heartbeat = std::time::Instant::now();
-            }
-        }
-        Ok(frames.len())
-    }
-
     pub fn idle_sleep_secs(&self) -> f64 {
         self.config.idle_sleep_secs
     }
@@ -2344,6 +2328,15 @@ mod tests {
     }
 
     #[test]
+    fn a_scheduler_with_no_parallelism_refuses_to_start() {
+        assert!(super::validate_parallelism(1).is_ok());
+        for slots in [0, -1] {
+            let err = super::validate_parallelism(slots).unwrap_err();
+            assert_eq!(err.to_string(), "parallelism is set to 0 or lower");
+        }
+    }
+
+    #[test]
     fn scheduler_flags_are_tri_state_and_last_wins() {
         let parsed =
             parse_run_options(strings(&["-n", "-1", "--only-idle", "--no-only-idle"])).unwrap();
@@ -2482,5 +2475,67 @@ mod tests {
             effective_cached(&cache, "d", "v1", "hash-b").is_none(),
             "a rewritten version row must not reuse the old effective tasks"
         );
+    }
+
+    /// A database without `celery_taskmeta` (Celery creates it lazily) must not end the pass:
+    /// the poll error is logged once and cooled down.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_missing_result_table_does_not_end_the_pass() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&dsn).await;
+        let pool: &'static PgPool = Box::leak(Box::new(scratch.pool().clone()));
+        // One live attempt: the poll only reads the result table when there is one.
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('down_dag', false, false, 'dags-folder', '/opt/airflow/dags/down.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date, conf)
+            values (nextval('dag_run_id_seq'), 'down_dag', 'down_run', 'manual', now(), 'running',
+                    '2026-11-19T00:00:00Z', '{}'::jsonb);
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, state, working_set, queued_by_job_id,
+                                       external_executor_id)
+            values ('00000000-0000-4000-8000-0000000000aa'::uuid, 't', 'down_dag', 'down_run',
+                    1, 0, 'default_pool', 1, 'default', 'queued', true, 0, 'celery-down');
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("live attempt");
+        let scheduler = Scheduler {
+            pool,
+            job_id: 0,
+            config: SchedulerConfig::from_config(),
+            last_adoption: Mutex::new(None),
+            last_drain: Mutex::new(None),
+            last_heartbeat_check: Mutex::new(None),
+            last_orphanage: Mutex::new(None),
+            last_executor_events: Mutex::new(None),
+            executor_events_down: Mutex::new(None),
+            result_source: crate::executor_events::ResultSource::Metadata,
+            warned_asset_timetables: Mutex::new(HashSet::new()),
+            partition_unreachable_seen: Mutex::new(HashSet::new()),
+            dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
+            run_failures: Mutex::new(HashMap::new()),
+            effective: Mutex::new(HashMap::new()),
+            warned_pool_lines: Mutex::new(HashSet::new()),
+            last_pool_warning: Mutex::new(None),
+        };
+        assert_eq!(
+            scheduler
+                .process_executor_events()
+                .await
+                .expect("the pass goes on"),
+            0
+        );
+        assert!(scheduler.result_events_down(), "the failure is cooled down");
     }
 }

@@ -22,6 +22,8 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 redis = { workspace = true }
 reqwest = { workspace = true, features = ["blocking", "rustls-no-provider"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 uuid = { workspace = true }
 
 [[bin]]

@@ -257,12 +257,25 @@ fn downstream_ids(task: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// One task's place in the mapping tree: the expand inputs of its enclosing mapped task groups,
-/// innermost first, and whether a loop encloses it.
+/// One enclosing mapped task group: its id and its serialized expand input.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MappedGroup {
+    pub group_id: String,
+    pub input: Value,
+}
+
+/// One task's place in the mapping tree: the enclosing mapped task groups (innermost first) and
+/// whether a loop encloses it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MappedContext {
-    pub group_inputs: Vec<Value>,
+    pub groups: Vec<MappedGroup>,
     pub in_loop: bool,
+}
+
+impl MappedContext {
+    pub fn group_inputs(&self) -> impl Iterator<Item = &Value> {
+        self.groups.iter().map(|group| &group.input)
+    }
 }
 
 /// Effective tasks of one Dag version, in `dag.task_dict` order, with the priority-weight graph
@@ -359,7 +372,7 @@ impl DagTasks {
     /// The mapped task groups enclosing a task and whether a loop does.
     pub fn mapped_context(&self, task_id: &str) -> &MappedContext {
         static EMPTY: MappedContext = MappedContext {
-            group_inputs: Vec::new(),
+            groups: Vec::new(),
             in_loop: false,
         };
         self.mapped.get(task_id).unwrap_or(&EMPTY)
@@ -370,7 +383,7 @@ impl DagTasks {
         let Some(task) = self.effective(task_id) else {
             return false;
         };
-        needs_expansion(task) || !self.mapped_context(task_id).group_inputs.is_empty()
+        needs_expansion(task) || !self.mapped_context(task_id).groups.is_empty()
     }
 
     /// `task.get_parse_time_mapped_ti_count()` (`serialization/definitions/mappedoperator.py:474`):
@@ -379,14 +392,14 @@ impl DagTasks {
     pub fn literal_expansion_count(&self, task_id: &str) -> Option<usize> {
         let task = self.effective(task_id)?;
         let context = self.mapped_context(task_id);
-        let mut mapped = !context.group_inputs.is_empty();
+        let mut mapped = !context.groups.is_empty();
         let mut count = 1usize;
         if is_mapped_task(task) {
             mapped = true;
             let (kind, value) = expand_input(task)?;
             count = parse_time_count_parts(kind, value)?;
         }
-        for input in &context.group_inputs {
+        for input in context.group_inputs() {
             count = count.checked_mul(parse_time_count(input)?)?;
         }
         mapped.then_some(count)
@@ -398,7 +411,7 @@ impl DagTasks {
             || self
                 .mapped
                 .values()
-                .any(|context| !context.group_inputs.is_empty())
+                .any(|context| !context.groups.is_empty())
             || self.tasks.iter().any(|(_, task)| is_mapped_task(task))
     }
 
@@ -842,7 +855,7 @@ fn plain_encoded(value: &Value) -> Option<&Value> {
 /// enclose it (innermost first) and whether a loop does.
 fn collect_mapped_contexts(
     group: &Value,
-    stack: &mut Vec<Value>,
+    stack: &mut Vec<MappedGroup>,
     in_loop: bool,
     out: &mut HashMap<String, MappedContext>,
     has_loop: &mut bool,
@@ -852,7 +865,14 @@ fn collect_mapped_contexts(
     let pushed = group
         .get("expand_input")
         .filter(|value| !value.is_null())
-        .cloned();
+        .map(|input| MappedGroup {
+            group_id: group
+                .get("_group_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            input: input.clone(),
+        });
     if let Some(input) = &pushed {
         stack.push(input.clone());
     }
@@ -868,7 +888,7 @@ fn collect_mapped_contexts(
                         out.insert(
                             task_id.to_string(),
                             MappedContext {
-                                group_inputs: stack.iter().rev().cloned().collect(),
+                                groups: stack.iter().rev().cloned().collect(),
                                 in_loop,
                             },
                         );

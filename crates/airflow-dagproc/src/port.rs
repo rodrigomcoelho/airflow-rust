@@ -295,7 +295,8 @@ pub enum Error {
     Write(airflow_serialized::WriteError),
     DagWrite(airflow_dagrow::WriteError),
     DagRow(airflow_dagrow::ProjectError),
-    /// A configuration value or CLI bundle name the service cannot start with.
+    /// A configuration value or CLI bundle name the service cannot start with, such as a
+    /// broken hostname callable.
     Config(String),
 }
 
@@ -309,7 +310,7 @@ impl std::fmt::Display for Error {
             Error::Write(err) => write!(formatter, "{err}"),
             Error::DagWrite(err) => write!(formatter, "{err}"),
             Error::DagRow(err) => write!(formatter, "projection failed: {err:?}"),
-            Error::Config(message) => write!(formatter, "{message}"),
+            Error::Config(message) => write!(formatter, "config: {message}"),
         }
     }
 }
@@ -1551,7 +1552,7 @@ impl DagProcessor {
         )
         .execute(pool)
         .await?;
-        let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
+        let hostname = airflow_config::hostname::get_hostname().map_err(Error::Config)?;
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         let job_id: i32 = sqlx::query_scalar(
             r#"

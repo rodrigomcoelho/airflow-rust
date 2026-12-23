@@ -105,6 +105,8 @@ pub enum TimetableError {
     Unsupported(String),
     /// Malformed serialized data, an invalid cron expression, or a schedule that cannot advance.
     Invalid(String),
+    /// A partition key the timetable's own key format rejects (`InvalidPartitionKeyError`).
+    InvalidPartitionKey(String),
 }
 
 impl fmt::Display for TimetableError {
@@ -112,6 +114,7 @@ impl fmt::Display for TimetableError {
         match self {
             Self::Unsupported(message) => write!(f, "unsupported timetable: {message}"),
             Self::Invalid(message) => write!(f, "invalid timetable: {message}"),
+            Self::InvalidPartitionKey(message) => write!(f, "{message}"),
         }
     }
 }
@@ -465,8 +468,9 @@ pub struct DeltaTimetable {
 /// The built-in Airflow 3.4.1 timetables.
 #[derive(Debug, Clone)]
 pub enum Timetable {
-    /// `schedule=None`: never schedules.
-    Null,
+    /// `schedule=None`: never schedules. `partitioned_at_runtime` is
+    /// `PartitionedAtRuntime`, a `NullTimetable` that defers partition selection to runtime.
+    Null { partitioned_at_runtime: bool },
     /// Asset-triggered / partitioned-asset timetables: no time-based next run, but still
     /// `can_be_scheduled` in the protocol. `partitioned` keeps the partition flag.
     Never { partitioned: bool },
@@ -544,7 +548,7 @@ impl Timetable {
         restriction: &TimeRestriction,
     ) -> Result<Option<RunInfo>, TimetableError> {
         match self {
-            Self::Null | Self::Never { .. } => Ok(None),
+            Self::Null { .. } | Self::Never { .. } => Ok(None),
             Self::Once => Ok(once_next(last_interval, now, restriction)),
             Self::Continuous => continuous_next(last_interval, now, restriction),
             Self::CronTrigger { timetable } => {
@@ -609,7 +613,7 @@ impl Timetable {
     /// `Timetable.periodic`: whether the timetable can enumerate runs for a backfill.
     pub fn periodic(&self) -> bool {
         match self {
-            Self::Null | Self::Never { .. } | Self::Once | Self::Continuous => false,
+            Self::Null { .. } | Self::Never { .. } | Self::Once | Self::Continuous => false,
             Self::Wrapper(inner) => inner.periodic(),
             _ => true,
         }
@@ -621,6 +625,53 @@ impl Timetable {
             Self::CronPartition { .. } => true,
             Self::Never { partitioned } => *partitioned,
             _ => false,
+        }
+    }
+
+    /// `Timetable.partitioned_at_runtime`: partition selection is deferred to task runtime
+    /// (`PartitionedAtRuntime`).
+    pub fn partitioned_at_runtime(&self) -> bool {
+        matches!(
+            self,
+            Self::Null {
+                partitioned_at_runtime: true
+            }
+        )
+    }
+
+    /// `Timetable.resolve_partition_date` (`timetables/base.py:332-369`): decode a partition key
+    /// into the period-start instant it names, or `None` when the timetable has no temporal
+    /// meaning for it. Only `CronPartitionTimetable` has a key format to decode here; partitioned
+    /// asset timetables need their partition mappers and custom timetables are user code.
+    pub fn resolve_partition_date(
+        &self,
+        partition_key: Option<&str>,
+    ) -> Result<Option<DateTime<Utc>>, TimetableError> {
+        let Some(partition_key) = partition_key else {
+            return Ok(None);
+        };
+        if !self.partitioned() || self.partitioned_at_runtime() {
+            return Ok(None);
+        }
+        match self {
+            Self::CronPartition {
+                timetable,
+                key_format,
+                ..
+            } => match crate::strptime::parse_key(partition_key, key_format) {
+                Ok(Some(naive)) => Ok(Some(timetable.schedule().localize_partition(naive)?)),
+                Ok(None) => Err(TimetableError::InvalidPartitionKey(format!(
+                    "Partition key '{partition_key}' does not match the timetable's \
+                     key_format '{key_format}': time data '{partition_key}' does not \
+                     match format '{key_format}'"
+                ))),
+                // 3.4.1's full strptime knows it; this port does not, so it is not a bad key.
+                Err(crate::strptime::ParseError::Unsupported(message)) => {
+                    Err(TimetableError::Unsupported(message))
+                }
+                Err(error) => Err(TimetableError::Invalid(error.to_string())),
+            },
+            _ => Ok(None),
         }
     }
 
@@ -681,7 +732,7 @@ impl Timetable {
         logical_date: DateTime<Utc>,
     ) -> (DateTime<Utc>, DateTime<Utc>) {
         match self {
-            Self::Null
+            Self::Null { .. }
             | Self::Never { .. }
             | Self::Once
             | Self::Continuous
@@ -734,7 +785,7 @@ impl Timetable {
     /// trigger. Only `NullTimetable` answers false among the core timetables.
     pub fn generates_runs(&self) -> bool {
         match self {
-            Self::Null => false,
+            Self::Null { .. } => false,
             Self::Wrapper(inner) => inner.generates_runs(),
             _ => true,
         }
@@ -769,8 +820,12 @@ pub fn from_serialized(value: &Value) -> Result<Timetable, TimetableError> {
         .unwrap_or(Value::Object(Default::default()));
 
     match type_name {
-        "airflow.timetables.simple.NullTimetable"
-        | "airflow.timetables.simple.PartitionedAtRuntime" => Ok(Timetable::Null),
+        "airflow.timetables.simple.NullTimetable" => Ok(Timetable::Null {
+            partitioned_at_runtime: false,
+        }),
+        "airflow.timetables.simple.PartitionedAtRuntime" => Ok(Timetable::Null {
+            partitioned_at_runtime: true,
+        }),
         "airflow.timetables.simple.AssetTriggeredTimetable" => {
             Ok(Timetable::Never { partitioned: false })
         }
@@ -1795,6 +1850,111 @@ mod tests {
             .expect("schedule")
             .expect("run");
         assert_eq!(run.run_after.timestamp_micros(), 1_767_290_400_000_000); // 18:00Z
+    }
+
+    #[test]
+    fn partition_keys_decode_back_to_their_period_start() {
+        let timetable = from_serialized(&serde_json::json!({
+            "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+            "__var": {
+                "expression": "0 0 * * *",
+                "timezone": "Asia/Taipei",
+                "run_immediately": false,
+                "run_offset": 0,
+                "key_format": "%Y-%m-%d",
+            }
+        }))
+        .expect("cron partition");
+        // The forward direction formats the local date, so local midnight decodes to 16:00Z.
+        assert_eq!(
+            timetable
+                .resolve_partition_date(Some("2026-11-02"))
+                .expect("date")
+                .expect("some")
+                .to_rfc3339(),
+            "2026-11-01T16:00:00+00:00"
+        );
+        assert_eq!(timetable.resolve_partition_date(None).expect("none"), None);
+        let err = timetable
+            .resolve_partition_date(Some("nope"))
+            .expect_err("invalid key");
+        assert!(
+            err.to_string()
+                .contains("does not match the timetable's key_format"),
+            "{err}"
+        );
+    }
+
+    fn cron_partition(timezone: &str, key_format: &str) -> Timetable {
+        from_serialized(&serde_json::json!({
+            "__type": "airflow.timetables.trigger.CronPartitionTimetable",
+            "__var": {
+                "expression": "0 0 * * *",
+                "timezone": timezone,
+                "run_immediately": false,
+                "run_offset": 0,
+                "key_format": key_format,
+            }
+        }))
+        .expect("cron partition")
+    }
+
+    #[test]
+    fn partition_key_formats_fill_pythons_defaults() {
+        // %Y-%m: the first day of the month; %Y-%m-%dT%H: minute and second zero.
+        assert_eq!(
+            cron_partition("UTC", "%Y-%m")
+                .resolve_partition_date(Some("2026-11"))
+                .expect("date")
+                .expect("some")
+                .to_rfc3339(),
+            "2026-11-01T00:00:00+00:00"
+        );
+        assert_eq!(
+            cron_partition("UTC", "%Y-%m-%dT%H")
+                .resolve_partition_date(Some("2026-11-02T07"))
+                .expect("date")
+                .expect("some")
+                .to_rfc3339(),
+            "2026-11-02T07:00:00+00:00"
+        );
+        // 02:30 does not exist on this day in New York; pendulum gives the pre-gap offset.
+        assert_eq!(
+            cron_partition("America/New_York", "%Y-%m-%d %H:%M")
+                .resolve_partition_date(Some("2026-03-08 02:30"))
+                .expect("date")
+                .expect("some")
+                .to_rfc3339(),
+            "2026-03-08T07:30:00+00:00"
+        );
+        // A directive this port does not implement is not an invalid key.
+        assert!(matches!(
+            cron_partition("UTC", "%Y-%m-%d %z").resolve_partition_date(Some("2026-11-02 +0000")),
+            Err(TimetableError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn at_runtime_timetables_have_no_partition_date() {
+        let at_runtime = from_serialized(&serde_json::json!({
+            "__type": "airflow.timetables.simple.PartitionedAtRuntime",
+            "__var": {},
+        }))
+        .expect("at runtime");
+        assert!(at_runtime.partitioned_at_runtime());
+        assert!(!at_runtime.partitioned());
+        assert_eq!(
+            at_runtime
+                .resolve_partition_date(Some("2026-11-02"))
+                .expect("none"),
+            None
+        );
+        let null = from_serialized(&serde_json::json!({
+            "__type": "airflow.timetables.simple.NullTimetable",
+            "__var": {},
+        }))
+        .expect("null");
+        assert!(!null.partitioned_at_runtime());
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub struct TaskFacts {
     /// `inherits_from_skipmixin`, serialized as `_can_skip_downstream`.
     pub can_skip_downstream: bool,
     pub start_from_trigger: bool,
+    /// `is_mapped(task)`: the operator itself is a mapped operator.
+    pub is_mapped: bool,
     pub is_empty: bool,
     pub has_execute_callback: bool,
     pub has_success_callback: bool,
@@ -76,6 +78,7 @@ impl TaskFacts {
             on_failure_fail_dagrun: flag("on_failure_fail_dagrun"),
             can_skip_downstream: flag("_can_skip_downstream"),
             start_from_trigger: flag("start_from_trigger"),
+            is_mapped: flag("_is_mapped"),
             is_empty: flag("_is_empty"),
             has_execute_callback: flag("has_on_execute_callback"),
             has_success_callback: flag("has_on_success_callback"),
@@ -138,6 +141,9 @@ pub struct DagFacts {
     pub catchup: bool,
     /// `fail_fast`: the reference stops the run at the first failed task (PR3 here).
     pub fail_fast: bool,
+    /// The tasks that need expansion: own and ancestor mapped inputs, for the scheduler's
+    /// run-time expansion (`mapped.rs`).
+    pub mapped: HashMap<String, crate::mapped::MappedFacts>,
     /// `max_consecutive_failed_dag_runs`: auto-pause after this many failed runs in a row
     /// (0 = off). The serialized Dag carries it already filled from config when the Dag did
     /// not set it; the caller applies the config fallback for a document without the key.
@@ -176,6 +182,24 @@ impl DagFacts {
             task.upstream = upstream.get(&task.task_id).cloned().unwrap_or_default();
         }
 
+        let mut mapped = HashMap::new();
+        for (task_id, _) in tasks.tasks() {
+            if !tasks.needs_expansion(task_id) {
+                continue;
+            }
+            let context = tasks.mapped_context(task_id);
+            mapped.insert(
+                task_id.clone(),
+                crate::mapped::MappedFacts {
+                    expand_input: tasks.effective(task_id).and_then(|task| {
+                        airflow_dags::task_settings::expand_input(task)
+                            .map(|(kind, value)| serde_json::json!({"type": kind, "value": value}))
+                    }),
+                    groups: context.groups.clone(),
+                    in_loop: context.in_loop,
+                },
+            );
+        }
         let mut facts = Self {
             order,
             upstream,
@@ -189,6 +213,7 @@ impl DagFacts {
                 .get("fail_fast")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            mapped,
             max_consecutive_failed_dag_runs: auto_pause_limit(dag, 0),
             assets: crate::assets::AssetSchedule::from_dag(dag),
         };
@@ -206,22 +231,25 @@ impl DagFacts {
         facts
     }
 
-    /// `trigger_rule_dep._evaluate_setup_constraint` for one task: every setup ancestor must
-    /// have finished successfully. A failed one fails the task upstream and a skipped one
-    /// skips it; an unfinished (or absent) one only waits.
+    /// `trigger_rule_dep._evaluate_setup_constraint` for one task: every indirect setup
+    /// ancestor must have finished successfully. A failed one fails the task upstream and a
+    /// skipped one skips it; an unfinished (or absent) one only waits.
     pub fn setup_verdict(
         &self,
-        task_id: &str,
-        states: &HashMap<String, Vec<Option<String>>>,
+        states: &HashMap<String, Vec<(i32, Option<String>)>>,
     ) -> SetupVerdict {
         let mut skipped = false;
         let mut unfinished = false;
-        for setup in self.setup_ancestors.get(task_id).into_iter().flatten() {
-            let rows = states.get(setup);
-            if rows.is_none_or(|rows| rows.is_empty()) {
-                unfinished = true;
+        for (setup, rows) in states {
+            if rows.is_empty() {
+                // The reference counts selected rows: a mapped setup with no relevant row
+                // contributes nothing, an unmapped one is still one expected upstream.
+                if !self.mapped.contains_key(setup) {
+                    unfinished = true;
+                }
+                continue;
             }
-            for state in rows.into_iter().flatten() {
+            for (_, state) in rows {
                 match state.as_deref() {
                     Some("success") => {}
                     Some("failed" | "upstream_failed") => return SetupVerdict::UpstreamFailed,
@@ -605,33 +633,28 @@ mod tests {
     fn setup_constraint_waits_for_unstarted_setups() {
         let facts = dag();
         let states = |state: Option<&str>| {
-            let mut map: HashMap<String, Vec<Option<String>>> = HashMap::new();
-            map.insert("setup".to_string(), vec![state.map(str::to_string)]);
+            let mut map: HashMap<String, Vec<(i32, Option<String>)>> = HashMap::new();
+            map.insert("setup".to_string(), vec![(0, state.map(str::to_string))]);
             map
         };
         // A setup with no state yet is unfinished: the downstream waits, never fails early.
+        assert_eq!(facts.setup_verdict(&states(None)), SetupVerdict::Wait);
+        // No indirect setup at all: no constraint.
+        assert_eq!(facts.setup_verdict(&HashMap::new()), SetupVerdict::Pass);
         assert_eq!(
-            facts.setup_verdict("work", &states(None)),
+            facts.setup_verdict(&states(Some("running"))),
             SetupVerdict::Wait
         );
         assert_eq!(
-            facts.setup_verdict("work", &HashMap::new()),
-            SetupVerdict::Wait
-        );
-        assert_eq!(
-            facts.setup_verdict("work", &states(Some("running"))),
-            SetupVerdict::Wait
-        );
-        assert_eq!(
-            facts.setup_verdict("work", &states(Some("success"))),
+            facts.setup_verdict(&states(Some("success"))),
             SetupVerdict::Pass
         );
         assert_eq!(
-            facts.setup_verdict("work", &states(Some("failed"))),
+            facts.setup_verdict(&states(Some("failed"))),
             SetupVerdict::UpstreamFailed
         );
         assert_eq!(
-            facts.setup_verdict("work", &states(Some("skipped"))),
+            facts.setup_verdict(&states(Some("skipped"))),
             SetupVerdict::Skipped
         );
     }
