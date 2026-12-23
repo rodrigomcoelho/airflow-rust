@@ -369,12 +369,11 @@ fn main() {
     let url = std::env::var("RUST_WORKER_REDIS_URL")
         .unwrap_or_else(|_| "redis://localhost:16379/0".to_string());
     let node = std::env::var("RUST_WORKER_NODENAME").unwrap_or_else(|_| {
-        format!(
-            "celery@{}",
-            std::env::var("HOSTNAME")
-                .or_else(|_| std::env::var("HOST"))
-                .unwrap_or_else(|_| "localhost".to_string())
-        )
+        let hostname = airflow_config::hostname::get_hostname().unwrap_or_else(|error| {
+            eprintln!("airflow-worker: {error}");
+            std::process::exit(1);
+        });
+        format!("celery@{hostname}")
     });
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         match airflow_worker::pidbox::check(&url, &node, Duration::from_secs(1)) {

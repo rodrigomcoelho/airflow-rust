@@ -1,5 +1,6 @@
 //! Configuration: the known option inventory and value resolution.
 
+pub mod hostname;
 pub mod port;
 
 pub use port::{
