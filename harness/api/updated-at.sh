@@ -18,6 +18,10 @@ PROBE=updated_at_probe
 RUN=updated_at_1
 WORK="/tmp/updated-at-$([ "$MODE" = "--rust" ] && echo rust || echo original)"
 rm -rf "$WORK" && mkdir -p "$WORK"
+# The deferred task parks on this file; the triggerer sees the same logs mount.
+GATE="$PWD/logs/trigger_fixture/updated-at-gate"
+mkdir -p "$(dirname "$GATE")"
+rm -f "$GATE"
 
 FRONT=""
 SCHED=""
@@ -28,7 +32,8 @@ cleanup() {
   kill_own target/debug/run-original-stack
   kill_own target/debug/airflow-scheduler
   [ -z "$DAGS_DIR" ] || rm -f "$DAGS_DIR/$PROBE.py"
-  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+  rm -f "$GATE"
+  $COMPOSE start airflow-scheduler airflow-worker airflow-triggerer >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -81,15 +86,24 @@ status=$(api -o "$WORK/trigger.json" -w '%{http_code}' -X POST \
 [ "$status" = "200" ] || { echo "trigger failed: $status $(cat "$WORK/trigger.json")" >&2; exit 1; }
 
 state=""
+deferred_at=""
 for _ in $(seq 1 180); do
   state=$(P "select state from dag_run where dag_id = '$PROBE' and run_id = '$RUN'")
   case "$state" in success|failed) break ;; esac
+  # The moment the deferred task parked, from the row itself (no clock to compare).
+  if [ -z "$deferred_at" ] && \
+     [ "$(P "select state from task_instance where dag_id = '$PROBE' and run_id = '$RUN' and task_id = 'deferred'")" = "deferred" ]; then
+    deferred_at=$(P "select updated_at from task_instance where dag_id = '$PROBE' and run_id = '$RUN' and task_id = 'deferred'")
+    touch "$GATE"
+  fi
   sleep 2
 done
 case "$state" in
   success|failed) ;;
   *) echo "the run did not finish: $state" >&2; exit 1 ;;
 esac
+
+echo "created|$(P "select string_agg(distinct task_id, ',' order by task_id) from task_instance where dag_id = '$PROBE' and run_id = '$RUN'")"
 
 # Freeze the database: the clear below is the only writer from here on.
 if [ "$MODE" = "--rust" ]; then
@@ -109,6 +123,17 @@ fi
   || { echo "the skipped task is missing" >&2; exit 1; }
 [ "$(P "select state from task_instance where dag_id = '$PROBE' and run_id = '$RUN' and task_id = 'downstream'")" = "skipped" ] \
   || { echo "the skipped downstream is missing" >&2; exit 1; }
+[ "$(P "select state from task_instance where dag_id = '$PROBE' and run_id = '$RUN' and task_id = 'deferred'")" = "success" ] \
+  || { echo "the deferred task did not resume to success" >&2; exit 1; }
+[ -n "$deferred_at" ] || { echo "the deferred task never parked" >&2; exit 1; }
+# Not only "not null" (the insert already gives that): the resume is after the deferral.
+[ "$(P "select (updated_at > '$deferred_at'::timestamptz)::text from task_instance where dag_id = '$PROBE' and run_id = '$RUN' and task_id = 'deferred'")" = "true" ] \
+  || { echo "the deferred task's updated_at is not after the deferral" >&2; exit 1; }
+# The skipped downstream has no start of its own: it must be after its upstream ended.
+[ "$(P "select (d.updated_at >= u.end_date)::text from task_instance d join task_instance u on u.dag_id = d.dag_id and u.run_id = d.run_id and u.task_id = 'skipped' where d.dag_id = '$PROBE' and d.run_id = '$RUN' and d.task_id = 'downstream'")" = "true" ] \
+  || { echo "the skipped downstream's updated_at is before its upstream's end" >&2; exit 1; }
+echo "check|deferred|updated_at>deferral|true"
+echo "check|downstream|updated_at>=upstream.end_date|true"
 
 before=$(P "select updated_at from task_instance where dag_id = '$PROBE' and run_id = '$RUN' and task_id = 'clear_me' and working_set")
 # only_failed defaults to true: a succeeded task is only cleared when it is false.

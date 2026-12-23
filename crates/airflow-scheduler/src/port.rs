@@ -1925,7 +1925,7 @@ impl Scheduler {
                 r#"
                 update task_instance
                    set next_kwargs = $2, trigger_id = null, state = 'scheduled',
-                       scheduled_dttm = now()
+                       scheduled_dttm = now(), updated_at = now()
                  where id = $1::uuid
                 "#,
             )

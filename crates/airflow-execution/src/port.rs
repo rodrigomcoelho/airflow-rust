@@ -1021,7 +1021,8 @@ pub async fn update_state(
                    set state = 'deferred', trigger_id = $2, next_method = $3,
                        next_kwargs = $4,
                        trigger_timeout = case when $5::double precision is null then null
-                                              else now() + make_interval(secs => $5) end
+                                              else now() + make_interval(secs => $5) end,
+                       updated_at = now()
                  where id = $1
                 "#,
             )
