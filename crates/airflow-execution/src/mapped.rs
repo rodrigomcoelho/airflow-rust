@@ -6,7 +6,8 @@
 //! (`ti_skip_downstream`), `execution_api/services/task_instances.py:29-57` (stub bindings),
 //! `execution_api/datamodels/task_arg_binding.py` (the binding union).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Row};
@@ -208,18 +209,57 @@ fn needs_expansion(task: &Value) -> bool {
     flag("_is_mapped") || flag("_needs_expansion")
 }
 
+/// Bounded cache of parsed Dags, keyed by version and hash: a Dag version can be rewritten in
+/// place, so the version id alone is not a safe key (`DBDagBag` keeps the same entries).
+const DAG_CACHE_SIZE: usize = 16;
+
+struct CachedDag {
+    version: Uuid,
+    hash: String,
+    dag: Arc<PinnedDag>,
+}
+
+fn dag_cache() -> &'static Mutex<VecDeque<CachedDag>> {
+    static CACHE: OnceLock<Mutex<VecDeque<CachedDag>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
 fn pinned_missing(dag_id: &str, run_id: &str) -> ExecutionError {
     internal(format!("Pinned Dag for {dag_id}/{run_id} not found"))
 }
 
 /// Loads `serialized_dag` by the task instance's pinned version, never the latest.
+///
+/// The Dag document is cached by `(dag_version_id, dag_hash)`: the hash is read first and the
+/// document only on a miss, so a mapped task's 500 runs parse it once.
 async fn load_pinned_dag(
     conn: &mut PgConnection,
     coordinates: &Coordinates,
-) -> Result<PinnedDag, ExecutionError> {
+) -> Result<Arc<PinnedDag>, ExecutionError> {
     let Some(version) = coordinates.dag_version_id else {
         return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
     };
+    let hash: Option<String> =
+        sqlx::query_scalar("select dag_hash from serialized_dag where dag_version_id = $1")
+            .bind(version)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(hash) = hash else {
+        return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
+    };
+    if let Some(cached) = dag_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .find(|entry| entry.version == version && entry.hash == hash)
+    {
+        if cached.dag.root.get("dag_id").and_then(Value::as_str)
+            != Some(coordinates.dag_id.as_str())
+        {
+            return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
+        }
+        return Ok(cached.dag.clone());
+    }
     let row =
         sqlx::query("select data, data_compressed from serialized_dag where dag_version_id = $1")
             .bind(version)
@@ -245,7 +285,17 @@ async fn load_pinned_dag(
     if root.get("dag_id").and_then(Value::as_str) != Some(coordinates.dag_id.as_str()) {
         return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
     }
-    Ok(PinnedDag { root })
+    let dag = Arc::new(PinnedDag { root });
+    let mut cache = dag_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache.push_front(CachedDag {
+        version,
+        hash,
+        dag: dag.clone(),
+    });
+    cache.truncate(DAG_CACHE_SIZE);
+    Ok(dag)
 }
 
 /// `child_group` (`serialization/definitions/taskgroup.py:82-90`): a group id prefixed by its
@@ -748,7 +798,9 @@ pub async fn skip_target_ids(
     if !regional_targets.is_empty() {
         let dag = load_pinned_dag(conn, caller).await?;
         for (task, index) in regional_targets {
-            ids.extend(select_skip_target_ids(conn, caller, Some(&dag), &task, index).await?);
+            ids.extend(
+                select_skip_target_ids(conn, caller, Some(dag.as_ref()), &task, index).await?,
+            );
         }
     }
     Ok(ids)
@@ -821,6 +873,34 @@ mod tests {
     #[test]
     fn the_public_index_keeps_a_tasks_own_expansion_only() {
         assert!(PUBLIC_MAP_INDEX.contains("r.node_id = ti.task_id"));
+    }
+
+    #[test]
+    #[ignore = "latency measurement, not a correctness check"]
+    fn a_cached_dag_lookup_beats_rebuilding_it_for_every_mapped_row() {
+        let tasks: Vec<Value> = (0..1000)
+            .map(|i| json!({"__var": {"task_id": format!("t{i}"), "_is_mapped": i == 999}}))
+            .collect();
+        let document = json!({"dag": {"dag_id": "d", "tasks": tasks,
+            "task_group": {"_group_id": null, "prefix_group_id": true, "children": {}}}});
+        let start = std::time::Instant::now();
+        for _ in 0..500 {
+            let dag = PinnedDag {
+                root: document["dag"].clone(),
+            };
+            std::hint::black_box(dag.task("t500"));
+        }
+        let uncached = start.elapsed();
+        let dag = Arc::new(PinnedDag {
+            root: document["dag"].clone(),
+        });
+        let start = std::time::Instant::now();
+        for _ in 0..500 {
+            std::hint::black_box(dag.task("t500"));
+        }
+        let cached = start.elapsed();
+        println!("500 Dag loads: uncached {uncached:?}, cached {cached:?}");
+        assert!(cached < uncached);
     }
 
     #[test]

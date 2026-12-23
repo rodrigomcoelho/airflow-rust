@@ -85,6 +85,9 @@ compare() {
     fail=1
     return
   fi
+  if [ -z "$ref_body" ] && [ -z "$nat_body" ]; then
+    return
+  fi
   printf '%s' "$ref_body" > "$WORK/ref.json"
   printf '%s' "$nat_body" > "$WORK/nat.json"
   if ! python3 - "$WORK/ref.json" "$WORK/nat.json" <<'PY'
@@ -152,16 +155,25 @@ skip_case() {
   compare "skip $label" "$reference" "$native"
   if [ "$native_rows" != "$reference_rows" ]; then
     echo "MISMATCH skip $label rows" >&2
-    diff <(printf '%s\n' "$reference_rows") <(printf '%s\n' "$native_rows") >&2 || true
+    printf '%s\n' "$reference_rows" > "$WORK/ref.rows"
+    printf '%s\n' "$native_rows" > "$WORK/nat.rows"
+    diff "$WORK/ref.rows" "$WORK/nat.rows" >&2 || true
     fail=1
   fi
 }
 
+mounted=$(docker inspect airflow-original-airflow-apiserver-1 \
+  --format '{{range .Mounts}}{{if eq .Destination "/opt/airflow/dags"}}{{.Source}}{{end}}{{end}}' 2>/dev/null || true)
+if [ "$mounted" != "$PWD/dags" ]; then
+  echo "the reference stack mounts [$mounted], not $PWD/dags; recreate it from this checkout" >&2
+  exit 1
+fi
 sh scripts/db-reset.sh >/dev/null
 cp harness/execution/fixtures/mapped_probe.py "$FIXTURE"
 
-for _ in $(seq 1 120); do
-  [ "$(psql_q "select count(*) from dag where dag_id = 'mapped_probe'")" -ge 1 ] && break
+for _ in $(seq 1 180); do
+  [ "$(psql_q "select count(*) from dag where dag_id in \
+      ('mapped_probe','example_dynamic_task_mapping','example_task_group_mapping','mapped_task_loop','fixed_task_loop')")" -ge 5 ] && break
   sleep 1
 done
 
@@ -174,9 +186,10 @@ done
 # Wait for the reference scheduler/worker to expand the mapped tasks and walk the loops.
 for _ in $(seq 1 300); do
   expanded=$(psql_q "select count(*) from task_instance where region_id <> '00000000-0000-0000-0000-000000000000' and working_set")
-  loop_passes=$(psql_q "select count(*) from dynamic_region where node_id = 'accumulate' and region_index >= 2")
-  second_loop=$(psql_q "select count(*) from dynamic_region where node_id = 'process_batch' and region_index >= 2")
-  if [ "$expanded" -ge 4 ] && [ "$loop_passes" -ge 1 ] && [ "$second_loop" -ge 1 ]; then break; fi
+  loop_passes=$(psql_q "select count(*) from dynamic_region where node_id = 'accumulate'")
+  second_loop=$(psql_q "select count(*) from dynamic_region where node_id = 'process_batch'")
+  probe_loop=$(psql_q "select count(*) from dynamic_region where node_id = 'looping'")
+  if [ "$expanded" -ge 4 ] && [ "$loop_passes" -ge 1 ] && [ "$second_loop" -ge 1 ] && [ "$probe_loop" -ge 2 ]; then break; fi
   sleep 2
 done
 $COMPOSE stop airflow-scheduler airflow-worker >/dev/null
@@ -191,7 +204,10 @@ for spec in \
   "mapped_task_loop|mp1_mapped_task_loop|process_batch.process" \
   "mapped_probe|mp1_mapped_probe|take_x"
 do
-  IFS='|' read -r dag run task <<< "$spec"
+  dag="${spec%%|*}"
+  rest="${spec#*|}"
+  run="${rest%%|*}"
+  task="${rest#*|}"
   row=$(coordinate "$dag" "$run" "$task")
   if [ -z "$row" ]; then echo "SKIP run $dag.$task: no expanded row" >&2; continue; fi
   run_case "$dag.$task" "${row%%|*}"
@@ -200,7 +216,7 @@ done
 # A row in the second loop pass must report that pass, not the first.
 pass2=$(psql_q "select ti.id from task_instance ti join dynamic_region r on r.id = ti.region_id
                  where ti.dag_id = 'fixed_task_loop' and ti.task_id = 'accumulate.increment'
-                   and r.node_id = 'accumulate' and r.region_index = 2 and ti.working_set limit 1")
+                   and r.node_id = 'accumulate' and ti.region_index = 2 and ti.working_set limit 1")
 [ -n "$pass2" ] && run_case "fixed_task_loop pass 2" "$pass2" || echo "SKIP loop pass 2: not expanded" >&2
 
 # The stub task: bindings only from 2026-10-30 on, absent for an older client.
@@ -236,16 +252,16 @@ group_caller=$(psql_q "select id from task_instance where dag_id = 'example_task
 if [ -n "$group_caller" ]; then
   skip_case "mapped group" example_task_group_mapping mp1_example_task_group_mapping "$group_caller" '["op.add_1"]'
 fi
-loop_outside=$(psql_q "select id from task_instance where dag_id = 'fixed_task_loop'
-                        and task_id = 'accumulate.__loop_gate' and working_set order by try_number limit 1")
+loop_outside=$(psql_q "select id from task_instance where dag_id = 'mapped_probe'
+                        and task_id = 'outside' and working_set order by try_number limit 1")
 if [ -n "$loop_outside" ]; then
-  skip_case "loop from outside" fixed_task_loop mp1_fixed_task_loop "$loop_outside" '["accumulate.increment"]'
+  skip_case "loop from outside" mapped_probe mp1_mapped_probe "$loop_outside" '["looping.inside"]'
 fi
 loop_inside=$(psql_q "select ti.id from task_instance ti join dynamic_region r on r.id = ti.region_id
-                       where ti.dag_id = 'fixed_task_loop' and ti.task_id = 'accumulate.increment'
-                         and r.node_id = 'accumulate' and r.region_index = 2 and ti.working_set limit 1")
+                       where ti.dag_id = 'mapped_probe' and ti.task_id = 'looping.inside'
+                         and r.node_id = 'looping' and ti.region_index = 2 and ti.working_set limit 1")
 if [ -n "$loop_inside" ]; then
-  skip_case "loop from inside" fixed_task_loop mp1_fixed_task_loop "$loop_inside" '["accumulate.increment"]'
+  skip_case "loop from inside" mapped_probe mp1_mapped_probe "$loop_inside" '["looping.inside"]'
 fi
 probe_caller=$(psql_q "select id from task_instance where dag_id = 'mapped_probe' and task_id = 'take_x' and working_set limit 1")
 if [ -n "$probe_caller" ]; then

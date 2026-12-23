@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from airflow.sdk import DAG, task
+from airflow.sdk import DAG, task, task_group
 from pendulum import datetime
 
 with DAG(
@@ -57,3 +57,19 @@ with DAG(
         """Runs in a language SDK runtime."""
 
     foreign(upstream_value(), other=3)
+
+    @task_group
+    def looping():
+        @task
+        def inside(*, loop):
+            return loop.index
+
+        inside()
+
+    looping.loop(max_iterations=2)
+
+    @task
+    def outside():
+        return 1
+
+    outside()
