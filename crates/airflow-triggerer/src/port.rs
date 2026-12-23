@@ -300,8 +300,9 @@ struct Assigned {
     start_from_trigger: bool,
     /// The Dag/DagRun of a `start_from_trigger` task could not be loaded: fail only this trigger.
     context_error: Option<String>,
-    /// The assets this trigger watches (`trigger.assets`), name -> uri; empty for a task
-    /// trigger. The runner builds the `asset_state_store` accessors from them.
+    /// The assets this trigger watches (`trigger.assets`) as `[{name, uri}]`; empty for a task
+    /// trigger. A list, not an object: two assets can share a name and differ in uri. The runner
+    /// builds the `asset_state_store` accessors from them.
     watched_assets: Value,
 }
 
@@ -930,7 +931,7 @@ impl Triggerer {
                     }
                     if item
                         .watched_assets
-                        .as_object()
+                        .as_array()
                         .is_some_and(|assets| !assets.is_empty())
                     {
                         command["watched_assets"] = item.watched_assets.clone();
@@ -1093,9 +1094,10 @@ async fn assigned_rows(
                (select extract(epoch from min(ti2.trigger_timeout))::double precision
                   from task_instance ti2
                  where ti2.trigger_id = t.id and ti2.state = 'deferred' and ti2.working_set) as timeout_at,
-               coalesce((select jsonb_object_agg(a.name, a.uri)
+               coalesce((select jsonb_agg(jsonb_build_object('name', a.name, 'uri', a.uri)
+                                          order by a.name, a.uri)
                            from asset_watcher aw join asset a on a.id = aw.asset_id
-                          where aw.trigger_id = t.id), '{{}}'::jsonb) as watched_assets
+                          where aw.trigger_id = t.id), '[]'::jsonb) as watched_assets
           from trigger t
           left join lateral (
               select * from (

@@ -25,3 +25,5 @@ sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "j
 [dev-dependencies]
 airflow-db = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# The statement-count test listens to the tracing events sqlx emits per query.
+tracing = "0.1"

@@ -2325,7 +2325,7 @@ impl DagProcessor {
             .map(|dag| (dag.dag_id.as_str(), &dag.data))
             .collect();
         let collected = airflow_dagrow::assets::collect(&documents).map_err(Error::DagRow)?;
-        let ids = airflow_dagrow::assets::sync(&mut tx, &collected)
+        let ids = airflow_dagrow::assets::sync(&mut tx, &collected, &result.bundle_name)
             .await
             .map_err(Error::DagWrite)?;
         airflow_dagrow::assets::update_expressions(&mut tx, &documents, &ids)

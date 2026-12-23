@@ -13,6 +13,79 @@ fn use_fernet_key() {
     unsafe { std::env::set_var("AIRFLOW__CORE__FERNET_KEY", FERNET_KEY) };
 }
 
+/// Counts the statements sqlx emits, to prove a sync does not query once per asset.
+mod statements {
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tracing::field::{Field, Visit};
+    use tracing::{Event, Metadata, Subscriber};
+
+    static WATCHER_STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+    struct Counter;
+
+    impl Subscriber for Counter {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target().starts_with("sqlx::query")
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            let mut statement = Sql::default();
+            event.record(&mut statement);
+            if statement
+                .sql
+                .is_some_and(|sql| sql.contains("asset_watcher"))
+            {
+                WATCHER_STATEMENTS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[derive(Default)]
+    struct Sql {
+        sql: Option<String>,
+    }
+
+    impl Visit for Sql {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            if field.name() == "db.statement" {
+                self.sql = Some(value.to_string());
+            }
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "db.statement" {
+                self.sql = Some(format!("{value:?}"));
+            }
+        }
+    }
+
+    /// Runs `work` and returns how many of its statements touched `asset_watcher`. The counter is
+    /// process-global: the DB tests run one at a time (`--test-threads=1`).
+    pub async fn watcher_statements(work: impl std::future::Future<Output = ()>) -> usize {
+        static INSTALL: Once = Once::new();
+        INSTALL.call_once(|| {
+            tracing::subscriber::set_global_default(Counter).expect("subscriber");
+        });
+        WATCHER_STATEMENTS.store(0, Ordering::SeqCst);
+        work.await;
+        WATCHER_STATEMENTS.load(Ordering::SeqCst)
+    }
+}
+
 fn watcher(name: &str, classpath: &str, kwargs: Value) -> Value {
     json!({"name": name, "trigger": {"classpath": classpath, "kwargs": kwargs}})
 }
@@ -66,7 +139,7 @@ async fn insert_dag(pool: &PgPool, dag_id: &str, paused: bool, stale: bool) {
 async fn sync(pool: &PgPool, documents: &[(&str, &Value)]) {
     let collected = assets::collect(documents).expect("collect");
     let mut tx = pool.begin().await.expect("begin");
-    assets::sync(&mut tx, &collected).await.expect("sync");
+    assets::sync(&mut tx, &collected, "b").await.expect("sync");
     tx.commit().await.expect("commit");
 }
 
@@ -400,4 +473,84 @@ async fn an_inactive_asset_keeps_its_history_but_loses_its_watcher() {
         .await
         .expect("assets");
     assert_eq!(assets, 1, "the asset row stays");
+}
+
+#[tokio::test]
+#[ignore = "needs a scratch PostgreSQL database in AIRFLOW_DAGROW_DSN"]
+async fn an_unreadable_stored_watcher_is_replaced() {
+    let (_scratch, pool) = scratch().await;
+    insert_dag(&pool, "watch", false, false).await;
+    let document = dag(
+        "watch",
+        vec![asset("a", vec![watcher("w", "t.T", json!({"path": "/x"}))])],
+    );
+    sync(&pool, &[("watch", &document)]).await;
+
+    // A rotated Fernet key: the stored trigger kwargs no longer decrypt. The row must not be
+    // compared against a partial set and kept forever next to the new one.
+    sqlx::query("update trigger set kwargs = 'gAAAAABnot-a-token'")
+        .execute(&pool)
+        .await
+        .expect("rotate the stored kwargs");
+    sync(&pool, &[("watch", &document)]).await;
+
+    let rows = triggers(&pool).await;
+    assert_eq!(rows.len(), 2, "the unreadable trigger row is history");
+    let watchers = watchers(&pool).await;
+    assert_eq!(watchers.len(), 1, "the unreadable watcher is gone");
+    assert_eq!(watchers[0].2, rows[1].0, "the watcher moved to the new row");
+}
+
+#[tokio::test]
+#[ignore = "needs a scratch PostgreSQL database in AIRFLOW_DAGROW_DSN"]
+async fn an_unreadable_stored_watcher_is_removed_when_the_dag_drops_it() {
+    let (_scratch, pool) = scratch().await;
+    insert_dag(&pool, "watch", false, false).await;
+    let with_watcher = dag(
+        "watch",
+        vec![asset("a", vec![watcher("w", "t.T", json!({"path": "/x"}))])],
+    );
+    sync(&pool, &[("watch", &with_watcher)]).await;
+    sqlx::query("update trigger set kwargs = 'gAAAAABnot-a-token'")
+        .execute(&pool)
+        .await
+        .expect("rotate the stored kwargs");
+
+    let without = dag("watch", vec![asset("a", vec![])]);
+    sync(&pool, &[("watch", &without)]).await;
+    assert!(watchers(&pool).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs a scratch PostgreSQL database in AIRFLOW_DAGROW_DSN"]
+async fn the_watcher_read_is_one_statement_for_every_asset() {
+    let (_scratch, pool) = scratch().await;
+    insert_dag(&pool, "watch", false, false).await;
+    let assets: Vec<Value> = (0..10)
+        .map(|index| {
+            asset(
+                &format!("a{index}"),
+                vec![watcher("w", "t.T", json!({"path": "/x"}))],
+            )
+        })
+        .collect();
+    let document = dag("watch", assets);
+    // The first parse writes the rows; the second one must only read them.
+    sync(&pool, &[("watch", &document)]).await;
+    let counted = statements::watcher_statements(async {
+        sync(&pool, &[("watch", &document)]).await;
+    })
+    .await;
+    // One query for the stored watchers of all assets, one for the orphans: ten assets cost
+    // the same as one.
+    assert_eq!(counted, 2);
+
+    // A file without assets runs at most the orphan query.
+    let empty = dag("watch", vec![]);
+    sync(&pool, &[("watch", &empty)]).await;
+    let counted = statements::watcher_statements(async {
+        sync(&pool, &[("watch", &empty)]).await;
+    })
+    .await;
+    assert_eq!(counted, 1);
 }

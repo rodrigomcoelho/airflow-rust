@@ -537,8 +537,8 @@ class Runner:
 
                         trigger.asset_state_store = AssetStateStoreAccessors(
                             inlets=[
-                                Asset(name=name, uri=uri)
-                                for name, uri in watched_assets.items()
+                                Asset(name=asset["name"], uri=asset["uri"])
+                                for asset in watched_assets
                             ]
                         )
                     task = asyncio.create_task(

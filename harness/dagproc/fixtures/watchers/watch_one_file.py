@@ -1,9 +1,12 @@
 # Two assets of ONE file share one watcher trigger: one trigger row, two asset_watcher rows.
+from datetime import timedelta
+
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import Asset, AssetWatcher, dag
 from watcher_fixtures import IdleTrigger
 
-shared = IdleTrigger(marker="one-file")
+# The delay is a timedelta: a kwarg that is not a plain string.
+shared = IdleTrigger(marker="one-file", delay=timedelta(seconds=30))
 one_a = Asset(
     name="harness_watch_one_a",
     uri="s3://harness/watch/one-a",

@@ -891,13 +891,19 @@ struct StoredWatcher {
     trigger_id: i32,
     name: String,
     classpath: String,
-    /// Decrypted trigger kwargs, in their `BaseSerialization` form.
-    kwargs: Value,
+    /// Decrypted trigger kwargs, in their `BaseSerialization` form; `None` when the row cannot
+    /// be decrypted (for example after a Fernet key rotation).
+    kwargs: Option<Value>,
 }
 
 impl StoredWatcher {
     fn identity(&self) -> (String, String) {
-        (self.classpath.clone(), canonical_json(&self.kwargs))
+        match &self.kwargs {
+            Some(kwargs) => (self.classpath.clone(), canonical_json(kwargs)),
+            // An identity no declared watcher can have (NUL never appears in canonical JSON),
+            // so an unreadable row is removed on the next write instead of staying forever.
+            None => (self.classpath.clone(), "\u{0}unreadable".to_string()),
+        }
     }
 }
 
@@ -988,65 +994,62 @@ async fn find_active_assets(
 /// `DagBundleModel.get_team_name` for the bundle of this file, when multi-team is on.
 async fn bundle_team(
     tx: &mut Transaction<'_, Postgres>,
-    collected: &Collected,
+    bundle_name: &str,
 ) -> Result<Option<String>, WriteError> {
     if !airflow_config::multi_team() {
         return Ok(None);
     }
-    let Some(dag_id) = collected
-        .schedule_assets
-        .first()
-        .map(|(dag_id, _)| dag_id.as_str())
-    else {
-        return Ok(None);
-    };
     let team: Option<String> = sqlx::query_scalar(
-        "select bt.team_name from dag d
-           join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
-          where d.dag_id = $1 order by bt.team_name limit 1",
+        "select team_name from dag_bundle_team where dag_bundle_name = $1
+          order by team_name limit 1",
     )
-    .bind(dag_id)
+    .bind(bundle_name)
     .fetch_optional(&mut **tx)
-    .await?
-    .flatten();
+    .await?;
     Ok(team)
 }
 
-/// The stored watchers of one asset, or `None` when one of their kwargs cannot be read: the
-/// asset is then left untouched instead of being compared against a partial set and rewritten.
+/// The stored watchers of the given assets, grouped by asset id, in ONE query: a file with many
+/// assets costs the same as a file with one. Rows whose kwargs cannot be decrypted are kept with
+/// `kwargs: None` so their identity never matches and the next write removes them.
 async fn stored_watchers(
     tx: &mut Transaction<'_, Postgres>,
-    asset_id: i32,
-) -> Result<Option<Vec<StoredWatcher>>, WriteError> {
+    asset_ids: &[i32],
+) -> Result<HashMap<i32, Vec<StoredWatcher>>, WriteError> {
+    let mut by_asset: HashMap<i32, Vec<StoredWatcher>> = HashMap::new();
+    if asset_ids.is_empty() {
+        return Ok(by_asset);
+    }
     let rows = sqlx::query(
-        "select aw.trigger_id, aw.name, t.classpath, t.kwargs
+        "select aw.asset_id, aw.trigger_id, aw.name, t.classpath, t.kwargs
            from asset_watcher aw join trigger t on t.id = aw.trigger_id
-          where aw.asset_id = $1 order by aw.trigger_id",
+          where aw.asset_id = any($1) order by aw.asset_id, aw.trigger_id",
     )
-    .bind(asset_id)
+    .bind(asset_ids)
     .fetch_all(&mut **tx)
     .await?;
     let keys = fernet_key();
-    let mut watchers = Vec::with_capacity(rows.len());
     for row in rows {
+        let asset_id: i32 = row.try_get("asset_id")?;
         let trigger_id: i32 = row.try_get("trigger_id")?;
         let stored: String = row.try_get("kwargs")?;
-        match decrypt_kwargs(&stored, keys.as_deref()) {
-            Ok(kwargs) => watchers.push(StoredWatcher {
-                trigger_id,
-                name: row.try_get("name")?,
-                classpath: row.try_get("classpath")?,
-                kwargs,
-            }),
+        let kwargs = match decrypt_kwargs(&stored, keys.as_deref()) {
+            Ok(kwargs) => Some(kwargs),
             Err(err) => {
                 eprintln!(
-                    "airflow-dagrow: asset {asset_id}: cannot read the kwargs of trigger {trigger_id}, leaving its watchers alone: {err}"
+                    "airflow-dagrow: asset {asset_id}: cannot read the kwargs of trigger {trigger_id}, its watcher will be removed: {err}"
                 );
-                return Ok(None);
+                None
             }
-        }
+        };
+        by_asset.entry(asset_id).or_default().push(StoredWatcher {
+            trigger_id,
+            name: row.try_get("name")?,
+            classpath: row.try_get("classpath")?,
+            kwargs,
+        });
     }
-    Ok(Some(watchers))
+    Ok(by_asset)
 }
 
 /// The reference's hash-set comparison: one stored row per declared watcher, same names.
@@ -1194,15 +1197,18 @@ async fn write_watchers(
 /// watchers of active assets, add/remove/rename their `asset_watcher` rows and drop the watchers
 /// of assets no Dag schedules any more.
 ///
-/// The read takes no lock: an unchanged asset is left alone entirely. Only an asset with a
-/// difference locks its own row, in id order, and compares again under the lock, so two Dag
-/// processors serialize on one asset without deadlocking.
+/// The read takes no lock: an unchanged asset is left alone entirely, and the stored watchers of
+/// every asset come from one query. Only an asset with a difference (or an orphan) locks its row,
+/// all of them in one statement in id order, and compares again under the lock, so two Dag
+/// processors serialize on one asset without deadlocking. A lock on an asset is
+/// `FOR NO KEY UPDATE`: the `KEY SHARE` lock an `asset_event` insert takes on its asset does not
+/// conflict with it, so a task or watcher registering an event never waits for this file.
 async fn add_asset_trigger_references(
     tx: &mut Transaction<'_, Postgres>,
     collected: &Collected,
     ids: &HashMap<(String, String), i32>,
+    bundle_name: &str,
 ) -> Result<(), WriteError> {
-    let team = bundle_team(tx, collected).await?;
     let active = find_active_assets(tx, &collected.assets).await?;
 
     let mut desired_by_asset: Vec<(i32, Vec<WatcherDef>)> = Vec::new();
@@ -1225,39 +1231,21 @@ async fn add_asset_trigger_references(
     }
     desired_by_asset.sort_by_key(|(asset_id, _)| *asset_id);
 
+    let all_ids: Vec<i32> = desired_by_asset.iter().map(|(id, _)| *id).collect();
+    let stored_by_asset = stored_watchers(tx, &all_ids).await?;
     let mut to_write: Vec<(i32, Vec<WatcherDef>)> = Vec::new();
     for (asset_id, desired) in desired_by_asset {
-        let Some(stored) = stored_watchers(tx, asset_id).await? else {
-            continue;
-        };
-        if !unchanged(&desired, &stored) {
+        let stored = stored_by_asset
+            .get(&asset_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if !unchanged(&desired, stored) {
             to_write.push((asset_id, desired));
         }
     }
 
-    let keys = fernet_key();
-    let mut sync = WatcherSync {
-        trigger_defs: &trigger_defs,
-        prepared: HashMap::new(),
-        team: team.as_deref(),
-        keys: keys.as_deref(),
-    };
-    for (asset_id, desired) in to_write {
-        sqlx::query("select id from asset where id = $1 for update")
-            .bind(asset_id)
-            .execute(&mut **tx)
-            .await?;
-        let Some(stored) = stored_watchers(tx, asset_id).await? else {
-            continue;
-        };
-        if unchanged(&desired, &stored) {
-            continue;
-        }
-        write_watchers(tx, asset_id, &desired, stored, &mut sync).await?;
-    }
-
     // `orphan_assets`: an asset no Dag schedules any more keeps its history but loses watchers.
-    let collected_ids: Vec<i32> = collected
+    let collected_ids: HashSet<i32> = collected
         .assets
         .iter()
         .filter_map(|asset| ids.get(&(asset.name.clone(), asset.uri.clone())).copied())
@@ -1270,18 +1258,66 @@ async fn add_asset_trigger_references(
     )
     .fetch_all(&mut **tx)
     .await?;
-    for asset_id in orphan_ids {
-        if collected_ids.contains(&asset_id) {
-            continue;
+    let orphans: Vec<i32> = orphan_ids
+        .into_iter()
+        .filter(|asset_id| !collected_ids.contains(asset_id))
+        .collect();
+
+    // Every row this pass may write is locked in one statement, in id order, so two
+    // processors take the same locks in the same order.
+    let mut lock_ids: Vec<i32> = to_write.iter().map(|(asset_id, _)| *asset_id).collect();
+    lock_ids.extend(&orphans);
+    lock_ids.sort_unstable();
+    lock_ids.dedup();
+    if !lock_ids.is_empty() {
+        sqlx::query("select id from asset where id = any($1) order by id for no key update")
+            .bind(&lock_ids)
+            .fetch_all(&mut **tx)
+            .await?;
+    }
+
+    if !to_write.is_empty() {
+        // The team is only read when a trigger row may be written.
+        let team = bundle_team(tx, bundle_name).await?;
+        let keys = fernet_key();
+        let mut sync = WatcherSync {
+            trigger_defs: &trigger_defs,
+            prepared: HashMap::new(),
+            team: team.as_deref(),
+            keys: keys.as_deref(),
+        };
+        let write_ids: Vec<i32> = to_write.iter().map(|(asset_id, _)| *asset_id).collect();
+        let mut stored_by_asset = stored_watchers(tx, &write_ids).await?;
+        for (asset_id, desired) in to_write {
+            let stored = stored_by_asset.remove(&asset_id).unwrap_or_default();
+            if unchanged(&desired, &stored) {
+                continue;
+            }
+            write_watchers(tx, asset_id, &desired, stored, &mut sync).await?;
         }
-        sqlx::query("select id from asset where id = $1 for update")
-            .bind(asset_id)
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query("delete from asset_watcher where asset_id = $1")
-            .bind(asset_id)
-            .execute(&mut **tx)
-            .await?;
+    }
+
+    if !orphans.is_empty() {
+        // Checked again under the lock: another file may have scheduled the asset in between,
+        // and its fresh watcher must not be deleted.
+        let scheduled: HashSet<i32> = sqlx::query_scalar(
+            "select distinct asset_id from dag_schedule_asset_reference where asset_id = any($1)",
+        )
+        .bind(&orphans)
+        .fetch_all(&mut **tx)
+        .await?
+        .into_iter()
+        .collect();
+        let gone: Vec<i32> = orphans
+            .into_iter()
+            .filter(|asset_id| !scheduled.contains(asset_id))
+            .collect();
+        if !gone.is_empty() {
+            sqlx::query("delete from asset_watcher where asset_id = any($1)")
+                .bind(&gone)
+                .execute(&mut **tx)
+                .await?;
+        }
     }
     Ok(())
 }
@@ -1368,6 +1404,7 @@ fn expand_expression(
 pub async fn sync(
     tx: &mut Transaction<'_, Postgres>,
     collected: &Collected,
+    bundle_name: &str,
 ) -> Result<AssetIds, WriteError> {
     let assets = sync_assets(tx, &collected.assets).await?;
     let aliases = sync_asset_aliases(tx, &collected.asset_aliases).await?;
@@ -1376,7 +1413,7 @@ pub async fn sync(
     add_dag_asset_name_uri(tx, collected).await?;
     add_task_asset_references(tx, collected, &assets).await?;
     activate_assets_if_possible(tx, &collected.assets).await?;
-    add_asset_trigger_references(tx, collected, &assets).await?;
+    add_asset_trigger_references(tx, collected, &assets, bundle_name).await?;
     Ok(AssetIds { assets })
 }
 

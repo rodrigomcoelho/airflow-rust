@@ -10,6 +10,10 @@
 #   3. pause: the Dags are paused and reparsed: watchers are removed and the triggerer cleans
 #      the unreferenced trigger rows.
 #
+# Then an upgrade pass parses the bundle with one processor and reparses it with the other one
+# (both orders): no trigger or watcher row may change, ids included. The fixture kwargs carry a
+# timedelta, a value that is not a plain string.
+#
 # After each phase the watcher tables are dumped and compared row by row: trigger kwargs are
 # Fernet-decrypted (the token differs on every call), ids are resolved to what they mean.
 #
@@ -29,6 +33,7 @@ OUT="$STAGE/out"
 BUNDLE_PATH=/opt/airflow/harness-watchers
 BUNDLE_CONFIG="[{\"name\":\"harness-watchers\",\"classpath\":\"airflow.dag_processing.bundles.local.LocalDagBundle\",\"kwargs\":{\"path\":\"$BUNDLE_PATH\"}}]"
 TRIGGERER_PID=""
+REF_TRIGGERER=watchers-reference-triggerer
 HOME_DIR=""
 mkdir -p "$BUNDLE" "$OUT"
 
@@ -42,11 +47,21 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     rm -rf "$WORK/.watchers-failed"
     cp -R "$OUT" "$WORK/.watchers-failed" 2>/dev/null || true
+    # The CI runner throws the checkout away: keep the dumps where the workflow
+    # collects them (/tmp, one level, .txt/.log).
+    for file in "$OUT"/*.txt "$OUT"/*.log; do
+      [ -f "$file" ] && cp "$file" "/tmp/watchers-$(basename "$file")" 2>/dev/null || true
+    done
+    $COMPOSE logs --no-color > /tmp/watchers-compose.log 2>&1 || true
+    docker logs "$REF_TRIGGERER" > /tmp/watchers-triggerer-reference.log 2>&1 || true
   fi
+  docker rm -f "$REF_TRIGGERER" >/dev/null 2>&1 || true
   if [ -n "$TRIGGERER_PID" ]; then
     kill -TERM "$TRIGGERER_PID" 2>/dev/null || true
   fi
-  [ -n "$HOME_DIR" ] && rm -rf "$HOME_DIR"
+  if [ -n "$HOME_DIR" ]; then
+    rm -rf "$HOME_DIR"
+  fi
   rm -rf "$STAGE"
   $COMPOSE start airflow-dag-processor airflow-scheduler airflow-triggerer >/dev/null 2>&1 || true
 }
@@ -74,7 +89,7 @@ run_reference() {
   $COMPOSE run --rm -T --no-deps \
     -e "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=$BUNDLE_CONFIG" \
     -e AIRFLOW__CORE__LOAD_EXAMPLES=false \
-    -e PYTHONPATH=/opt/airflow/dags \
+    -e "PYTHONPATH=$BUNDLE_PATH" \
     -v "$BUNDLE:$BUNDLE_PATH" \
     airflow-dag-processor dag-processor --num-runs 1
 }
@@ -82,7 +97,7 @@ run_reference() {
 run_rust() {
   AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST="$BUNDLE_CONFIG" \
   RUST_DAGPROC_BUNDLE_ROOT_MAP="{\"$BUNDLE_PATH\": \"$BUNDLE\"}" \
-  RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -e AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=$BUNDLE_CONFIG -e AIRFLOW__CORE__LOAD_EXAMPLES=false -e PYTHONPATH=/opt/airflow/dags -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw -v $BUNDLE:$BUNDLE_PATH --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
+  RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -e AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=$BUNDLE_CONFIG -e AIRFLOW__CORE__LOAD_EXAMPLES=false -e PYTHONPATH=$BUNDLE_PATH -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw -v $BUNDLE:$BUNDLE_PATH --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
   RUST_DAGPROC_WORKDIR="$WORK" \
   RUST_DAGPROC_CHILD_WORK=/work \
     target/debug/airflow-dagproc --num-runs 1
@@ -91,14 +106,18 @@ run_rust() {
 start_triggerer() {
   local side="$1"
   if [ "$side" = "original" ]; then
-    $COMPOSE start airflow-triggerer >/dev/null
+    # A one-off triggerer: it needs the harness trigger module on its path, which the shared
+    # service does not have. It inherits the reference service environment and volumes.
+    $COMPOSE run -d --rm --no-deps --name "$REF_TRIGGERER" \
+      -e "PYTHONPATH=$FIXTURES" -v "$FIXTURES:$FIXTURES:ro" \
+      airflow-triggerer triggerer >/dev/null
   else
     HOME_DIR="$(mktemp -d)"
     mkdir -p "$HOME_DIR/logs"
     AIRFLOW_HOME="$HOME_DIR" \
     AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
     RUST_TRIGGERER_PYTHON="$PWD/.venv/bin/python" \
-    PYTHONPATH="$PWD/dags" \
+    PYTHONPATH="$FIXTURES" \
       sh scripts/run-rust-triggerer.sh > /tmp/watchers-triggerer-native.log 2>&1 &
     TRIGGERER_PID=$!
   fi
@@ -107,7 +126,8 @@ start_triggerer() {
 stop_triggerer() {
   local side="$1"
   if [ "$side" = "original" ]; then
-    $COMPOSE stop airflow-triggerer >/dev/null
+    docker stop "$REF_TRIGGERER" >/dev/null 2>&1 || true
+    docker rm -f "$REF_TRIGGERER" >/dev/null 2>&1 || true
   else
     kill -TERM "$TRIGGERER_PID" 2>/dev/null || true
     for _ in $(seq 1 60); do kill -0 "$TRIGGERER_PID" 2>/dev/null || break; sleep 1; done
@@ -119,7 +139,7 @@ wait_events() {
   local count=0
   for _ in $(seq 1 120); do
     count=$(psql_q "select count(*) from asset_event e join asset a on a.id = e.asset_id where a.name = 'harness_watch_event'")
-    [ "$count" -ge 2 ] && return 0
+    if [ "$count" -ge 2 ]; then return 0; fi
     sleep 1
   done
   echo "timed out waiting for the watcher events (have ${count:-0})" >&2
@@ -130,7 +150,7 @@ wait_no_triggers() {
   local count=0
   for _ in $(seq 1 120); do
     count=$(psql_q "select count(*) from trigger")
-    [ "$count" = "0" ] && return 0
+    if [ "$count" = "0" ]; then return 0; fi
     sleep 1
   done
   echo "timed out waiting for the trigger cleanup (${count:-?} left)" >&2
@@ -169,8 +189,46 @@ run_side() {
   dump "$OUT/$side-3-paused"
 }
 
-[ "$MODE" = "rust" ] || run_side original
-[ "$MODE" = "original" ] || run_side rust
+# The raw trigger and asset_watcher rows, ids included: a second parse of the same files must
+# change nothing, whatever processor wrote the first rows.
+trigger_state() {
+  psql_q "select coalesce(jsonb_agg(jsonb_build_object('id', id, 'classpath', classpath,
+            'kwargs', kwargs, 'queue', queue, 'team_name', team_name) order by id), '[]')::text
+           from trigger"
+  psql_q "select coalesce(jsonb_agg(jsonb_build_object('asset_id', asset_id,
+            'trigger_id', trigger_id, 'name', name) order by asset_id, trigger_id), '[]')::text
+           from asset_watcher"
+}
+
+# Upgrade: one processor parses the bundle, then the OTHER one parses the same unchanged files.
+# No trigger or watcher row may be recreated (the second processor sees the same identities and
+# writes nothing), which is what a user switching implementations hits.
+run_upgrade() {
+  local first="$1" second="$2"
+  local label="$first-then-$second"
+  sh scripts/db-reset.sh >/dev/null
+  $COMPOSE stop airflow-dag-processor airflow-scheduler airflow-triggerer >/dev/null
+  rm -rf "${BUNDLE:?}"/*
+  cp "$FIXTURES"/*.py "$BUNDLE/"
+
+  if [ "$first" = "original" ]; then run_reference; else run_rust; fi \
+    > "$OUT/upgrade-$label-first.log" 2>&1
+  local before after
+  before="$(trigger_state)"
+  if [ "$second" = "original" ]; then run_reference; else run_rust; fi \
+    > "$OUT/upgrade-$label-second.log" 2>&1
+  after="$(trigger_state)"
+
+  if [ "$before" != "$after" ]; then
+    echo "watchers: $label recreated trigger rows" >&2
+    diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || true
+    return 1
+  fi
+  dump "$OUT/upgrade-$label"
+}
+
+[ "$MODE" = "rust" ] || { run_side original; run_upgrade original rust; }
+[ "$MODE" = "original" ] || { run_side rust; run_upgrade rust original; }
 
 if [ -f "$OUT/original-1-parse.txt" ] && [ -f "$OUT/rust-1-parse.txt" ]; then
   failures=0
@@ -183,6 +241,14 @@ if [ -f "$OUT/original-1-parse.txt" ] && [ -f "$OUT/rust-1-parse.txt" ]; then
       failures=$((failures + 1))
     fi
   done
+  if .venv/bin/python harness/dagproc/compare-watchers.py \
+    "$OUT/upgrade-original-then-rust.txt" "$OUT/upgrade-rust-then-original.txt" \
+    > "$OUT/diff-upgrade.txt" 2>&1; then
+    echo "watchers: upgrade matches ($(cat "$OUT/diff-upgrade.txt"))"
+  else
+    cat "$OUT/diff-upgrade.txt"
+    failures=$((failures + 1))
+  fi
   if [ "$failures" -ne 0 ]; then
     echo "watchers: $failures phase(s) differ (logs in $OUT)" >&2
     cp -R "$OUT" "$WORK/.watchers-failed" 2>/dev/null || true
