@@ -53,6 +53,7 @@ TI=$(psql_q "select id from task_instance where dag_id='canary' and run_id='supe
 [ -n "$TI" ] || { echo "fixture task instance not found" >&2; exit 1; }
 TOKEN=$(mint "$TI")
 
+FIXTURE_TI="$TI"
 fail=0
 check() {
   [ "$1" = "$2" ] || { echo "MISMATCH $3: expected [$2], got [$1]" >&2; fail=1; }
@@ -96,6 +97,81 @@ compare_state() {
   check "$native" "$reference" "$label response against reference"
   check "$native_snap" "$reference_snap" "$label rows against reference"
 }
+
+# A cleared running attempt (state `restarting`) is archived and gets a successor; every
+# attempt of the run is compared, not only the acknowledged row. Each probe clones the fixture
+# DagRun and its `bash` attempt, so no archived row has to be reset.
+new_restart_run() {
+  local dag_run="$1" logical_date="$2" new_ti
+  new_ti=$(uuidgen | tr 'A-Z' 'a-z')
+  $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -v ON_ERROR_STOP=1 -c "
+    insert into dag_run (dag_id, run_id, run_type, run_after, logical_date, data_interval_start,
+                         data_interval_end, state, created_dag_version_id, bundle_version)
+    select dag_id, '$dag_run', run_type, run_after, '$logical_date'::timestamptz, data_interval_start,
+           data_interval_end, 'running', created_dag_version_id, bundle_version
+      from dag_run where dag_id='canary' and run_id='supervisor_states_1';
+    insert into task_instance (
+        id, task_id, dag_id, run_id, region_index, region_id, state, try_number, max_tries,
+        working_set, archived_reason, hostname, unixname, pool, pool_slots, queue,
+        priority_weight, operator, custom_operator_name, is_stub, executor, executor_config,
+        start_date, end_date, duration, queued_dttm, scheduled_dttm, queued_by_job_id,
+        last_heartbeat_at, pid, dag_version_id, context_carrier, task_display_name,
+        retry_reason, retry_at, retry_delay_override, external_executor_id, trigger_id,
+        trigger_timeout, next_method, next_kwargs, rendered_map_index, updated_at)
+    select '$new_ti'::uuid, task_id, dag_id, '$dag_run', region_index, region_id, 'restarting',
+           try_number, max_tries, true, null, 'harness', 'harness', pool, pool_slots, queue,
+           priority_weight, operator, custom_operator_name, is_stub, executor, executor_config,
+           '2026-11-19T00:00:00Z', null, null, queued_dttm, scheduled_dttm, queued_by_job_id,
+           null, 4242, dag_version_id, context_carrier, task_display_name,
+           null, null, null, null, null,
+           null, null, null, rendered_map_index, updated_at
+      from task_instance where id='$FIXTURE_TI';
+    insert into task_instance_note (ti_id, user_id, content, created_at, updated_at)
+    values ('$new_ti', 'harness', 'note', '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z');" >/dev/null
+  TI="$new_ti"
+  TOKEN=$(mint "$TI")
+}
+attempts_snapshot() {
+  local dag_run="$1"
+  psql_q "select string_agg(
+                 coalesce(state, 'null') || '|' || try_number || '|' ||
+                 coalesce(working_set::text, 'null') || '|' || coalesce(archived_reason, 'null') || '|' ||
+                 coalesce(hostname, 'null') || '|' || coalesce(unixname, 'null') || '|' ||
+                 coalesce(pid::text, 'null') || '|' || max_tries || '|' ||
+                 coalesce(dag_version_id::text, 'null') || '|' || coalesce(retry_at::text, 'null') || '|' ||
+                 coalesce(next_method, 'null') || '|' || coalesce(next_kwargs::text, 'null') || '|' ||
+                 coalesce((select content from task_instance_note n where n.ti_id = ti.id), '-'),
+                 E'\n' order by try_number)
+            from task_instance ti
+           where dag_id='canary' and run_id='$dag_run' and task_id='bash'" | tr -d '\r'
+}
+restart_probe() {
+  local base="$1" dag_run="$2" body="$3" logical_date="$4"
+  new_restart_run "$dag_run" "$logical_date"
+  probe "$base" "$TOKEN" "$body"
+}
+compare_restart() {
+  local label="$1" body="$2" tag="$3"
+  local reference; reference=$(restart_probe "$BASE" "restart_ref_$tag" "$body" 2026-11-20T00:00:00Z)
+  local reference_snap; reference_snap=$(attempts_snapshot "restart_ref_$tag")
+  local native; native=$(restart_probe "$NATIVE" "restart_native_$tag" "$body" 2026-11-21T00:00:00Z)
+  local native_snap; native_snap=$(attempts_snapshot "restart_native_$tag")
+  check "$native" "$reference" "$label response against reference"
+  check "$native_snap" "$reference_snap" "$label rows against reference"
+}
+compare_restart "server_terminated restarting" \
+  '{"state":"server_terminated","end_date":"2026-11-19T00:00:10Z","hostname":"harness","pid":4242}' first
+# A second acknowledgement of the archived attempt is a 204 no-op.
+restart_probe "$BASE" restart_repeat \
+  '{"state":"server_terminated","end_date":"2026-11-19T00:00:10Z","hostname":"harness","pid":4242}' \
+  2026-11-22T00:00:00Z >/dev/null
+before=$(attempts_snapshot restart_repeat)
+after=$(probe "$NATIVE" "$TOKEN" '{"state":"server_terminated","end_date":"2026-11-19T00:00:10Z","hostname":"harness","pid":4242}')
+check "$(printf '%s' "$after" | tr -d '\n')" "<<204>>" "repeated server_terminated response"
+check "$(attempts_snapshot restart_repeat)" "$before" "repeated server_terminated rows"
+psql_q "delete from dag_run where dag_id='canary' and run_id like 'restart_%'" >/dev/null
+TI="$FIXTURE_TI"
+TOKEN=$(mint "$TI")
 
 # Terminal states other than success/failed/retry (the supervisor emits skipped/removed).
 for state in skipped removed upstream_failed; do
