@@ -46,7 +46,7 @@ start_native() {
     export AIRFLOW__API_AUTH__JWT_ISSUER="${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}"
     export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:-postgresql+psycopg://airflow:airflow@localhost:15432/airflow}"
     export EXECUTION_PORT="${NATIVE##*:}"
-    exec target/debug/airflow-execution
+    exec "${EXECUTION_BIN:-target/debug/airflow-execution}"
   ) > "$WORK/execution.log" 2>&1 &
   NATIVE_PID=$!
   for _ in $(seq 1 30); do
