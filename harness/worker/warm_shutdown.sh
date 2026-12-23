@@ -116,20 +116,20 @@ code=0; wait "$WORKER_PID" || code=$?
 [ "$code" = "0" ] || { echo "an idle warm shutdown did not exit 0" >&2; exit 1; }
 grep -q "warm shutdown" "$WORKER_LOG" || { echo "no warm shutdown was logged" >&2; exit 1; }
 
-# 2. Ctrl-C sends SIGINT to the whole foreground group: the worker starts a warm shutdown, but
-# the zygote and the running task (their own process groups) survive and the task succeeds.
+# 2. Ctrl-C sends SIGINT to the whole foreground group: the worker starts a warm shutdown, while
+# its runtime (the bridges and the zygote, which runs in its own process group) and the running
+# task survive, so the task still succeeds.
 start_worker
 trigger_run warm_shutdown_finish int_1
 wait_state warm_shutdown_finish int_1 running
-zygote=$(pgrep -P "$WORKER_PID" | head -1 || true)
-[ -n "$zygote" ] || { echo "no zygote under the worker" >&2; exit 1; }
-[ "$(ps -o pgid= -p "$zygote" | tr -d ' ')" != "$(ps -o pgid= -p "$WORKER_PID" | tr -d ' ')" ] || {
-  echo "the zygote shares the terminal process group" >&2
-  exit 1
-}
+children=$(pgrep -P "$WORKER_PID" || true)
+[ -n "$children" ] || { echo "the worker has no bridge children" >&2; exit 1; }
 kill -INT -"$WORKER_PID"
 sleep 1
 kill -0 "$WORKER_PID" 2>/dev/null || { echo "SIGINT to the group killed the worker" >&2; exit 1; }
+for child in $children; do
+  kill -0 "$child" 2>/dev/null || { echo "SIGINT to the group killed worker child $child" >&2; exit 1; }
+done
 wait_state warm_shutdown_finish int_1 success
 wait_exit 30
 code=0; wait "$WORKER_PID" || code=$?
