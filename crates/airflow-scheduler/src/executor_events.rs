@@ -13,8 +13,71 @@
 use std::collections::HashMap;
 
 use airflow_executor::port::TerminalStatus;
+use airflow_executor::result_backend::ResultBackend;
 use sqlx::PgPool;
 use sqlx::Row as _;
+use sqlx::postgres::PgPoolOptions;
+
+/// Where the scheduler reads the Celery result rows, resolved exactly like the worker's
+/// result backend (`[celery] result_backend`, else `db+[database] sql_alchemy_conn`).
+pub enum ResultSource {
+    /// The result backend is the metadata database: the scheduler's own pool.
+    Metadata,
+    /// Another database named by `[celery] result_backend`.
+    Dedicated(PgPool),
+    /// `redis://`, `rpc://` or anything else: no executor events.
+    Unsupported,
+}
+
+impl ResultSource {
+    /// Resolves the backend and returns the one startup line to print.
+    pub fn from_config() -> (Self, String) {
+        let backend = ResultBackend::from_config();
+        let metadata = airflow_config::get("database", "sql_alchemy_conn")
+            .unwrap_or_else(airflow_db::database_url);
+        match &backend {
+            ResultBackend::Database(dsn) => {
+                if airflow_db::port::normalize_dsn(dsn)
+                    == airflow_db::port::normalize_dsn(&metadata)
+                {
+                    (
+                        Self::Metadata,
+                        format!("airflow-scheduler: {}", backend.startup_line()),
+                    )
+                } else {
+                    match PgPoolOptions::new().max_connections(1).connect_lazy(dsn) {
+                        Ok(pool) => (
+                            Self::Dedicated(pool),
+                            format!("airflow-scheduler: {}", backend.startup_line()),
+                        ),
+                        Err(err) => (
+                            Self::Unsupported,
+                            format!(
+                                "airflow-scheduler: {} is not usable ({err}); failures before /run are found by the queued timeout only",
+                                backend.startup_line()
+                            ),
+                        ),
+                    }
+                }
+            }
+            ResultBackend::Unsupported(_) => (
+                Self::Unsupported,
+                format!(
+                    "airflow-scheduler: {}; failures before /run are found by the queued timeout only",
+                    backend.startup_line()
+                ),
+            ),
+        }
+    }
+
+    pub fn pool<'a>(&'a self, metadata: &'a PgPool) -> Option<&'a PgPool> {
+        match self {
+            Self::Metadata => Some(metadata),
+            Self::Dedicated(pool) => Some(pool),
+            Self::Unsupported => None,
+        }
+    }
+}
 
 /// One terminal Celery row joined to the attempt that still references it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,10 +191,46 @@ pub fn mismatch_message(executor: &str, event: &Event) -> String {
     message
 }
 
+/// The per-event transaction: a restart is completed first (whatever the event says), a
+/// terminal row of a live attempt is otherwise repaired through the guarded `handle_failure`.
+pub async fn apply(
+    pool: &PgPool,
+    job_id: i32,
+    executor: &str,
+    event: &Event,
+) -> Result<bool, sqlx::Error> {
+    if event.state == "restarting" {
+        return complete_restart(pool, &event.id, &event.external_executor_id).await;
+    }
+    if !should_process(event, job_id) {
+        return Ok(false);
+    }
+    let message = mismatch_message(executor, event);
+    let guard = crate::port::FailureGuard {
+        external_executor_id: &event.external_executor_id,
+        queued_by_job_id: job_id,
+        reject_resumed_success: event.celery_state == "SUCCESS",
+        log_event: Some(("state mismatch", &message)),
+    };
+    crate::port::handle_attempt_failure(
+        pool,
+        &event.id,
+        &["queued", "running"],
+        &message,
+        None,
+        Some(guard),
+    )
+    .await
+}
+
 /// `TaskInstance.complete_restart` for a locked restarting attempt, before any ownership
 /// check (3.4.1 completes the restart whatever the executor event says). The archival and the
 /// successor are the Execution API's existing code, shared here through `airflow-execution`.
-pub async fn complete_restart(pool: &PgPool, ti_id: &str) -> Result<bool, sqlx::Error> {
+pub async fn complete_restart(
+    pool: &PgPool,
+    ti_id: &str,
+    external_executor_id: &str,
+) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
         r#"
@@ -140,10 +239,12 @@ pub async fn complete_restart(pool: &PgPool, ti_id: &str) -> Result<bool, sqlx::
           from task_instance ti
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
          where ti.id = $1::uuid and ti.working_set and ti.state = 'restarting'
+           and ti.external_executor_id = $2
          for update of ti
         "#,
     )
     .bind(ti_id)
+    .bind(external_executor_id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else {

@@ -29,6 +29,8 @@ pub const MAX_REQUEUES: u32 = 3;
 pub struct Delivery {
     /// `properties.delivery_tag`: kombu mints it at publish time, so a redelivery keeps it.
     pub tag: String,
+    /// `headers.id`: the Celery task id, which is the task instance's external executor id.
+    pub task_id: Option<String>,
     /// Base queue name, without a priority suffix.
     pub queue: String,
     /// The message JSON exactly as it sat in the queue list.
@@ -48,6 +50,10 @@ impl Delivery {
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let task_id = value
+            .pointer("/headers/id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let delivery_info = properties.and_then(|properties| properties.get("delivery_info"));
         let exchange = delivery_info
             .and_then(|info| info.get("exchange"))
@@ -69,6 +75,7 @@ impl Delivery {
             .unwrap_or(0) as u32;
         Self {
             tag,
+            task_id,
             queue: base_queue(queue).to_string(),
             raw,
             exchange,
@@ -412,10 +419,11 @@ mod tests {
                 "priority": 0,
                 "delivery_info": {"exchange": "", "routing_key": "default"},
             },
-            "headers": {},
+            "headers": {"id": "celery-task-id"},
         });
         let delivery = delivery(&message.to_string());
         assert_eq!(delivery.tag, "tag-1");
+        assert_eq!(delivery.task_id.as_deref(), Some("celery-task-id"));
         assert_eq!(delivery.queue, "default");
         assert_eq!(delivery.exchange, "");
         assert_eq!(delivery.routing_key, "default");

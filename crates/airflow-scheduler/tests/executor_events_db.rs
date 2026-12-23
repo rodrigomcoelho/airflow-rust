@@ -1,8 +1,9 @@
 //! Executor events against a real PostgreSQL: the batch poll matches a terminal Celery row to
-//! its live attempt only, and a restarting attempt completes its restart from the event.
+//! its live attempt only, a restarting attempt completes its restart from the event, and an
+//! attempt requeued between the poll and the repair is left alone.
 
 use airflow_db::scratch::ScratchDatabase;
-use airflow_scheduler::executor_events::{complete_restart, poll, should_process};
+use airflow_scheduler::executor_events::{Event, apply, complete_restart, poll, should_process};
 
 const DAG: &str = "events_dag";
 const RUN: &str = "events_run";
@@ -47,10 +48,10 @@ async fn seed(
                 '2026-11-19T00:00:00Z', '{{}}'::jsonb)
         on conflict (dag_id, run_id) do nothing;
         insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
-                                   pool_slots, state, working_set, queued_by_job_id,
+                                   pool_slots, queue, state, working_set, queued_by_job_id,
                                    external_executor_id, next_method)
         values ('{ti}'::uuid, 'task_{ti}', '{DAG}', '{RUN}', 2, 0, 'default_pool', 1,
-                '{state}', true, {JOB}, '{external}', {next_method});
+                'default', '{state}', true, {JOB}, '{external}', {next_method});
         "#
     )))
     .execute(pool)
@@ -70,6 +71,29 @@ async fn store(pool: &sqlx::PgPool, task_id: &str, status: &str) {
     .execute(pool)
     .await
     .expect("result row");
+}
+
+fn event(id: &str, external: &str, state: &str, celery: &str, next_method: Option<&str>) -> Event {
+    Event {
+        id: id.to_string(),
+        external_executor_id: external.to_string(),
+        dag_id: DAG.to_string(),
+        task_id: "task".to_string(),
+        run_id: RUN.to_string(),
+        try_number: 1,
+        state: state.to_string(),
+        queued_by_job_id: Some(JOB),
+        next_method: next_method.map(str::to_string),
+        celery_state: celery.to_string(),
+        info: None,
+    }
+}
+
+async fn count(pool: &sqlx::PgPool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql)
+        .fetch_one(pool)
+        .await
+        .expect("count")
 }
 
 #[tokio::test]
@@ -119,6 +143,146 @@ async fn a_rescheduled_sensor_or_resumed_deferral_is_not_failed_by_an_old_succes
     );
 }
 
+/// The attempt can be requeued between the poll and the transaction: it keeps its row id but
+/// gets a new external id, so the old event must change nothing.
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+async fn a_requeued_attempt_is_not_failed_by_the_old_event() {
+    let scratch = scratch().await;
+    let pool = scratch.pool();
+    seed(pool, TI, "queued", "celery-old", None).await;
+    store(pool, "celery-old", "FAILURE").await;
+    let events = poll(pool).await.unwrap();
+    assert_eq!(events.len(), 1);
+
+    sqlx::query("update task_instance set external_executor_id = 'celery-new' where id = $1::uuid")
+        .bind(TI)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        !apply(pool, JOB, "CeleryExecutor", &events[0])
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        count(
+            pool,
+            "select count(*) from task_instance where dag_id = 'events_dag'"
+        )
+        .await,
+        1,
+        "no successor was created"
+    );
+    assert_eq!(
+        count(
+            pool,
+            "select count(*) from log where event = 'state mismatch'"
+        )
+        .await,
+        0
+    );
+    let state: String = sqlx::query_scalar("select state from task_instance where id = $1::uuid")
+        .bind(TI)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "queued");
+
+    // With the external id it was read for, the same event applies.
+    sqlx::query("update task_instance set external_executor_id = 'celery-old' where id = $1::uuid")
+        .bind(TI)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        apply(pool, JOB, "CeleryExecutor", &events[0])
+            .await
+            .unwrap()
+    );
+    let state: String = sqlx::query_scalar("select state from task_instance where id = $1::uuid")
+        .bind(TI)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "failed");
+    assert_eq!(
+        count(
+            pool,
+            "select count(*) from log where event = 'state mismatch'"
+        )
+        .await,
+        1
+    );
+}
+
+/// A retryable attempt opens the next try as up_for_retry instead of failing.
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+async fn a_retryable_attempt_opens_the_next_try() {
+    let scratch = scratch().await;
+    let pool = scratch.pool();
+    seed(pool, TI, "queued", "celery-retry", None).await;
+    sqlx::query("update task_instance set try_number = 1, max_tries = 1 where id = $1::uuid")
+        .bind(TI)
+        .execute(pool)
+        .await
+        .unwrap();
+    store(pool, "celery-retry", "FAILURE").await;
+    let events = poll(pool).await.unwrap();
+    assert!(
+        apply(pool, JOB, "CeleryExecutor", &events[0])
+            .await
+            .unwrap()
+    );
+
+    let rows: Vec<(Option<bool>, String, i32)> = sqlx::query_as(
+        "select working_set, coalesce(state, 'null'), try_number from task_instance
+          where dag_id = 'events_dag' order by try_number",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0],
+        (None, "failed".to_string(), 1),
+        "the attempt is archived"
+    );
+    assert_eq!(rows[1], (Some(true), "up_for_retry".to_string(), 2));
+}
+
+/// One refused event must not stop the next one.
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+async fn a_bad_event_does_not_block_the_later_ones() {
+    let scratch = scratch().await;
+    let pool = scratch.pool();
+    seed(pool, TI, "queued", "celery-good", None).await;
+    store(pool, "celery-good", "FAILURE").await;
+    let good = poll(pool).await.unwrap().pop().unwrap();
+
+    let bad = event("not-a-uuid", "celery-bad", "queued", "FAILURE", None);
+    assert!(apply(pool, JOB, "CeleryExecutor", &bad).await.is_err());
+    assert!(apply(pool, JOB, "CeleryExecutor", &good).await.unwrap());
+}
+
+/// A missing result table is an error the pass can skip; it is not a panic.
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+async fn a_missing_result_table_is_a_database_error() {
+    let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+    // No Celery schema here: Celery creates it lazily, on first use.
+    let database = ScratchDatabase::migrated(&dsn).await;
+    seed(database.pool(), TI, "queued", "celery-missing", None).await;
+    let err = poll(database.pool()).await.unwrap_err();
+    let code = err
+        .as_database_error()
+        .and_then(|error| error.code())
+        .unwrap_or_default();
+    assert_eq!(code, "42P01");
+}
+
 /// The cost at scale: 10,000 queued attempts are two queries, no per-task round trip.
 #[tokio::test]
 #[ignore = "needs AIRFLOW_SCHEDULER_DSN; prints the poll cost at 10,000 queued attempts"]
@@ -164,7 +328,7 @@ async fn ten_thousand_queued_attempts_are_two_batch_queries() {
 }
 
 /// `complete_restart`: the cleared attempt is archived and its successor waits for the
-/// scheduler, whatever the executor event says.
+/// scheduler, whatever the executor event says, and only for the Celery id it was read for.
 #[tokio::test]
 #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
 async fn a_restarting_attempt_completes_its_restart_from_the_event() {
@@ -172,7 +336,8 @@ async fn a_restarting_attempt_completes_its_restart_from_the_event() {
     let pool = scratch.pool();
     seed(pool, TI, "restarting", "celery-restart", None).await;
 
-    assert!(complete_restart(pool, TI).await.unwrap());
+    assert!(!complete_restart(pool, TI, "celery-other").await.unwrap());
+    assert!(complete_restart(pool, TI, "celery-restart").await.unwrap());
     let rows: Vec<(String, Option<bool>, i32, Option<String>)> = sqlx::query_as(
         "select coalesce(state, 'null'), working_set, try_number, external_executor_id
            from task_instance where dag_id = $1 order by try_number",
@@ -188,5 +353,5 @@ async fn a_restarting_attempt_completes_its_restart_from_the_event() {
     assert_eq!(rows[1].3, None, "the successor has no Celery task id yet");
 
     // A second event for the same attempt finds nothing to complete.
-    assert!(!complete_restart(pool, TI).await.unwrap());
+    assert!(!complete_restart(pool, TI, "celery-restart").await.unwrap());
 }
