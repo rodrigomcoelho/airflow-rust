@@ -203,14 +203,16 @@ expected=$(git -C "$GIT_BUNDLE/src" rev-parse HEAD)
 echo "git bundle: second version $second_version"
 
 # A killed git leaves index.lock behind; without the recover flag the call fails, with it the
-# tracking copy is usable again.
+# tracking copy is usable again. A user lock file in the working copy is not Git's and survives.
+printf 'user lock\n' > "$GIT_BUNDLE/storage/harness-git/tracking_repo/poetry.lock"
 touch "$GIT_BUNDLE/storage/harness-git/tracking_repo/.git/index.lock"
 blocked=$(bundle_request '{"mode":"bundle-refresh","id":3,"bundle_name":"harness-git","recover":false}')
 .venv/bin/python -c "import json,sys; r=json.loads(sys.argv[1]); assert r['ok'] is False, r" "$blocked"
 recovered=$(bundle_request '{"mode":"bundle-refresh","id":4,"bundle_name":"harness-git","recover":true}')
 bundle_field "$recovered" version >/dev/null
 [ ! -f "$GIT_BUNDLE/storage/harness-git/tracking_repo/.git/index.lock" ] || { echo "index.lock not removed" >&2; exit 1; }
-echo "git bundle: recovered from a leftover index.lock"
+[ -f "$GIT_BUNDLE/storage/harness-git/tracking_repo/poetry.lock" ] || { echo "the user lock file was deleted" >&2; exit 1; }
+echo "git bundle: recovered from a leftover index.lock, kept poetry.lock"
 
 # A half clone (no .git) is dropped and cloned again by the bundle class itself.
 rm -rf "$GIT_BUNDLE/storage/harness-git/tracking_repo/.git"
@@ -218,3 +220,4 @@ healed=$(bundle_request '{"mode":"bundle-refresh","id":5,"bundle_name":"harness-
 bundle_field "$healed" version >/dev/null
 [ -f "$GIT_BUNDLE/storage/harness-git/tracking_repo/dag_two.py" ] || { echo "half clone not healed" >&2; exit 1; }
 echo "git bundle: recovered from a half clone"
+rm -rf "$GIT_BUNDLE"

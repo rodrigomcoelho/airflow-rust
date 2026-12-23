@@ -197,6 +197,7 @@ dependencies = [
  "chrono",
  "getrandom 0.4.4",
  "md-5",
+ "nix",
  "serde",
  "serde_json",
  "sqlx",

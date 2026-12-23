@@ -1475,24 +1475,43 @@ def _cached_bundle(name: str, version: str | None = None, version_data: dict | N
 
 
 def _clear_interrupted_bundle_state(bundle) -> None:
-    """Remove lock files a killed git process left behind in the tracking copy.
+    """Remove git lock files a killed process left behind in the tracking copy.
 
     Git checks for ``index.lock`` by existence, not by flock, so a killed checkout blocks every
-    later one. ``versions/`` is skipped: those copies belong to tasks and their locks are held
-    by live processes. GitPython already drops and re-clones a half-written repository; this
-    handles only the lock files it does not.
+    later one. Only lock files inside a git directory are touched: a ``poetry.lock`` or
+    ``uv.lock`` of the user in the working copy is not Git's. ``versions/`` is skipped: those
+    copies belong to tasks and their locks are held by live processes. The same flock
+    ``BaseDagBundle.lock()`` takes is held while clearing, so a live git of another processor or
+    task is never disturbed. GitPython already drops and re-clones a half-written repository;
+    this handles only the lock files it does not.
     """
-    base = Path(bundle.base_dir)
-    if not base.exists():
-        return
-    for root, dirs, files in os.walk(base):
-        dirs[:] = [directory for directory in dirs if directory != "versions"]
-        for file in files:
-            if file.endswith(".lock"):
-                try:
-                    os.remove(os.path.join(root, file))
-                except OSError:
-                    pass
+    import fcntl
+
+    from airflow.dag_processing.bundles.base import get_bundle_storage_root_path
+
+    lock_dir = get_bundle_storage_root_path() / "_locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with open(lock_dir / f"{bundle.name}.lock", "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            base = Path(bundle.base_dir)
+            if not base.exists():
+                return
+            for root, dirs, files in os.walk(base):
+                dirs[:] = [directory for directory in dirs if directory != "versions"]
+                is_git = os.path.basename(root) == ".git" or (
+                    "HEAD" in files and "objects" in dirs and "refs" in dirs
+                )
+                if not is_git:
+                    continue
+                for file in files:
+                    if file.endswith(".lock"):
+                        try:
+                            os.remove(os.path.join(root, file))
+                        except OSError:
+                            pass
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _ensure_bundle(bundle) -> None:

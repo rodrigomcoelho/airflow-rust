@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::port::{Worker, kill_worker, spawn_worker};
+use crate::port::{Worker, kill_worker, password_free, spawn_worker_grouped};
 
 /// The child is stopped after this long without a request.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -138,6 +138,19 @@ impl BundleRefreshes {
             .map(|path| path.to_string_lossy().into_owned())
     }
 
+    /// Whether the child is working on this bundle right now. Its folder may be rewritten
+    /// (git reset removes and recreates files, S3 sync deletes), so the walker must keep the
+    /// previous list instead of reading a half-updated tree.
+    pub fn in_flight(&self, name: &str) -> bool {
+        self.states.get(name).is_some_and(|state| state.in_flight)
+    }
+
+    /// Whether a file may be parsed now: a file that vanished while its bundle is being
+    /// refreshed is not an import error, it is a file the refresh is rewriting.
+    pub fn file_ready(&self, bundle: &str, path: &std::path::Path) -> bool {
+        !self.in_flight(bundle) || path.exists()
+    }
+
     /// Queue every bundle that is due, at most one call per bundle. Returns immediately: the
     /// child runs in the runner task.
     pub fn tick(&mut self, specs: &[BundleSpec]) {
@@ -232,8 +245,8 @@ impl BundleRefreshes {
         )));
     }
 
-    /// Apply finished calls. Returns the bundles whose version changed, whose cached walk and
-    /// parsed state the caller must drop.
+    /// Apply finished calls. Returns the bundles whose cached walk the caller must drop (a new
+    /// version, or any refresh of a bundle without versions); the parsed state is kept.
     pub fn collect(&mut self) -> Vec<String> {
         let mut changed = Vec::new();
         while let Ok(finished) = self.finished.try_recv() {
@@ -255,7 +268,11 @@ impl BundleRefreshes {
                     state.retry_at = None;
                     state.recover = false;
                     state.last_error = None;
-                    if previous != state.version {
+                    // A versioned bundle only changes when its version moves; a bundle
+                    // without versions (S3) can rewrite its files under the same path, so its
+                    // walk is dropped after every refresh. The parsed state stays: the stat
+                    // and hash comparison finds the files that really changed.
+                    if previous != state.version || !state.supports_versioning {
                         changed.push(finished.bundle.clone());
                     }
                     if state.supports_versioning && !state.logged_unrecorded_version {
@@ -274,11 +291,20 @@ impl BundleRefreshes {
                     state.failures += 1;
                     // Back off from a fixed base, not from refresh_interval: a broken remote is
                     // retried soon enough to recover, and a long interval does not turn one
-                    // failure into a ten-minute outage.
+                    // failure into a ten-minute outage. The pause never undercuts the time the
+                    // failed call already cost, so a bundle that hangs for its whole limit does
+                    // not block the serial child again right away.
+                    let call_cost = state
+                        .last_attempt
+                        .map(|at| at.elapsed().as_secs_f64())
+                        .unwrap_or(0.0);
                     let delay = (MIN_RETRY_DELAY * 2f64.powi(state.failures.min(6) as i32 - 1))
-                        .clamp(MIN_RETRY_DELAY, MAX_RETRY_DELAY);
+                        .clamp(MIN_RETRY_DELAY, MAX_RETRY_DELAY)
+                        .max(call_cost);
                     state.retry_at = Some(Instant::now() + Duration::from_secs_f64(delay));
                     let now = Instant::now();
+                    // One line, with credentials removed: a git traceback can carry a token.
+                    let message = password_free(&last_line(&message));
                     let log = state.last_error.as_deref() != Some(message.as_str())
                         || state
                             .last_error_log
@@ -302,6 +328,16 @@ impl BundleRefreshes {
             runner.abort();
         }
     }
+}
+
+/// The last non-empty line: the exception of a traceback, without its stack.
+fn last_line(message: &str) -> String {
+    message
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The serial child loop: one bundle call at a time, a fresh child after any killed call.
@@ -333,7 +369,7 @@ async fn run_child(
         let mut killed = false;
         let outcome = match child.as_mut() {
             Some(worker) => call(worker, &request).await,
-            None => match spawn_worker(&command, Duration::from_secs(60)).await {
+            None => match spawn_worker_grouped(&command, Duration::from_secs(60)).await {
                 Ok(worker) => {
                     child = Some(worker);
                     call(child.as_mut().expect("spawned worker"), &request).await
@@ -594,6 +630,98 @@ done
             ["good", "bad"],
             "the healthy bundle goes first: {order:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_vanishes_during_a_refresh_is_not_ready() {
+        let dir = temp_dir("vanish");
+        let file = dir.join("dag.py");
+        fs::write(&file, "from airflow import DAG\n").expect("file");
+        let child = fake_child(
+            &dir,
+            &format!(
+                r#"printf '{{"ok":true,"ready":true}}\n'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  rm -f {file}
+  sleep 1
+  printf 'from airflow import DAG\n' > {file}
+  printf '{{"ok":true,"id":%s,"result":{{"path":"{path}","version":"v1","supports_versioning":true,"refresh_interval":1}}}}\n' "$id"
+done
+"#,
+                file = file.display(),
+                path = dir.display()
+            ),
+        );
+        let mut refreshes = refreshes(child);
+        let mut racy = spec("racy", false);
+        racy.refresh_interval = Some(0.05);
+        refreshes.tick(&[racy]);
+        let started = Instant::now();
+        while file.exists() && started.elapsed() < Duration::from_secs(3) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!file.exists());
+        assert!(refreshes.in_flight("racy"));
+        assert!(
+            !refreshes.file_ready("racy", &file),
+            "a file removed by the refresh is not parsed"
+        );
+        let _ = wait_collected(&mut refreshes, Duration::from_secs(10)).await;
+        assert!(file.exists());
+        assert!(refreshes.file_ready("racy", &file));
+    }
+
+    fn alive(pid: i32) -> bool {
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    #[tokio::test]
+    async fn a_killed_bundle_child_takes_its_git_grandchild_with_it() {
+        let dir = temp_dir("group");
+        let marker = dir.join("grandchild");
+        let child = fake_child(
+            &dir,
+            &format!(
+                "printf '{{\"ok\":true,\"ready\":true}}\\n'\nsleep 30 &\necho $! > {}\nwait\n",
+                marker.display()
+            ),
+        );
+        let mut refreshes = refreshes(child);
+        let mut hang = spec("hang", false);
+        hang.refresh_interval = Some(0.05);
+        refreshes.tick(&[hang]);
+        let started = Instant::now();
+        while !marker.exists() && started.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let pid: i32 = fs::read_to_string(&marker)
+            .expect("grandchild pid")
+            .trim()
+            .parse()
+            .expect("pid");
+        assert!(alive(pid));
+        let started = Instant::now();
+        while refreshes
+            .states
+            .get("hang")
+            .is_none_or(|state| state.retry_at.is_none())
+            && started.elapsed() < Duration::from_secs(10)
+        {
+            refreshes.collect();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let started = Instant::now();
+        while alive(pid) && started.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive(pid), "the grandchild of the killed child is gone");
     }
 
     #[tokio::test]
