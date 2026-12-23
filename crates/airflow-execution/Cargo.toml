@@ -17,6 +17,7 @@ name = "airflow-execution"
 path = "src/main.rs"
 
 [dependencies]
+airflow-assets = { workspace = true }
 airflow-auth = { workspace = true }
 airflow-config = { workspace = true }
 airflow-conn = { workspace = true }

@@ -262,7 +262,10 @@ pub async fn dag_run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Value,
                dr.run_after, dr.start_date as dr_start_date, dr.end_date as dr_end_date,
                dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
                dr.triggering_user_name, dr.partition_key, dr.partition_date,
-               (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note
+               (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
+               (select bt.team_name from dag d
+                  left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
+                 where d.dag_id = dr.dag_id) as team_name
           from dag_run dr
          where dr.dag_id = $1 and dr.run_id = $2
         "#,
@@ -323,7 +326,10 @@ pub async fn previous_dag_run(
                dr.run_after, dr.start_date as dr_start_date, dr.end_date as dr_end_date,
                dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
                dr.triggering_user_name, dr.partition_key, dr.partition_date,
-               (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note
+               (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
+               (select bt.team_name from dag d
+                  left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
+                 where d.dag_id = dr.dag_id) as team_name
           from dag_run dr
          where dr.dag_id = $1 and dr.logical_date < $2
            and ($3::text is null or dr.state = $3)

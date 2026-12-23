@@ -1801,6 +1801,7 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                         &run_id,
                         &dag.dag_version_id,
                         &dag.data,
+                        // 3.4.1's task_filter skips the start/end date check for BACKFILL_JOB runs.
                         None,
                         &new_carrier,
                     )
