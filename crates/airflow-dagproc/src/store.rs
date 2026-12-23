@@ -365,3 +365,64 @@ pub async fn claim_callbacks(
         })
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scheduler_warning_type_is_not_owned_by_the_dag_processor() {
+        // The Rust scheduler records "scheduler unsupported feature" in dag_warning; a reparse
+        // must not delete it, which holds because `_update_dag_warnings` only touches this list.
+        assert!(!WARNING_TYPES.contains(&"scheduler unsupported feature"));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_DAGPROC_DSN"]
+    async fn replace_warnings_keeps_foreign_warning_types() {
+        let dsn = std::env::var("AIRFLOW_DAGPROC_DSN").expect("AIRFLOW_DAGPROC_DSN");
+        // One connection, so the temp table is visible to every query of replace_warnings.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&dsn)
+            .await
+            .expect("connect");
+        sqlx::raw_sql(
+            r#"
+            create temp table dag_warning (
+                dag_id varchar(250) not null,
+                warning_type varchar(100) not null,
+                message text,
+                timestamp timestamptz,
+                primary key (dag_id, warning_type)
+            );
+            insert into dag_warning (dag_id, warning_type, message) values
+                ('d1', 'scheduler unsupported feature', 'written by the Rust scheduler'),
+                ('d1', 'duplicate dag id', 'stale dag-processor warning');
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("fixture");
+
+        replace_warnings(
+            &pool,
+            "d1",
+            &[("non-existent pool".to_string(), "new warning".to_string())],
+        )
+        .await
+        .expect("replace warnings");
+
+        let types: Vec<String> = sqlx::query_scalar(
+            "select warning_type from dag_warning where dag_id = 'd1' order by 1",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("read back");
+        assert_eq!(
+            types,
+            ["non-existent pool", "scheduler unsupported feature"],
+            "the scheduler's warning survives and the stale dag-processor one does not"
+        );
+    }
+}

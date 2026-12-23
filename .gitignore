@@ -15,6 +15,9 @@ crates/airflow-db/seed.sql
 
 # Local tooling and generated analysis
 prompt.md
+/AGENTS.md
+# Old local layout
+/rust/
 **/rust-anything.json
 analyze/
 HANDOFF.md

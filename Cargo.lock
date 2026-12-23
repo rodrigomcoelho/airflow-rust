@@ -135,6 +135,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -244,6 +245,7 @@ name = "airflow-db"
 version = "0.2.0"
 dependencies = [
  "airflow-config",
+ "airflow-daghash",
  "chrono",
  "flate2",
  "serde",
@@ -258,6 +260,7 @@ version = "0.2.0"
 dependencies = [
  "airflow-auth",
  "airflow-config",
+ "airflow-conn",
  "airflow-daghash",
  "airflow-dags",
  "airflow-db",

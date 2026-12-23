@@ -176,7 +176,10 @@ pub fn router(pool: &'static sqlx::PgPool, refresh: Option<Refresh>) -> Router {
         )
         .route(
             "/execution/xcoms/{dag_id}/{run_id}/{task_id}/{*key}",
-            get(get_xcom).post(set_xcom).delete(remove_xcom),
+            get(get_xcom)
+                .head(head_xcom)
+                .post(set_xcom)
+                .delete(remove_xcom),
         )
         .route("/execution/variables/keys", get(get_variable_keys))
         .route(
@@ -380,6 +383,7 @@ fn unauthorized() -> Response {
 async fn run(
     State(app): State<std::sync::Arc<App>>,
     Path(id): Path<String>,
+    Extension(api_version): Extension<ApiVersion>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -418,7 +422,16 @@ async fn run(
                 .into_response();
         }
     };
-    match run_task_instance(app.pool, &id, scope, &payload, app.refresh.as_ref()).await {
+    match run_task_instance(
+        app.pool,
+        &id,
+        scope,
+        &payload,
+        app.refresh.as_ref(),
+        api_version.0,
+    )
+    .await
+    {
         Ok(context) => {
             let mut response = (
                 StatusCode::OK,
@@ -516,6 +529,17 @@ fn authenticate(headers: &HeaderMap, id: Option<&str>) -> Result<airflow_auth::C
 /// The token's task-instance id: every Execution API token must carry one.
 fn subject(claims: &airflow_auth::Claims) -> Result<&str, Response> {
     claims.sub.as_deref().ok_or_else(unauthorized)
+}
+
+/// `get_team_name_dep` (`execution_api/security.py:363-374`): the team of the token's task or
+/// callback, resolved only in multi-team.
+async fn caller_team(app: &App, claims: &airflow_auth::Claims) -> Result<Option<String>, Response> {
+    let Some(subject) = claims.sub.as_deref() else {
+        return Ok(None);
+    };
+    crate::team::team_name(app.pool, subject)
+        .await
+        .map_err(|err| execution_error(ExecutionError::Database(err)))
 }
 
 /// `require_auth` token-type gate (`execution_api/security.py:214-237`): every endpoint except
@@ -708,22 +732,93 @@ struct XcomQuery {
     start: Option<i64>,
     stop: Option<i64>,
     step: Option<i64>,
+    offset: Option<i64>,
+    #[serde(default)]
+    previous_iteration: bool,
+}
+
+/// `HEAD` takes `map_index` as optional: sending it at all is a 400.
+#[derive(serde::Deserialize)]
+struct XcomHeadQuery {
+    map_index: Option<i32>,
+    #[serde(default)]
+    previous_iteration: bool,
 }
 
 fn default_map_index() -> i32 {
     -1
 }
 
+/// A path parameter FastAPI typed as `int` but the caller sent something else.
+fn path_int_error(name: &str, input: &str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::json!({"detail": [{
+            "type": "int_parsing",
+            "loc": ["path", name],
+            "msg": "Input should be a valid integer, unable to parse string as an integer",
+            "input": input,
+        }]})
+        .to_string(),
+    )
+        .into_response()
+}
+
+/// `has_xcom_access` (`routes/xcoms.py:74-139`), the dependency every XCom route runs before its
+/// own validation: the requester task and the target Dag, scoped by team in multi-team mode.
+async fn xcom_access(app: &App, sub: &str, dag_id: &str, write: bool) -> Result<(), Response> {
+    let id = uuid::Uuid::parse_str(sub).unwrap_or(uuid::Uuid::nil());
+    crate::team::check_xcom_access(app.pool, id, dag_id, write)
+        .await
+        .map_err(execution_error)
+}
+
 async fn get_xcom(
     State(app): State<std::sync::Arc<App>>,
     Path((dag_id, run_id, task_id, key)): Path<(String, String, String, String)>,
+    Extension(api_version): Extension<ApiVersion>,
     Query(query): Query<XcomQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let Some(sub) = claims.sub.as_deref() else {
+        return unauthorized();
+    };
+    if let Err(response) = xcom_access(&app, sub, &dag_id, false).await {
         return response;
     }
-    // `{key:path}` swallows the static `/slice` suffix, so the handler dispatches on it.
+    // `IdentifyArchivedTaskStateUpdates` starts at the 2026-10-30 API version.
+    let identify_archived = api_version.0 >= "2026-10-30";
+    // `{key:path}` swallows the static `/slice` and `/item/{offset}` suffixes, so the handler
+    // dispatches on them, in the reference's route order.
+    if let Some((key, offset)) = key.rsplit_once("/item/") {
+        let Ok(offset) = offset.parse::<i64>() else {
+            return path_int_error("offset", offset);
+        };
+        return match crate::get_xcom_item(
+            app.pool,
+            &dag_id,
+            &run_id,
+            &task_id,
+            key,
+            offset,
+            query.previous_iteration,
+        )
+        .await
+        {
+            Ok(value) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                value.to_string(),
+            )
+                .into_response(),
+            Err(err) => execution_error(err),
+        };
+    }
     if let Some(key) = key.strip_suffix("/slice") {
         return match read_xcom_slice(
             app.pool,
@@ -735,6 +830,7 @@ async fn get_xcom(
             query.stop,
             query.step,
             query.include_prior_dates,
+            query.previous_iteration,
         )
         .await
         {
@@ -749,12 +845,16 @@ async fn get_xcom(
     }
     match read_xcom(
         app.pool,
+        sub,
         &dag_id,
         &run_id,
         &task_id,
         &key,
         query.map_index,
         query.include_prior_dates,
+        query.offset,
+        query.previous_iteration,
+        identify_archived,
     )
     .await
     {
@@ -764,6 +864,51 @@ async fn get_xcom(
             value.to_string(),
         )
             .into_response(),
+        Err(err) => execution_error(err),
+    }
+}
+
+/// `HEAD .../{key}`: the count of matching XComs in `Content-Range: map_indexes N`
+/// (`routes/xcoms.py:487-530`).
+async fn head_xcom(
+    State(app): State<std::sync::Arc<App>>,
+    Path((dag_id, run_id, task_id, key)): Path<(String, String, String, String)>,
+    Query(query): Query<XcomHeadQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let Some(sub) = claims.sub.as_deref() else {
+        return unauthorized();
+    };
+    if let Err(response) = xcom_access(&app, sub, &dag_id, false).await {
+        return response;
+    }
+    match crate::head_xcom(
+        app.pool,
+        &dag_id,
+        &run_id,
+        &task_id,
+        &key,
+        query.map_index,
+        query.previous_iteration,
+    )
+    .await
+    {
+        Ok(count) => {
+            let mut response = (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                "",
+            )
+                .into_response();
+            if let Ok(value) = axum::http::HeaderValue::from_str(&format!("map_indexes {count}")) {
+                response.headers_mut().insert(header::CONTENT_RANGE, value);
+            }
+            response
+        }
         Err(err) => execution_error(err),
     }
 }
@@ -779,13 +924,35 @@ async fn set_xcom(
         Ok(claims) => claims,
         Err(response) => return response,
     };
+    let Some(sub) = claims.sub.as_deref() else {
+        return unauthorized();
+    };
+    // The reference's router dependency runs before the body is validated.
+    if let Err(response) = xcom_access(&app, sub, &dag_id, true).await {
+        return response;
+    }
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(err) => return (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response(),
     };
-    let Some(sub) = claims.sub.as_deref() else {
-        return unauthorized();
-    };
+    // FastAPI validates `mapped_length: int | None = Query(ge=0)` before the route runs.
+    if let Some(length) = query.mapped_length
+        && length < 0
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::json!({"detail": [{
+                "type": "greater_than_equal",
+                "loc": ["query", "mapped_length"],
+                "msg": "Input should be greater than or equal to 0",
+                "input": length,
+                "ctx": {"ge": 0},
+            }]})
+            .to_string(),
+        )
+            .into_response();
+    }
     match write_xcom(
         app.pool,
         sub,
@@ -794,12 +961,18 @@ async fn set_xcom(
         &task_id,
         &key,
         &value,
+        query.map_index,
         query.dag_result,
         query.mapped_length,
     )
     .await
     {
-        Ok(()) => StatusCode::CREATED.into_response(),
+        Ok(()) => (
+            StatusCode::CREATED,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"message":"XCom successfully set"}"#,
+        )
+            .into_response(),
         Err(err) => execution_error(err),
     }
 }
@@ -826,9 +999,14 @@ async fn get_variable_keys(
     Query(query): Query<VariableKeysQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
     let limit = query.limit.unwrap_or(1000);
     let offset = query.offset.unwrap_or(0);
     if !(1..=10_000).contains(&limit) || offset < 0 {
@@ -839,7 +1017,15 @@ async fn get_variable_keys(
         )
             .into_response();
     }
-    match read_variable_keys(app.pool, query.prefix.as_deref(), limit, offset).await {
+    match read_variable_keys(
+        app.pool,
+        team.as_deref(),
+        query.prefix.as_deref(),
+        limit,
+        offset,
+    )
+    .await
+    {
         Ok(keys) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -858,10 +1044,15 @@ async fn get_variable(
     Path(key): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
-    match read_variable(app.pool, &key).await {
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
+    match read_variable(app.pool, team.as_deref(), &key).await {
         Ok(variable) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -887,9 +1078,14 @@ async fn put_variable(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
     let body: VariableBody = match serde_json::from_slice(&body) {
         Ok(body) => body,
         Err(err) => {
@@ -903,6 +1099,7 @@ async fn put_variable(
     };
     match write_variable(
         app.pool,
+        team.as_deref(),
         &key,
         body.val.as_deref(),
         body.description.as_deref(),
@@ -924,10 +1121,15 @@ async fn delete_variable(
     Path(key): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
-    match remove_variable(app.pool, &key).await {
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
+    match remove_variable(app.pool, team.as_deref(), &key).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => execution_error(err),
     }
@@ -1274,9 +1476,10 @@ async fn get_previous_ti(
     headers: HeaderMap,
     axum::extract::RawQuery(raw): axum::extract::RawQuery,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
     let mut logical_date = None;
     let mut map_index = -1;
     let mut state = None;
@@ -1301,6 +1504,10 @@ async fn get_previous_ti(
         logical_date,
         map_index,
         state.as_deref(),
+        claims
+            .sub
+            .as_deref()
+            .and_then(|sub| uuid::Uuid::parse_str(sub).ok()),
     )
     .await
     {
@@ -1365,6 +1572,9 @@ async fn remove_xcom(
     let Some(token_id) = claims.sub else {
         return unauthorized();
     };
+    if let Err(response) = xcom_access(&app, &token_id, &dag_id, true).await {
+        return response;
+    }
     match remove_xcom_value(
         app.pool,
         &token_id,
@@ -1899,10 +2109,15 @@ async fn get_connection(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = authenticate(&headers, None) {
-        return response;
-    }
-    match read_connection(app.pool, &id).await {
+    let claims = match authenticate(&headers, None) {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let team = match caller_team(&app, &claims).await {
+        Ok(team) => team,
+        Err(response) => return response,
+    };
+    match read_connection(app.pool, team.as_deref(), &id).await {
         Ok(connection) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/json")],
@@ -1943,6 +2158,13 @@ mod tests {
     fn database_errors_do_not_reach_the_response() {
         let body = ExecutionError::Database(sqlx::Error::RowNotFound).body();
         assert_eq!(body, r#"{"detail":"Internal Server Error"}"#);
+    }
+
+    #[test]
+    fn a_backend_deny_is_the_api_servers_generic_500() {
+        let error = ExecutionError::UnhandledError;
+        assert_eq!(error.status(), 500);
+        assert_eq!(error.body(), r#"{"message":"Internal server error"}"#);
     }
 
     fn version_headers(name: &str, value: &str) -> HeaderMap {

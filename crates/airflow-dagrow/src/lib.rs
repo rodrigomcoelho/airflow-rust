@@ -60,6 +60,7 @@
 //!
 //! [`port`] is pure; [`write`] adds the `dag`/`dag_tag` upsert.
 
+pub mod assets;
 pub mod port;
 pub mod write;
 
