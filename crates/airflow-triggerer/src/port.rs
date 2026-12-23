@@ -1927,6 +1927,107 @@ mod tests {
         assert!(encrypt_plaintext(plaintext, Some("not-a-fernet-key")).is_err());
     }
 
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn assignment_orders_sources_filters_queues_and_skips_locked_rows() {
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let pool = sqlx::PgPool::connect(&dsn).await.expect("connect");
+        sqlx::raw_sql(
+            r#"
+            drop table if exists callback, asset_watcher, trigger, task_instance, job cascade;
+            create table job (
+                id serial primary key, job_type text, end_date timestamptz,
+                latest_heartbeat timestamptz);
+            create table trigger (
+                id serial primary key, classpath text not null default '',
+                kwargs text not null default '', queue text, triggerer_id integer,
+                team_name text, created_date timestamptz not null default now());
+            create table callback (
+                id serial primary key, trigger_id integer, priority_weight integer not null default 1);
+            create table task_instance (
+                id serial primary key, trigger_id integer, priority_weight integer not null default 0);
+            create table asset_watcher (id serial primary key, trigger_id integer);
+            insert into job (job_type, end_date, latest_heartbeat)
+                values ('TriggererJob', null, now());
+            insert into trigger (id, team_name) values (1, null), (2, null), (3, null), (4, 't'), (5, null);
+            update trigger set queue = 'high' where id = 4;
+            insert into callback (trigger_id, priority_weight) values (1, 10);
+            insert into task_instance (trigger_id, priority_weight) values (2, 5), (4, 1);
+            insert into asset_watcher (trigger_id) values (3);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .expect("fixture");
+
+        // One pass of each source in reference order, with the default filters.
+        let mut owners = Vec::new();
+        for source in [Assignment::Callback, Assignment::Task, Assignment::Asset] {
+            let assigned = sqlx::query(sqlx::AssertSqlSafe(source.sql()))
+                .bind(1)
+                .bind(30.0)
+                .bind(50)
+                .bind(None::<Vec<String>>)
+                .bind(false)
+                .bind(None::<String>)
+                .execute(&pool)
+                .await
+                .expect("assignment")
+                .rows_affected();
+            owners.push(assigned);
+        }
+        assert_eq!(owners, [1, 1, 1]);
+        let assigned: Vec<Option<i32>> =
+            sqlx::query_scalar("select triggerer_id from trigger order by id")
+                .fetch_all(&pool)
+                .await
+                .expect("owners");
+        // The queued and team-scoped rows stay unassigned without their flags.
+        assert_eq!(assigned, [Some(1), Some(1), Some(1), None, None]);
+
+        // --queues names the queued trigger, and multi-team with a team takes the team row.
+        sqlx::query(sqlx::AssertSqlSafe(Assignment::Task.sql()))
+            .bind(1)
+            .bind(30.0)
+            .bind(50)
+            .bind(Some(vec!["high".to_string()]))
+            .bind(true)
+            .bind(Some("t"))
+            .execute(&pool)
+            .await
+            .expect("filtered assignment");
+        let queued: Option<i32> =
+            sqlx::query_scalar("select triggerer_id from trigger where id = 4")
+                .fetch_one(&pool)
+                .await
+                .expect("queued");
+        assert_eq!(queued, Some(1));
+
+        // A row locked by another transaction is skipped, never double-assigned.
+        let mut tx = pool.begin().await.expect("tx");
+        sqlx::query("select id from trigger where id = 3 for update")
+            .execute(&mut *tx)
+            .await
+            .expect("lock");
+        sqlx::query("update trigger set triggerer_id = null where id = 3")
+            .execute(&mut *tx)
+            .await
+            .expect("reset");
+        let assigned = sqlx::query(sqlx::AssertSqlSafe(Assignment::Asset.sql()))
+            .bind(1)
+            .bind(30.0)
+            .bind(50)
+            .bind(None::<Vec<String>>)
+            .bind(false)
+            .bind(None::<String>)
+            .execute(&pool)
+            .await
+            .expect("locked assignment")
+            .rows_affected();
+        assert_eq!(assigned, 0);
+        tx.rollback().await.expect("rollback");
+    }
+
     #[test]
     fn next_kwargs_keep_their_encoding_and_only_the_event_is_added() {
         let payload = json!({"__classname__": "X", "__version__": 2, "__data__": 1});
