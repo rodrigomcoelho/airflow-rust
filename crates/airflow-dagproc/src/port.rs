@@ -401,9 +401,9 @@ fn max_db_retries() -> u32 {
     number("database", "max_db_retries", 3.0).max(1.0) as u32
 }
 
-/// `tenacity.wait_random_exponential(multiplier=0.5, max=5)`: uniform(0, min(5, 0.5 * 2^(n-1))).
-fn retry_wait(attempt: u32) -> Duration {
-    let cap = (0.5 * 2f64.powi(attempt.saturating_sub(1) as i32)).min(5.0);
+/// `tenacity.wait_random_exponential(multiplier=0.5, max=5)`: uniform(0, min(cap, 0.5 * 2^(n-1))).
+fn retry_wait(attempt: u32, cap: f64) -> Duration {
+    let cap = (0.5 * 2f64.powi(attempt.saturating_sub(1) as i32)).min(cap);
     let mut bytes = [0u8; 8];
     let fraction = match getrandom::fill(&mut bytes) {
         Ok(()) => u64::from_le_bytes(bytes) as f64 / u64::MAX as f64,
@@ -417,6 +417,38 @@ fn retry_wait(attempt: u32) -> Duration {
 struct WriteCounts {
     savepoints: usize,
     dag_writes: usize,
+    captured: usize,
+}
+
+/// A failed write and whether the user can already see it: an import error row was written.
+#[derive(Debug)]
+struct WriteFailure {
+    error: Error,
+    visible: bool,
+}
+
+impl From<Error> for WriteFailure {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            visible: false,
+        }
+    }
+}
+
+impl From<sqlx::Error> for WriteFailure {
+    fn from(err: sqlx::Error) -> Self {
+        Error::from(err).into()
+    }
+}
+
+impl WriteFailure {
+    fn recorded(error: Error) -> Self {
+        Self {
+            error,
+            visible: true,
+        }
+    }
 }
 
 struct WriteRetry {
@@ -432,13 +464,25 @@ struct WriteRetries {
 }
 
 impl WriteRetries {
-    fn failed(&mut self, key: (String, String), attempts_allowed: u32) -> (u32, Duration) {
+    /// `wait_cap` is used after the last allowed attempt, so a database that stays down does not
+    /// re-parse every file every couple of seconds.
+    fn failed(
+        &mut self,
+        key: (String, String),
+        attempts_allowed: u32,
+        wait_cap: f64,
+    ) -> (u32, Duration) {
         let entry = self.entries.entry(key).or_insert(WriteRetry {
             attempts: 0,
             due: Instant::now(),
         });
         entry.attempts += 1;
-        let wait = retry_wait(entry.attempts.min(attempts_allowed));
+        let cap = if entry.attempts > attempts_allowed {
+            wait_cap
+        } else {
+            5.0
+        };
+        let wait = retry_wait(entry.attempts, cap);
         entry.due = Instant::now() + wait;
         (entry.attempts, wait)
     }
@@ -2090,7 +2134,7 @@ impl DagProcessor {
                         results[index] = Some(result);
                     }
                     // A failed write is not a parsed file: it stays out of the results.
-                    Err(err) => self.note_write_failure(&result, &err),
+                    Err(err) => self.note_write_failure(&mut snapshots, &result, err),
                 }
             } else {
                 fallback.push((index, failed, reasons));
@@ -2200,7 +2244,7 @@ impl DagProcessor {
                         results[index] = Some(result);
                     }
                     Err(err) => {
-                        self.note_write_failure(&result, &err);
+                        self.note_write_failure(&mut snapshots, &result, err);
                     }
                 }
             }
@@ -2303,7 +2347,7 @@ impl DagProcessor {
         result: &mut ParsedFile,
         live: Option<&HashMap<String, Vec<String>>>,
         plugin_manifest: &mut Vec<Value>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), WriteFailure> {
         self.persist(result).await?;
         self.write_retries
             .succeeded(&(result.bundle_name.clone(), result.relative.clone()));
@@ -2447,7 +2491,7 @@ impl DagProcessor {
             .map_err(|err| Error::Json(err.to_string()))
     }
 
-    async fn persist(&mut self, result: &ParsedFile) -> Result<(), Error> {
+    async fn persist(&mut self, result: &ParsedFile) -> Result<(), WriteFailure> {
         // Duplicate dag_id warnings compare against the rows as they were before this file's
         // write (`collection.py:660-668`).
         let parsed: Vec<(String, String)> = result
@@ -2469,11 +2513,8 @@ impl DagProcessor {
         .await
         {
             Ok(()) => return Ok(()),
-            Err(err) if err.is_retryable() => return Err(err),
-            Err(err) => println!(
-                "airflow-dagproc: writing {} failed: {err}; writing it again with one savepoint per Dag",
-                result.relative
-            ),
+            Err(err) if err.is_retryable() => return Err(err.into()),
+            Err(_) => {}
         }
         // Second pass, only after a failure: one savepoint per Dag, so one Dag's error becomes
         // an import error of its file while the others are written.
@@ -2487,48 +2528,79 @@ impl DagProcessor {
         )
         .await
         {
-            Ok(()) => Ok(()),
-            Err(err) if err.is_retryable() => Err(err),
+            Ok(()) => {
+                if counts.captured > 0 {
+                    println!(
+                        "airflow-dagproc: writing {} failed for {} Dag(s), recorded as import errors",
+                        result.relative, counts.captured
+                    );
+                }
+                Ok(())
+            }
+            Err(err) if err.is_retryable() => Err(err.into()),
             Err(err) => {
-                println!("airflow-dagproc: writing {} failed: {err}", result.relative);
                 // 3.4.1 loses the whole file here. Keep the last good versions and make the
                 // failure visible instead: an import error of the file in its own transaction
                 // (documented difference).
                 let message = file_error_message(&err);
-                if let Err(write) = Self::write_file_import_error(self.pool, result, &message).await
-                {
-                    println!(
-                        "airflow-dagproc: import error for {} could not be written: {write}",
-                        result.relative
-                    );
+                match Self::write_file_import_error(self.pool, result, &message).await {
+                    Ok(()) => Err(WriteFailure::recorded(err)),
+                    Err(write) => {
+                        println!(
+                            "airflow-dagproc: import error for {} could not be written: {write}",
+                            result.relative
+                        );
+                        Err(err.into())
+                    }
                 }
-                Err(err)
             }
         }
     }
 
-    /// A file that failed to write is not marked parsed. A retryable error keeps it queued until
-    /// its backoff time; anything else was already made visible as an import error.
-    fn note_write_failure(&mut self, result: &ParsedFile, err: &Error) {
+    /// Bookkeeping of a failed write. A visible failure counts the file as parsed, so it is
+    /// parsed again on a change or after `min_file_process_interval` (like 3.4.1's failed file)
+    /// instead of every pass, which would also starve the periodic parses of the other files.
+    /// Anything else is queued with a backoff.
+    fn note_write_failure(
+        &mut self,
+        snapshots: &mut HashMap<(String, String), Option<FileSnapshot>>,
+        result: &ParsedFile,
+        failure: WriteFailure,
+    ) {
         let key = (result.bundle_name.clone(), result.relative.clone());
-        if !err.is_retryable() {
+        if failure.visible {
             self.write_retries.succeeded(&key);
-            println!("airflow-dagproc: writing {} failed: {err}", result.relative);
+            let snapshot = snapshots.remove(&key).flatten();
+            self.parsed.insert(
+                key,
+                ParsedState {
+                    snapshot,
+                    parsed_at: Instant::now(),
+                    finished_at: chrono::Utc::now(),
+                },
+            );
+            println!(
+                "airflow-dagproc: writing {} failed: {} (recorded as an import error)",
+                result.relative, failure.error
+            );
             return;
         }
         let max = max_db_retries();
-        let (attempts, wait) = self.write_retries.failed(key, max);
+        let wait_cap = self.config.min_file_process_interval.max(5.0);
+        let (attempts, wait) = self.write_retries.failed(key, max, wait_cap);
         if attempts <= max {
             println!(
-                "airflow-dagproc: writing {} failed (attempt {attempts}/{max}), parsing it again in {:.1}s: {err}",
+                "airflow-dagproc: writing {} failed (attempt {attempts}/{max}), parsing it again in {:.1}s: {}",
                 result.relative,
-                wait.as_secs_f64()
+                wait.as_secs_f64(),
+                failure.error
             );
         } else {
             println!(
-                "airflow-dagproc: writing {} failed again ({attempts} attempts), parsing it again in {:.1}s: {err}",
+                "airflow-dagproc: writing {} failed again ({attempts} attempts), parsing it again in {:.1}s: {}",
                 result.relative,
-                wait.as_secs_f64()
+                wait.as_secs_f64(),
+                failure.error
             );
         }
     }
@@ -2581,10 +2653,13 @@ impl DagProcessor {
                     tag_rows.push((dag.dag_id.clone(), tags));
                     written.push(dag);
                 }
-                Err(err) if capture => errors.push((
-                    dag_relative(dag, result),
-                    write_error_message(&dag.dag_id, &err),
-                )),
+                Err(err) if capture => {
+                    counts.captured += 1;
+                    errors.push((
+                        dag_relative(dag, result),
+                        write_error_message(&dag.dag_id, &err),
+                    ))
+                }
                 Err(err) => return Err(err),
             }
         }
@@ -3881,6 +3956,14 @@ done
                 .all(|(dag_id, count)| good.contains(dag_id) && *count == 1)
         );
 
+        // Still bad: the row is updated, not added again.
+        processor.persist(&file).await.expect("captured again");
+        let errors: i64 = sqlx::query_scalar("select count(*) from import_error")
+            .fetch_one(&pool)
+            .await
+            .expect("error count");
+        assert_eq!(errors, 1, "one row per file, updated on every parse");
+
         // The same file healthy again: the error goes away and the flags are reset.
         drop_dag_trigger(&pool).await;
         processor.persist(&file).await.expect("healthy again");
@@ -3965,13 +4048,13 @@ done
             .persist(&file)
             .await
             .expect_err("the first attempt deadlocks");
-        assert!(err.is_retryable(), "{err}");
+        assert!(err.error.is_retryable(), "{err:?}");
         let errors: i64 = sqlx::query_scalar("select count(*) from import_error")
             .fetch_one(&pool)
             .await
             .expect("errors");
         assert_eq!(errors, 0, "a retryable error is not recorded");
-        processor.note_write_failure(&file, &err);
+        processor.note_write_failure(&mut HashMap::new(), &file, err);
         let key = (file.bundle_name.clone(), file.relative.clone());
         assert!(processor.write_retries.pending(&key));
         processor
@@ -4006,8 +4089,8 @@ done
                 .persist(&file)
                 .await
                 .expect_err("every attempt deadlocks");
-            assert!(err.is_retryable(), "{err}");
-            processor.note_write_failure(&file, &err);
+            assert!(err.error.is_retryable(), "{err:?}");
+            processor.note_write_failure(&mut HashMap::new(), &file, err);
             assert_eq!(
                 processor.write_retries.entries[&key].attempts, attempt,
                 "one attempt is recorded per failure"
@@ -4092,7 +4175,7 @@ done
             .persist(&file)
             .await
             .expect_err("the bulk write fails");
-        assert!(!err.is_retryable(), "{err}");
+        assert!(!err.error.is_retryable(), "{err:?}");
         let errors: Vec<(String, String)> =
             sqlx::query_as("select filename, stacktrace from import_error")
                 .fetch_all(&pool)
@@ -4117,6 +4200,127 @@ done
                 .await
                 .expect("versions");
         assert_eq!(versions, [1, 1]);
+    }
+
+    /// A file whose failure is already visible (`import_error`) counts as parsed: the next pass
+    /// does not take it as urgent, so the periodic parses of the other files still run.
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_visible_failure_does_not_starve_the_other_files() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        let root = self::scratch("visible-failure");
+        let log = root.join("parses.log");
+        let worker = root.join("worker.sh");
+        std::fs::write(
+            &worker,
+            r#"#!/bin/sh
+root="$1"
+log="$2"
+printf '{"ok":true,"ready":true}\n'
+while IFS= read -r line; do
+  case "$line" in
+    *'"mode":"shutdown"'*) exit 0 ;;
+    *'"mode":"bundles"'*)
+      printf '{"ok":true,"result":[{"name":"b","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle","kwargs":{},"path":"%s"}]}\n' "$root"
+      continue ;;
+  esac
+  file=$(printf '%s\n' "$line" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')
+  echo "$file" >> "$log"
+  printf '{"ok":true,"result":'
+  cat "$file.json"
+  printf '}\n'
+done
+"#,
+        )
+        .expect("worker");
+        let dags = fixture_dags(2);
+        for (index, relative) in ["a.py", "b.py"].iter().enumerate() {
+            let (dag_id, mut data) = dags[index].clone();
+            data["dag"]["relative_fileloc"] = json!(relative);
+            std::fs::write(root.join(relative), "from airflow.sdk import DAG\n").expect("dag file");
+            let payload = json!({
+                "fileloc": root.join(relative).to_string_lossy(),
+                "relative": relative,
+                "bundle_name": "b",
+                "source_code": "x\n",
+                "parsed_definitions": [],
+                "dags": [{"dag_id": dag_id, "data": data}],
+                "import_errors": {},
+                "warnings": [],
+            });
+            std::fs::write(
+                root.join(format!("{relative}.json")),
+                serde_json::to_vec(&payload).expect("payload"),
+            )
+            .expect("payload file");
+        }
+        // The tag write of the first file's Dag fails: a permanent bulk error, after its Dag rows.
+        let bad = dags[0].0.clone();
+        install_trigger(
+            &pool,
+            &format!(
+                r#"
+                create function dpe_fail_bad_tag() returns trigger language plpgsql as $$
+                begin
+                    if new.dag_id = '{bad}' then
+                        raise exception 'fixture: no tag write' using errcode = '23514';
+                    end if;
+                    return new;
+                end $$;
+                create trigger dpe_fail_bad_tag before insert or update on dag_tag
+                    for each row execute function dpe_fail_bad_tag();
+                "#
+            ),
+        )
+        .await;
+        let mut settings = config(
+            vec![
+                "sh".to_string(),
+                worker.to_string_lossy().to_string(),
+                root.to_string_lossy().to_string(),
+                log.to_string_lossy().to_string(),
+            ],
+            5.0,
+        );
+        settings.parsing_processes = 1;
+        settings.min_file_process_interval = 60.0;
+        settings.workdir = root.to_string_lossy().to_string();
+        settings.child_work = settings.workdir.clone();
+        let mut processor = parse_processor_with_pool(settings, pool.clone());
+        let parses = |relative: &str| {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.ends_with(relative))
+                .count()
+        };
+
+        processor.pass().await.expect("first pass");
+        assert_eq!(parses("a.py"), 1);
+        assert_eq!(parses("b.py"), 1);
+        assert!(
+            processor
+                .parsed
+                .contains_key(&("b".to_string(), "a.py".to_string())),
+            "the visible failure is recorded as parsed"
+        );
+        let errors: i64 = sqlx::query_scalar("select count(*) from import_error")
+            .fetch_one(&pool)
+            .await
+            .expect("errors");
+        assert_eq!(errors, 1);
+
+        // Not urgent again, and nothing is old enough to be periodic.
+        processor.pass().await.expect("second pass");
+        assert_eq!(parses("a.py"), 1);
+        assert_eq!(parses("b.py"), 1);
+
+        // With the interval gone the periodic files run again: the failed file must not sit in
+        // the urgent list and drop the whole periodic batch.
+        processor.config.min_file_process_interval = 0.0;
+        processor.pass().await.expect("third pass");
+        assert_eq!(parses("b.py"), 2, "the other file is parsed again");
     }
 
     #[tokio::test]
@@ -4163,13 +4367,13 @@ done
     #[test]
     fn the_retry_wait_grows_and_is_capped() {
         for attempt in 1..=12 {
-            let wait = retry_wait(attempt).as_secs_f64();
+            let wait = retry_wait(attempt, 5.0).as_secs_f64();
             let cap = (0.5 * 2f64.powi(attempt as i32 - 1)).min(5.0);
             assert!(wait <= cap + 1e-9, "attempt {attempt}: {wait} > {cap}");
         }
         let mut retries = WriteRetries::default();
         let key = ("b".to_string(), "f.py".to_string());
-        retries.failed(key.clone(), 3);
+        retries.failed(key.clone(), 3, 5.0);
         assert!(retries.pending(&key));
         retries.succeeded(&key);
         assert!(!retries.pending(&key));

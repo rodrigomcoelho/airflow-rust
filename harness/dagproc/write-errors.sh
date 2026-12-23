@@ -52,7 +52,7 @@ dump() {
     > "$prefix-nul-errors.json"
 }
 
-trap 'remove_fixtures; [ -n "${ROOTS:-}" ] && rm -rf "$ROOTS"; $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true' EXIT
+trap 'remove_fixtures; [ -n "${NATIVE_PID:-}" ] && kill "$NATIVE_PID" 2>/dev/null; [ -n "${ROOTS:-}" ] && rm -rf "$ROOTS"; $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true' EXIT
 
 # Reference run.
 install_fixtures
@@ -82,8 +82,11 @@ RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
 RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py" \
 RUST_DAGPROC_WORKDIR="$WORK" \
 RUST_DAGPROC_CHILD_WORK=/work \
-  target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-write-errors.log 2>&1 || {
+  target/debug/airflow-dagproc --num-runs 1 > /tmp/dagproc-write-errors.log 2>&1 &
+NATIVE_PID=$!
+wait "$NATIVE_PID" || {
   tail -20 /tmp/dagproc-write-errors.log; exit 1; }
+NATIVE_PID=
 dump "$WORK/write-errors-native"
 
 .venv/bin/python harness/dagproc/compare-write-errors.py "$WORK/write-errors-reference" "$WORK/write-errors-native"

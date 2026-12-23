@@ -2356,13 +2356,15 @@ savepoint). Um erro retentável (`retryable_sqlx`: SQLSTATE 08xxx, 40001, 40P01,
 57P01/57P02/57P03, 57014 só de timeout, ou perda de conexão/pool) não dorme no writer: o arquivo
 volta para a fila com `WriteRetries` (espera exponencial aleatória `0,5 s × 2^(n-1)`, teto 5 s, até
 `max_db_retries` tentativas) e a descoberta não o reparseia antes da hora; depois da última
-tentativa ele é logado e reparseado em seguida, sem `import_error`. Um erro não retentável repete
+tentativa a espera cresce até `min_file_process_interval`, sem `import_error`. Um erro não retentável repete
 o arquivo uma vez com um savepoint por Dag: o Dag que falha volta ao savepoint e vira
 `import_error` do seu arquivo (Dag id + motivo, cortado em `dagbag_import_error_traceback_depth`,
 sem senha nem DSN), os outros são gravados; `import_error` e `dag_warning` têm savepoint próprio.
 Um erro de bulk não retentável (tags, assets, referências) não é
 retentado: a transação volta, as últimas versões boas ficam, e um `import_error` do arquivo é
-escrito em transação própria.
+escrito em transação própria. Quando esse import error foi escrito, o arquivo conta como parseado
+(com o snapshot), então uma falha permanente não é reparseada a cada volta nem impede o parse
+periódico dos outros arquivos; se nem o import error pôde ser escrito, vale o backoff.
 Consequences: `harness/dagproc/write-errors.sh` compara, contra o dag-processor de referência, o
 arquivo com um Dag bom e um Dag não serializável (`dag`, `serialized_dag`, `import_error` com o
 motivo final): 1 Dag bom gravado e 1 import error dos dois lados. Diferenças conhecidas,
