@@ -1801,7 +1801,7 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                         &run_id,
                         &dag.dag_version_id,
                         &dag.data,
-                        None,
+                        Some(logical_date),
                         &new_carrier,
                     )
                     .await
