@@ -381,7 +381,7 @@ jobs:
 
   ui-parity:
     name: UI parity
-    needs: meta
+    needs: [meta, ui, server]
     if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true' && needs.meta.outputs.ui_parity == 'true'
     uses: ./.github/workflows/ui-parity.yml
     permissions:
