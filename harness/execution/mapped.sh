@@ -170,8 +170,10 @@ if [ "$mounted" != "$PWD/dags" ]; then
 fi
 sh scripts/db-reset.sh >/dev/null
 cp harness/execution/fixtures/mapped_probe.py "$FIXTURE"
+# A restart syncs the bundle folder now, instead of waiting for the next periodic scan.
+$COMPOSE restart airflow-dag-processor >/dev/null
 
-for _ in $(seq 1 180); do
+for _ in $(seq 1 600); do
   [ "$(psql_q "select count(*) from dag where dag_id in \
       ('mapped_probe','example_dynamic_task_mapping','example_task_group_mapping','mapped_task_loop','fixed_task_loop')")" -ge 5 ] && break
   sleep 1

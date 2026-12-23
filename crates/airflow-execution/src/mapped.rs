@@ -47,16 +47,16 @@ pub struct RunExtras {
 
 /// One `dynamic_region` row of the ancestry.
 #[derive(Debug, Clone)]
-struct Region {
-    node_id: String,
-    parent_region_id: Option<Uuid>,
-    parent_region_index: Option<i32>,
-    forked_from_region_id: Option<Uuid>,
-    resumes_from_index: Option<i32>,
+pub(crate) struct Region {
+    pub(crate) node_id: String,
+    pub(crate) parent_region_id: Option<Uuid>,
+    pub(crate) parent_region_index: Option<i32>,
+    pub(crate) forked_from_region_id: Option<Uuid>,
+    pub(crate) resumes_from_index: Option<i32>,
 }
 
 /// `load_region_ancestry` (`models/dynamic_region.py:520-544`): parents and forks in batches.
-async fn load_region_ancestry(
+pub(crate) async fn load_region_ancestry(
     conn: &mut PgConnection,
     dag_id: &str,
     run_id: &str,
@@ -128,7 +128,7 @@ fn physical_coordinate(
 }
 
 /// `loop_position` (`models/dynamic_region.py:546-571`): the loop's fork family root and iteration.
-fn loop_position(
+pub(crate) fn loop_position(
     regions: &HashMap<Uuid, Region>,
     mut coordinate_id: Uuid,
     mut index: i32,
@@ -185,26 +185,26 @@ fn trajectory(regions: &HashMap<Uuid, Region>, mut id: Uuid) -> Result<u64, Exec
 }
 
 /// One pinned Dag: the serialized document with its `dag` root.
-struct PinnedDag {
+pub(crate) struct PinnedDag {
     root: Value,
 }
 
 impl PinnedDag {
     /// `SerializedDAG.get_task`: the task's serialized `__var`, None when the task is gone.
-    fn task(&self, task_id: &str) -> Option<&Value> {
+    pub(crate) fn task(&self, task_id: &str) -> Option<&Value> {
         self.root.get("tasks")?.as_array()?.iter().find_map(|task| {
             let var = task.get("__var")?;
             (var.get("task_id")?.as_str()? == task_id).then_some(var)
         })
     }
 
-    fn group(&self) -> Option<&Value> {
+    pub(crate) fn group(&self) -> Option<&Value> {
         self.root.get("task_group")
     }
 }
 
 /// `get_needs_expansion`: a mapped operator or a task in a mapped task group.
-fn needs_expansion(task: &Value) -> bool {
+pub(crate) fn needs_expansion(task: &Value) -> bool {
     let flag = |key: &str| task.get(key).and_then(Value::as_bool) == Some(true);
     flag("_is_mapped") || flag("_needs_expansion")
 }
@@ -228,24 +228,21 @@ fn pinned_missing(dag_id: &str, run_id: &str) -> ExecutionError {
     internal(format!("Pinned Dag for {dag_id}/{run_id} not found"))
 }
 
-/// Loads `serialized_dag` by the task instance's pinned version, never the latest.
+/// The parsed Dag of one version, from the bounded `(dag_version_id, dag_hash)` cache.
 ///
-/// The Dag document is cached by `(dag_version_id, dag_hash)`: the hash is read first and the
-/// document only on a miss, so a mapped task's 500 runs parse it once.
-async fn load_pinned_dag(
+/// The hash is read first and the document only on a miss, so a mapped task's 500 runs parse it
+/// once. A version can be rewritten in place, so the version id alone is not a safe key.
+pub(crate) async fn cached_dag(
     conn: &mut PgConnection,
-    coordinates: &Coordinates,
-) -> Result<Arc<PinnedDag>, ExecutionError> {
-    let Some(version) = coordinates.dag_version_id else {
-        return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
-    };
+    version: Uuid,
+) -> Result<Option<Arc<PinnedDag>>, ExecutionError> {
     let hash: Option<String> =
         sqlx::query_scalar("select dag_hash from serialized_dag where dag_version_id = $1")
             .bind(version)
             .fetch_optional(&mut *conn)
             .await?;
     let Some(hash) = hash else {
-        return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
+        return Ok(None);
     };
     if let Some(cached) = dag_cache()
         .lock()
@@ -253,12 +250,7 @@ async fn load_pinned_dag(
         .iter()
         .find(|entry| entry.version == version && entry.hash == hash)
     {
-        if cached.dag.root.get("dag_id").and_then(Value::as_str)
-            != Some(coordinates.dag_id.as_str())
-        {
-            return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
-        }
-        return Ok(cached.dag.clone());
+        return Ok(Some(cached.dag.clone()));
     }
     let row =
         sqlx::query("select data, data_compressed from serialized_dag where dag_version_id = $1")
@@ -266,7 +258,7 @@ async fn load_pinned_dag(
             .fetch_optional(&mut *conn)
             .await?;
     let Some(row) = row else {
-        return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
+        return Ok(None);
     };
     let data: Option<Value> = row.try_get("data")?;
     let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
@@ -275,16 +267,12 @@ async fn load_pinned_dag(
         None => match compressed {
             Some(blob) => airflow_db::decode_compressed_payload(&blob)
                 .map_err(|err| internal(format!("cannot decode the pinned Dag: {err}")))?,
-            None => return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id)),
+            None => return Ok(None),
         },
     };
-    let root = document
-        .get("dag")
-        .cloned()
-        .ok_or_else(|| pinned_missing(&coordinates.dag_id, &coordinates.run_id))?;
-    if root.get("dag_id").and_then(Value::as_str) != Some(coordinates.dag_id.as_str()) {
-        return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
-    }
+    let Some(root) = document.get("dag").cloned() else {
+        return Ok(None);
+    };
     let dag = Arc::new(PinnedDag { root });
     let mut cache = dag_cache()
         .lock()
@@ -295,18 +283,35 @@ async fn load_pinned_dag(
         dag: dag.clone(),
     });
     cache.truncate(DAG_CACHE_SIZE);
+    Ok(Some(dag))
+}
+
+/// Loads `serialized_dag` by the task instance's pinned version, never the latest.
+async fn load_pinned_dag(
+    conn: &mut PgConnection,
+    coordinates: &Coordinates,
+) -> Result<Arc<PinnedDag>, ExecutionError> {
+    let Some(version) = coordinates.dag_version_id else {
+        return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
+    };
+    let dag = cached_dag(conn, version)
+        .await?
+        .ok_or_else(|| pinned_missing(&coordinates.dag_id, &coordinates.run_id))?;
+    if dag.root.get("dag_id").and_then(Value::as_str) != Some(coordinates.dag_id.as_str()) {
+        return Err(pinned_missing(&coordinates.dag_id, &coordinates.run_id));
+    }
     Ok(dag)
 }
 
 /// `child_group` (`serialization/definitions/taskgroup.py:82-90`): a group id prefixed by its
 /// parent's when both set `prefix_group_id`.
-struct Group {
-    id: Option<String>,
-    raw: bool,
-    prefix: bool,
+pub(crate) struct Group {
+    pub(crate) id: Option<String>,
+    pub(crate) raw: bool,
+    pub(crate) prefix: bool,
 }
 
-fn child_group(group: &Value, parent: Option<&Group>) -> Group {
+pub(crate) fn child_group(group: &Value, parent: Option<&Group>) -> Group {
     let raw = group.get("_group_id").and_then(Value::as_str);
     let id = raw.map(|raw| match parent {
         Some(parent) if parent.raw && parent.prefix => parent
@@ -326,7 +331,7 @@ fn child_group(group: &Value, parent: Option<&Group>) -> Group {
 }
 
 /// `enclosing_loop` (`task_coordinates.py:86-93`): the innermost loop group holding the task.
-fn enclosing_loop(dag: &PinnedDag, task_id: &str) -> Option<(String, Value)> {
+pub(crate) fn enclosing_loop(dag: &PinnedDag, task_id: &str) -> Option<(String, Value)> {
     fn find(
         group: &Value,
         parent: Option<&Group>,
