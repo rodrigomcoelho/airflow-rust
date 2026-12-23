@@ -1331,6 +1331,11 @@ def parse_args():
         default=None,
         help="combine partial per-stack result JSON files into one result and markdown table",
     )
+    parser.add_argument(
+        "--keep-work",
+        action="store_true",
+        help="keep the work directory (generated Dags and per-service logs) after the run",
+    )
     return parser.parse_args()
 
 
@@ -1516,6 +1521,18 @@ def main() -> int:
             if env_file.exists():
                 full_env = os.environ.copy()
                 full_env["ENV_FILE_PATH"] = str(env_file)
+                if args.keep_work:
+                    for service in ("airflow-dag-processor", "airflow-scheduler"):
+                        try:
+                            logs = run_capture(
+                                compose_cmd(project, stack, env_file)
+                                + ["logs", "--no-color", service],
+                                timeout=120,
+                                check=False,
+                            )
+                            (work_root / stack / f"{service}.log").write_text(logs)
+                        except Exception:
+                            pass
                 try:
                     subprocess.run(
                         compose_cmd(project, stack, env_file)
@@ -1533,7 +1550,10 @@ def main() -> int:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-        shutil.rmtree(work_root, ignore_errors=True)
+        if args.keep_work:
+            print(f"Kept work directory: {work_root}", flush=True)
+        else:
+            shutil.rmtree(work_root, ignore_errors=True)
 
 
 if __name__ == "__main__":

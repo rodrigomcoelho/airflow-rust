@@ -38,7 +38,11 @@ jobs:
   meta:
     name: Resolve tags and labels
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      light: ${{ steps.light.outputs.light }}
       push: ${{ steps.meta.outputs.push }}
       tags: ${{ steps.meta.outputs.tags }}
       version: ${{ steps.meta.outputs.version }}
@@ -50,6 +54,15 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 2
+
+      # Documentation and harness scripts are not in the image: no build and no image test.
+      - name: Detect a light change
+        id: light
+        # A release build may check out an older tag, which does not have this action.
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/light-change
+        with:
+          workflow: image.yml
 
       # The UI parity paths filter: a pull request compares its merge commit with the base, a push
       # with the previous head; anything else (or an unknown base) runs the parity jobs.
@@ -120,7 +133,7 @@ jobs:
   ui:
     name: Build the UI bundle
     needs: meta
-    if: needs.meta.outputs.push != 'true'
+    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -177,7 +190,7 @@ jobs:
   server:
     name: Build the server binaries (linux/${{ matrix.arch }})
     needs: meta
-    if: needs.meta.outputs.push != 'true'
+    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -357,7 +370,7 @@ jobs:
   quickstart:
     name: Quick start
     needs: meta
-    if: needs.meta.outputs.push != 'true'
+    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true'
     uses: ./.github/workflows/quickstart.yml
     permissions:
       contents: read
@@ -369,7 +382,7 @@ jobs:
   ui-parity:
     name: UI parity
     needs: meta
-    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.ui_parity == 'true'
+    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true' && needs.meta.outputs.ui_parity == 'true'
     uses: ./.github/workflows/ui-parity.yml
     permissions:
       contents: read

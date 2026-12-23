@@ -23,7 +23,7 @@ Python fallback api-server set), the Rust stack starts Python in these places:
 | Python entry point | When | Default deployment? | Split |
 |---|---|---|---:|
 | Fallback Python api-server (`Original::start`) | Always at api-server startup, one long-lived process | **Yes, always** | I (U only if child env is unset) |
-| dag-processor child (`dagproc_child.py`) | Every dagproc loop: bundles, discovery; plus parse, next-runs for plugin timetables only and callbacks when due | **Yes** (pre-D1 baseline: 5 fresh interpreters per idle loop on the seeded 4-bundle corpus; **D1 moved** to a warm pool: 0 new interpreters per steady idle loop; **D2 moved** discovery to a cached Rust walk and bundles into a `refresh_interval` cache, so the idle path calls no Python `--discover`; **D3/B moved** ZIP archives to the Rust walk and custom importer/bundle listings to fork-isolated requests; built-in importers spawn no Python for discovery) | U import/plugin timetables/callbacks; rest I (built-in `next_dagrun*` moved to Rust, D4; `DagSerialization.to_dict` moved to Rust, D5, with `RUST_DAGPROC_SERIALIZER=python` kill switch; discovery/staleness/change detection moved to Rust, D2; ZIP discovery and configured-importer listing moved in D3/B; bundle specs remain until D3/A) |
+| dag-processor child (`dagproc_child.py`) | Every dagproc loop: bundles, discovery; plus parse, next-runs for plugin timetables only and callbacks when due | **Yes** (pre-D1 baseline: 5 fresh interpreters per idle loop on the seeded 4-bundle corpus; **D1 moved** to a warm pool: 0 new interpreters per steady idle loop; **D2 moved** discovery to a cached Rust walk and bundles into a `refresh_interval` cache, so the idle path calls no Python `--discover`; **D3/B moved** ZIP archives to the Rust walk and custom importer/bundle listings to fork-isolated requests; built-in importers spawn no Python for discovery; **D6 moved** per-file parse results from workdir JSON files to framed pool replies over one shared queue) | U import/plugin timetables/callbacks; rest I (built-in `next_dagrun*` moved to Rust, D4; `DagSerialization.to_dict` moved to Rust, D5, with `RUST_DAGPROC_SERIALIZER=python` kill switch; discovery/staleness/change detection moved to Rust, D2; ZIP discovery and configured-importer listing moved in D3/B; bundle specs remain until D3/A) |
 | Worker task child (`worker_zygote.py` + task runner) | One shared warm zygote per worker (Airflow imported, no user code; Linux fork per task, idle shutdown), driven by the Rust supervisor | **Yes per worker** | U Dag import/operator/callback (task-runner child); Rust supervisor glue done (W2), task-runner internals I (W3-W4b) |
 | Triggerer runner (`triggerer_runner.py`) | One long-lived runner per triggerer, many triggers per asyncio loop | **Yes, one interpreter per runner for many deferred triggers** | U trigger class/`run()`/`cleanup()`/`on_kill()`/callback; decrypt/event protocol/task-end/timeout/cancel reasons/assignment moved to Rust; minimal serde payload shim I |
 | Metadata child (`metadata_child.py`) | One snapshot process at API-server startup, plus a short-lived hook child per connection test | **Yes** (one startup snapshot; hook child only for connection tests) | U plugin/provider code and hooks; DTO/validation/masking/pagination/cache moved to Rust (F2) |
@@ -199,6 +199,23 @@ inclusion. Pool workers preload the parse modules once. The spawn table and line
 references above describe the pre-D1 baseline.
 
 **D3/B update (2026-12-22) — moved ZIP archives and configured Dag importers.** `airflow-bundle::Discovery` now applies the 3.4.1 `ZipImporter` rules to `.zip` archives: archive `.airflowignore`/stat/hash change detection, member traversal/`__MACOSX`/`__pycache__` filtering, `.py`/`.pyc` pairing, safe-mode sniff capped at 4 MiB per member (a member reaching the cap is kept for the parse child's full safe-mode check), and member definition locations kept live so their Dags are not marked stale. A corrupt directory, unsupported compression method or encrypted member keeps the archive listed and the parse child records one import error for that file (never a bundle/process failure); an archive that cannot be opened or whose directory cannot be read keeps the definitions from its previous cached listing, so a ZIP caught mid-copy does not stale member Dags or drop their asset references. `dagproc_child.py` `parse()` now returns `parsed_definitions` plus per-Dag `source_code`/`language`; Rust persists each Dag's own `fileloc`/`relative_fileloc`, `dag_code.language`/source and per-filename `import_error` rows. Its 2 s Docker bind-mount open retry only retries transient errors (`ENOENT`/`ESTALE`/`EIO`), not permission or directory errors. Bundles whose `[dag_processor] dag_importer_configs`, per-bundle `importers` (or `[sdk] coordinators`) can differ from the built-in importers are listed by Python through `DagImporterRegistry.from_config` in a fork-isolated timeout-bounded pool request (precedence: defaults → coordinators → global configs → bundle `importers`), while Rust stats the listed files and keeps change detection; the listing is cached for `refresh_interval` and a listing error, timeout or downed pool keeps that bundle's previous inventory and Dags without stale marking. Custom `might_contain_dag_callable` also uses that registry listing so archive members honour it; the default built-in-importer path spawns no Python for discovery. Remaining in D3/A: native bundle specs (`bundles()`), example roots, and removing the child `--bundles`/`--discover` default paths.
+
+**D6 update (2026-12-22) — streaming parse over one shared queue.** The parse path no longer
+writes per-file result JSON into the work directory and reads it back: a `parse`/`priority`
+request in `dagproc_child.py --pool` names ONE file, the parent forwards the forked child's
+payload byte-for-byte from a pipe (no second JSON parse), and the Rust manager reads that framed
+reply, serializes and persists the file while the other slots keep parsing. One queue feeds
+every `parsing_processes` slot, so a free slot takes the next file and a slow file only occupies
+its own slot instead of a fixed shard; a priority request that arrives mid-batch is claimed from
+its NOTIFY and goes in front of that queue. A worker-level failure restarts the slot and retries
+its file once (only a second failure leaves an import error, and a worker that cannot start
+writes nothing), while one file's write error is logged and never stops the others. Next runs are
+computed when the file is written (the document is then dropped, so memory follows the slots, and
+a duplicate dag_id keeps the next run of the file written last) and written in one set-based
+statement with the rows locked in `dag_id` order. Each file still runs in its own `fork()` child
+with its own `dag_file_processor_timeout` (a timed-out child is killed and its file keeps the
+reference `DagBag import timeout` import error), one transaction per file, warm-pool recycling,
+and the manifest `--out-dir` mode remains for standalone callers.
 
 **What it does, line-referenced.**
 
@@ -419,9 +436,11 @@ with `RUST_WORKER_PYTHON` set (compose line 51: `python3.13`) it runs `python -c
 The triggerer keeps **one long-lived runner** hosting every trigger it owns on one asyncio loop;
 the script is embedded with `include_str!`, and `spawn_runner()` runs `python -c <RUNNER>`. Commands
 are JSON lines on the runner stdin (`start` with the job id and `on_kill_timeout`, `create` with the
-decrypted kwargs and the `trigger_timeout` deadline, `cancel` with reason `user`/`release`/
-`timeout`/`shutdown`, `shutdown`); records are JSON lines on stdout (`heartbeat`, `event` with the
-yielded MRO/payload/state, `callback`, `failed` with the traceback, `finished`). `kwargs` is the
+decrypted kwargs, the `trigger_timeout` deadline, the `TaskInstance` model and, for a
+`start_from_trigger` task, the serialized Dag/DagRun, `cancel` with reason `user`/`release`/
+`timeout`/`shutdown`, `response` to an SDK request, `shutdown`); records are JSON lines on stdout
+(`heartbeat`, `event` with the yielded MRO/payload/state, `callback`, `failed` with the traceback,
+`finished`, `request` with an id and the SDK message body). `kwargs` is the
 plaintext JSON object decrypted/JSON-decoded in Rust; the stored row never reaches the runner. No
 Python process runs when there are no triggers. The runner exits on stdin EOF, is killed when its
 loop goes silent past `[triggerer] runner_health_check_threshold`, and is recycled after
@@ -445,6 +464,22 @@ trigger rows (`triggerer_id = NULL`) so any triggerer, itself included, reassign
   skips it, and `release`/`shutdown` drop the trigger silently. The Rust side owns assignment,
   `trigger_timeout` deadlines (proactive cancel), event/state writes, the runner health check and
   the job heartbeat.
+- **Moved in TR2 (trigger context and SDK bridge):** the runner builds the runtime task instance
+  from the `TaskInstance` model (and the serialized Dag/DagRun for `start_from_trigger`), renders
+  the trigger's template fields from that context, and installs `SUPERVISOR_COMMS`. Each SDK call
+  is an id-tagged `request` frame; `crates/airflow-triggerer/src/requests.rs` answers it from the
+  metadata database in its own Tokio task (Variable/Connection through the execution secrets
+  chain, XCom/task-state/dag-run through the execution port, asset state through the asset state
+  store). Sync calls yield through greenback when they run on the loop, async calls await a
+  future. `MaskSecret` is handled in the runner where logs are printed, and returned secrets are
+  masked there too.
+- **Moved in TR2 (event handling):** a `BaseTaskEndEvent` is routed in Rust: retry eligibility
+  from the serialized task, the shared retry successor, one `TaskCallbackRequest` callback row,
+  XCom push and `set_state` (start/end/duration) on the locked current attempt. A generic event
+  keeps the stored `next_kwargs` encoding (serde or legacy `{"__type": "dict"}`), and an
+  undecodable, encrypted or non-object payload fails the task through `__fail__` with a
+  traceback instead of leaving it deferred. The runner only reports the event's state, XComs and
+  legacy-encoded payload.
 
 **(U) User code.**
 
@@ -1078,3 +1113,10 @@ until its blocking conditions in this phase have landed.
 | `fail_fast` / `max_consecutive_failed_dag_runs` | pendente (PR3) |
 | Expansão de mapped tasks, `_revise_map_indexes_if_mapped` | pendente (SC2+); instâncias já expandidas são lidas |
 | `_set_exceeds_max_active_runs` no timeout | pendente; o run falha e as TIs não terminadas viram `skipped` |
+
+## EXS: Execution API task state store (2026-12-23)
+
+| Item | Today |
+|---|---|
+| `[state_store] clear_on_success` with a custom `[state_store] backend` | The custom backend is user code (U) and owns its storage: the Rust `PATCH /state` does not delete `task_state_store` rows for it and logs one warning. The default metastore backend clears the attempt's rows. |
+| `[state_store] clear_on_success` with the metastore backend | Rust: the delete runs in the state update's transaction (`routes/task_instances.py:763-784`) |
