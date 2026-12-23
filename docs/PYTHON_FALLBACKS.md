@@ -206,11 +206,16 @@ request in `dagproc_child.py --pool` names ONE file, the parent forwards the for
 payload byte-for-byte from a pipe (no second JSON parse), and the Rust manager reads that framed
 reply, serializes and persists the file while the other slots keep parsing. One queue feeds
 every `parsing_processes` slot, so a free slot takes the next file and a slow file only occupies
-its own slot instead of a fixed shard. Each file still runs in its own `fork()` child with its
-own `dag_file_processor_timeout` (a timed-out child is killed and its file keeps the reference
-`DagBag import timeout` import error), one transaction per file, warm-pool recycling, and the
-manifest `--out-dir` mode remains for standalone callers. `next_run_rows` now reads only the
-batch's Dag ids and a batch's next runs are written in one set-based statement.
+its own slot instead of a fixed shard; a priority request that arrives mid-batch is claimed from
+its NOTIFY and goes in front of that queue. A worker-level failure restarts the slot and retries
+its file once (only a second failure leaves an import error, and a worker that cannot start
+writes nothing), while one file's write error is logged and never stops the others. Next runs are
+computed when the file is written (the document is then dropped, so memory follows the slots, and
+a duplicate dag_id keeps the next run of the file written last) and written in one set-based
+statement with the rows locked in `dag_id` order. Each file still runs in its own `fork()` child
+with its own `dag_file_processor_timeout` (a timed-out child is killed and its file keeps the
+reference `DagBag import timeout` import error), one transaction per file, warm-pool recycling,
+and the manifest `--out-dir` mode remains for standalone callers.
 
 **What it does, line-referenced.**
 
