@@ -326,6 +326,8 @@ compare_runs() {
   fi
 }
 reset_fixture
+psql_q "insert into asset_event (asset_id, extra, \"timestamp\")
+        select id, '{}'::json, now() from asset where name = 'harness_shared'" >/dev/null
 psql_q "insert into dagrun_asset_event (dag_run_id, event_id)
         select dr.id, e.id from dag_run dr, asset_event e
          where dr.dag_id = 'canary' and dr.run_id = '$RUN'" >/dev/null
