@@ -24,7 +24,7 @@ cleanup() {
   kill_own "target/debug/airflow-scheduler"
   kill_own "target/debug/airflow-execution"
   rm -f dags/worker_queues.py
-  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-worker airflow-dag-processor >/dev/null 2>&1 || true
   rm -rf "$HOME_DIR"
 }
 trap cleanup EXIT
@@ -177,6 +177,9 @@ grep -q "slot(s) on sc1_queue_cfg" /tmp/worker-queues-env.log || {
 # 5. The published workload carries the run's bundle version and manifest, never the Dag row's:
 #    a pinned run ships its created version's version_data, an unpinned one ships null.
 kill_own "target/debug/airflow-scheduler"
+# The dag processor keeps parsing in the reference stack: write_dag refreshes the bundle
+# metadata of an unchanged Dag in place, which would undo the pin below. Cleanup starts it.
+$COMPOSE stop airflow-dag-processor >/dev/null 2>&1 || true
 sleep 1
 VERSION_ID=$(psql_q "select v.id from dag_version v where v.dag_id = 'worker_queues' order by v.version_number desc limit 1")
 psql_q "update dag_version set bundle_version = 'pinned-v', version_data = '{\"files\": [\"queues.py\"]}'::json where id = '$VERSION_ID'::uuid" >/dev/null
@@ -184,6 +187,12 @@ submit worker_queues bundle_pinned 2026-11-21T00:00:00Z
 submit worker_queues bundle_unpinned 2026-11-22T00:00:00Z
 psql_q "update dag_run set bundle_version = 'pinned-v' where dag_id = 'worker_queues' and run_id = 'bundle_pinned'" >/dev/null
 psql_q "update dag_run set bundle_version = null where dag_id = 'worker_queues' and run_id = 'bundle_unpinned'" >/dev/null
+# A rewritten version row would make the failure below say why, not only that a value is None.
+PINNED_VERSION=$(psql_q "select created_dag_version_id from dag_run where dag_id = 'worker_queues' and run_id = 'bundle_pinned'")
+[ "$PINNED_VERSION" = "$VERSION_ID" ] || {
+  echo "bundle_pinned was created on version '$PINNED_VERSION', not the pinned '$VERSION_ID'" >&2
+  exit 1
+}
 redis_cli DEL sc1_queue_a >/dev/null
 (sh scripts/run-rust-scheduler.sh > /tmp/worker-queues-bundle.log 2>&1 &)
 for _ in $(seq 1 90); do
