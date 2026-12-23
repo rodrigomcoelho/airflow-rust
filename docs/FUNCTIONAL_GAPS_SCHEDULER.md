@@ -32,7 +32,7 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 | `schedule_tis`: write by id with a state CAS (one query per TI, no chunk) | `DR:2687-2800` | ported (SC1) | DB test (`AIRFLOW_SCHEDULER_DSN`) |
 | `EmptyOperator` fast path (success directly, no worker) | `DR:2796-2810` | ported (SC1) | unit + harness |
 | `start_from_trigger` | `DR:2719-2760`, `TI:2688` | fallback with a warning: the task stays queued to the worker | no own gate (warning in `dag_warning`) |
-| `fail_fast` / `max_consecutive_failed_dag_runs` | `DR:1440-1470` | pending (PR3); `fail_fast` writes a warning until then | DB test (`AIRFLOW_SCHEDULER_DSN`) |
+| `fail_fast` / `max_consecutive_failed_dag_runs` | `DR:1440-1470` | `max_consecutive` ported: a task-failure run pauses the Dag after N failed runs (`auto_pause.rs`); `fail_fast` writes a warning until PR3 | DB test (`AIRFLOW_SCHEDULER_DSN`), `scheduler/auto-pause` |
 | `_are_premature_tis` | `DR:1867-1884` | ported on the common path: retry, reschedule and live states count as runnable | `core-state.sh` |
 | `expansion` of mapped tasks / regions / loops | `DR:1755-1850` | out of v1 (ADR-031/032) | documented refusal |
 | Dag and task callbacks | `DR:1607-1650`, `SJR:4120-4170` | ported | `harness/scheduler/callbacks.sh`, `task-callbacks.sh` |
@@ -44,7 +44,7 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 | asset-triggered runs: readiness of the queued events, `_create_dag_runs_asset_triggered`, consumed `dagrun_asset_event`, backlog requeue | `models/dag.py:720-863`, `SJR:3012-3158` | ported (SC4); partitioned asset Dags wait for the partitioned path (a later PR) | `harness/scheduler/asset-runs.sh` |
 | asset-gated scheduled runs (`AssetAndTimeSchedule`): re-evaluation under the queued-row locks, consumed events | `SJR:2819-2871,2887-3010` | ported (SC4) | `harness/scheduler/asset-runs.sh` |
 | `_update_asset_orphanage` (`asset_active`, name/URI conflicts, `dag_warning`, state-store cleanup) | `SJR:4284-4430` | ported (SC4) | `harness/scheduler/asset-runs.sh` |
-| statsd metrics (`dagrun.*`, `scheduler.*`) | `SJR:1955-2015` | out of v1 | named diff |
+| statsd metrics (`dagrun.*`, `scheduler.*`, `dag.auto_paused`) | `SJR:1955-2015`, `DR:1079` | out of v1 | named diff |
 | backfill, partitions, deadlines, HITL, multi-team | various | partial / out of v1 | docs/MAP.md |
 
 Asset run creation keeps 3.4.1's single transaction per scheduler pass (the `dag` rows stay

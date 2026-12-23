@@ -471,7 +471,7 @@ impl TemporalMapper {
             Some(value) => value,
             None => {
                 return error(format!(
-                    "time data {key:?} does not match format {:?}",
+                    "time data '{key}' does not match format '{}'",
                     self.input_format
                 ));
             }
@@ -527,7 +527,7 @@ impl TemporalMapper {
             Some(fields) => fields,
             None => {
                 return error(format!(
-                    "could not parse {downstream_key:?} with output_format {:?}",
+                    "time data '{downstream_key}' does not match format '{}'",
                     self.output_format
                 ));
             }
