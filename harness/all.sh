@@ -326,6 +326,7 @@ step "dagproc/bundles" sh harness/dagproc/bundles.sh
 step "dagproc/discovery" sh harness/dagproc/discovery.sh
 step "dagproc/discovery-gap" sh harness/dagproc/discovery_gap.sh
 step "dagproc/write" sh harness/dagproc/write.sh
+step "dagproc/watchers" sh harness/dagproc/watchers.sh
 step "dagproc/daemon" sh harness/dagproc/daemon.sh
 callbacks_ab() {
   sh harness/dagproc/callbacks.sh original > /tmp/suite-callbacks-original.txt &&
@@ -377,6 +378,7 @@ step "execution/state-store" sh harness/execution/state-store.sh
 step "execution/asset-state-store" sh harness/execution/asset-state-store.sh
 step "execution/assets" sh harness/execution/assets.sh
 step "execution/asset-events" sh harness/execution/asset-events.sh
+step "execution/asset-changes" sh harness/execution/asset-changes.sh
 step "execution/dag-runs" sh harness/execution/dag-runs.sh
 step "execution/reschedules" sh harness/execution/reschedules.sh
 step "execution/supervisor-states" sh harness/execution/supervisor-states.sh
@@ -435,6 +437,7 @@ step "worker/bridge" sh harness/worker/bridge.sh
 step "worker/secrets" sh harness/worker/secrets.sh
 step "worker/hardening" sh harness/worker/hardening.sh
 step "worker/queues" sh harness/worker/queues.sh
+step "worker/warm_shutdown" sh harness/worker/warm_shutdown.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
@@ -442,6 +445,7 @@ step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
 step "scheduler/reschedule" reschedule_ab
+step "scheduler/asset-runs" sh harness/scheduler/asset-runs.sh
 step "triggerer/deadline-callback" sh scripts/deadline_trigger_probe.sh
 step "scheduler/executor-callback" sh scripts/executor_trigger_probe.sh
 step "canary/all-native" all_native

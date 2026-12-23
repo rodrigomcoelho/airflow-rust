@@ -138,6 +138,8 @@ pub struct DagFacts {
     pub catchup: bool,
     /// `fail_fast`: the reference stops the run at the first failed task (PR3 here).
     pub fail_fast: bool,
+    /// Asset scheduling facts from the serialized timetable (triggered, gated, condition).
+    pub assets: crate::assets::AssetSchedule,
 }
 
 impl DagFacts {
@@ -183,6 +185,7 @@ impl DagFacts {
                 .get("fail_fast")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            assets: crate::assets::AssetSchedule::from_dag(dag),
         };
         facts.leaves = facts.effective_leaves();
         facts.setup_ancestors = facts

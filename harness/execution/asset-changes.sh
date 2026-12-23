@@ -110,7 +110,7 @@ reset_fixture() {
           delete from asset_alias_asset where alias_id = 990003;
           delete from asset where (name like 'harness%' or uri like 's3://harness/%')
             and id not in (990001, 990002, 990004, 990005);
-          delete from log where event in ('missing partition key', 'failed to map partition_key', 'partition fan-out exceeded');
+          delete from log where event in ('missing partition key', 'failed to map partition_key', 'partition fan-out exceeded', 'unsupported partition mapper');
           update dag_run set partition_key = null, partition_date = null where dag_id = 'canary' and run_id = '$RUN';
           update task_instance
              set state = 'running', end_date = null, duration = null, next_method = null,
@@ -144,7 +144,7 @@ dump() {
             from partitioned_asset_key_log k join asset a on a.id = k.asset_id
           union all
           select 'log', event, '', '', '', '', '', '', ''
-            from log where event in ('missing partition key', 'failed to map partition_key', 'partition fan-out exceeded')
+            from log where event in ('missing partition key', 'failed to map partition_key', 'partition fan-out exceeded', 'unsupported partition mapper')
           union all
           select 'ti', state, coalesce(to_char(end_date, 'YYYY-MM-DD'), '-'), '', '', '', '', '', ''
             from task_instance where id = '$TI'
@@ -307,6 +307,108 @@ if [ "$consumed_reference" != "$consumed_native" ]; then
   echo "  native    $consumed_native" >&2
   fail=1
 fi
+
+# --- Partition mappers of the event path -------------------------------------
+# Every built-in mapper of 3.4.1 maps the event through airflow-assets/src/mappers.rs. The
+# partitioned Dag's serialized timetable is rewritten for each case; the reference and the
+# native API read the same row, so the A/B covers the whole `_queue_partitioned_dags` write.
+# The values are exactly `encode_partition_mapper(...)` of 3.4.1 (every field the reference
+# deserializer requires, not just the ones the port defaults).
+IDENTITY_MAPPER='{"__type":"airflow.partition_mappers.identity.IdentityMapper","__var":{}}'
+FANOUT_MAPPER='{"__type":"airflow.partition_mappers.temporal.FanOutMapper","__var":{"upstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfWeekMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d (W%V)"}},"window":{"__type":"airflow.partition_mappers.window.WeekWindow","__var":{"direction":"forward"}},"downstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}}}}'
+CAPPED_MAPPER='{"__type":"airflow.partition_mappers.temporal.FanOutMapper","__var":{"upstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfWeekMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d (W%V)"}},"window":{"__type":"airflow.partition_mappers.window.WeekWindow","__var":{"direction":"forward"}},"downstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}},"max_downstream_keys":3}}'
+ROLLUP_MAPPER='{"__type":"airflow.partition_mappers.base.RollupMapper","__var":{"upstream_mapper":{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}},"window":{"__type":"airflow.partition_mappers.window.DayWindow","__var":{"direction":"forward"}},"wait_policy":{"__type":"airflow.partition_mappers.wait_policy.WaitForAll","__var":{}}}}'
+PRODUCT_MAPPER='{"__type":"airflow.partition_mappers.product.ProductMapper","__var":{"delimiter":"|","mappers":[{"__type":"airflow.partition_mappers.identity.IdentityMapper","__var":{}},{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}}]}}'
+CHAIN_MAPPER='{"__type":"airflow.partition_mappers.chain.ChainMapper","__var":{"mappers":[{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}},{"__type":"airflow.partition_mappers.temporal.StartOfMonthMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%d","output_format":"%Y-%m"}}]}}'
+ALLOWED_MAPPER='{"__type":"airflow.partition_mappers.allowed_key.AllowedKeyMapper","__var":{"allowed_keys":["us","eu"]}}'
+# 3.4.1 maps this one (%b is a valid strftime directive); the port records the event, queues
+# the other consumers and leaves one `unsupported partition mapper` row instead.
+DIRECTIVE_MAPPER='{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%b-%d"}}'
+DAY_MAPPER='{"__type":"airflow.partition_mappers.temporal.StartOfDayMapper","__var":{"timezone":"UTC","input_format":"%Y-%m-%dT%H:%M:%S","output_format":"%Y-%m-%d"}}'
+
+set_mapper() {
+  local dag="$1" mapper="$2" batch="$3"
+  psql_q "update serialized_dag
+             set data = jsonb_set(jsonb_set(data::jsonb,
+                   '{dag,timetable,__var,default_partition_mapper}', \$json\$$mapper\$json\$::jsonb),
+                   '{dag,timetable,__var,batch_asset_events}', '$batch'::jsonb)::json
+           where dag_id = '$dag'" >/dev/null
+}
+
+scenario_mapped() {
+  local label="$1" mapper="$2" batch="$3" body="$4" key="${5:-}" date="${6:-}"
+  set_mapper "$PARTITIONED_DAG" "$mapper" "$batch"
+  scenario "$label" "$body" "$key" "$date"
+}
+
+PLAIN_BODY="{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}"
+scenario_mapped "mapper fan-out" "$FANOUT_MAPPER" true "$PLAIN_BODY" "2026-01-05T00:00:00" "2026-01-05T00:00:00Z"
+scenario_mapped "mapper rollup" "$ROLLUP_MAPPER" true "$PLAIN_BODY" "2026-01-05T03:00:00" "2026-01-05T00:00:00Z"
+scenario_mapped "mapper product" "$PRODUCT_MAPPER" false "$PLAIN_BODY" "us|2026-01-05T03:00:00" "2026-01-05T00:00:00Z"
+scenario_mapped "mapper chain" "$CHAIN_MAPPER" false "$PLAIN_BODY" "2026-01-05T03:00:00" "2026-01-05T00:00:00Z"
+scenario_mapped "mapper above the cap" "$CAPPED_MAPPER" true "$PLAIN_BODY" "2026-01-05T00:00:00" "2026-01-05T00:00:00Z"
+scenario_mapped "mapper bad key" "$ALLOWED_MAPPER" true "$PLAIN_BODY" "br" ""
+scenario_mapped "mapper carries partition_date" "$IDENTITY_MAPPER" false "$PLAIN_BODY" "2026-01-05" "2026-01-05T00:00:00Z"
+scenario_mapped "mapper derives partition_date" "$DAY_MAPPER" false "$PLAIN_BODY" "2026-01-05T03:00:00" "2026-01-05T00:00:00Z"
+
+# Unsupported mapper next to a good consumer: 3.4.1 queues both Dags; the port records the
+# event, queues the good one and logs the unsupported one, so the two dumps differ exactly by
+# the reference's rows of the cloned Dag and the port's log row.
+clone_partitioned() {
+  local dag="$1"
+  psql_q "insert into dag
+            select (jsonb_populate_record(null::dag, to_jsonb(d) || '{\"dag_id\":\"$dag\"}')).*
+              from dag d where d.dag_id = '$PARTITIONED_DAG';
+          insert into dag_version (id, version_number, dag_id, bundle_name, created_at, last_updated)
+            values (gen_random_uuid(), 1, '$dag', 'dags-folder', now(), now());
+          insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash, dag_version_id)
+            select gen_random_uuid(), '$dag',
+                   jsonb_set(data::jsonb, '{dag,dag_id}', to_jsonb('$dag'::text))::json,
+                   now(), now(), dag_hash,
+                   (select id from dag_version where dag_id = '$dag')
+              from serialized_dag where dag_id = '$PARTITIONED_DAG';
+          insert into dag_schedule_asset_reference
+            (asset_id, dag_id, allow_producer_teams, allow_global_producers, created_at, updated_at)
+            values (990001, '$dag', '[]', true, now(), now());" >/dev/null
+}
+drop_cloned_partitioned() {
+  local dag="$1"
+  psql_q "delete from dag_schedule_asset_reference where dag_id = '$dag';
+          delete from serialized_dag where dag_id = '$dag';
+          delete from dag_version where dag_id = '$dag';
+          delete from dag where dag_id = '$dag';" >/dev/null
+}
+
+set_mapper "$PARTITIONED_DAG" "$IDENTITY_MAPPER" false
+clone_partitioned harness_unsupported
+set_mapper harness_unsupported "$DIRECTIVE_MAPPER" false
+reset_fixture
+set_partition "2026-01-05T00:00:00" "2026-01-05T00:00:00Z"
+unsupported_reference=$(patch "$BASE" "$PLAIN_BODY")
+unsupported_reference_rows=$(dump)
+reset_fixture
+set_partition "2026-01-05T00:00:00" "2026-01-05T00:00:00Z"
+unsupported_native=$(patch "$NATIVE" "$PLAIN_BODY")
+unsupported_native_rows=$(dump)
+drop_cloned_partitioned harness_unsupported
+if [ "$unsupported_reference" != "$unsupported_native" ]; then
+  echo "MISMATCH unsupported mapper response:" >&2
+  echo "  reference $unsupported_reference" >&2
+  echo "  native    $unsupported_native" >&2
+  fail=1
+fi
+if [ "$(printf '%s\n' "$unsupported_reference_rows" | grep -v harness_unsupported || true)" != \
+     "$(printf '%s\n' "$unsupported_native_rows" | grep -v 'unsupported partition mapper' || true)" ]; then
+  echo "MISMATCH unsupported mapper rows (outside the documented gap):" >&2
+  diff <(printf '%s\n' "$unsupported_reference_rows" | grep -v harness_unsupported || true) \
+       <(printf '%s\n' "$unsupported_native_rows" | grep -v 'unsupported partition mapper' || true) >&2 || true
+  fail=1
+fi
+if ! printf '%s\n' "$unsupported_native_rows" | grep -q 'unsupported partition mapper'; then
+  echo "MISMATCH unsupported mapper: the port wrote no log row" >&2
+  fail=1
+fi
+set_mapper "$PARTITIONED_DAG" "$IDENTITY_MAPPER" false
 
 # DagRun reads answer [] even with consumed events in the database: 3.4.1's
 # `safe_extract_from_orm` never lazy-loads the association (`routes/dag_runs.py:67-83`,

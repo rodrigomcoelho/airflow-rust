@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod assets;
 mod callback;
 pub mod dag_cache;
 pub mod deadlines;
