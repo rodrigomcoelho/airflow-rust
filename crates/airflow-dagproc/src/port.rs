@@ -942,7 +942,7 @@ impl DagProcessor {
                 let results = self
                     .manifest_round("callbacks", "callbacks", &manifest)
                     .await?;
-                for path in results {
+                for (_, path) in results {
                     let text = std::fs::read_to_string(&path)
                         .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
                     let result: Value =
@@ -1459,18 +1459,25 @@ impl DagProcessor {
             })
             .collect();
         let out = self.manifest_round(mode, mode, &manifest).await?;
-        let mut results = Vec::with_capacity(out.len());
-        for path in out {
+        // Each output carries the index of its manifest entry: the per-shard file names are
+        // numeric, so their directory order is not the manifest order ("10.json" < "2.json").
+        let mut results: Vec<Option<ParsedFile>> = due.iter().map(|_| None).collect();
+        for (index, path) in out {
             let text = std::fs::read_to_string(&path)
                 .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
             let result: ParsedFile =
                 serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
-            results.push(result);
+            if let Some(slot) = results.get_mut(index) {
+                *slot = Some(result);
+            }
         }
         // The Rust serializer owns the 3.4.1 document schema. An IR construct it does not know
         // falls back to the Python serializer for that Dag only, never failing the whole file.
         let mut fallback: Vec<(usize, Vec<String>, String)> = Vec::new();
         for (index, result) in results.iter_mut().enumerate() {
+            let Some(result) = result else {
+                continue;
+            };
             let mut failed = Vec::new();
             let mut reasons = Vec::new();
             for dag in &mut result.dags {
@@ -1507,7 +1514,10 @@ impl DagProcessor {
             let fallback_out = self
                 .manifest_round("fallback", "parse", &fallback_manifest)
                 .await?;
-            for ((index, failed_ids, reason), path) in fallback.iter().zip(fallback_out) {
+            for (position, path) in fallback_out {
+                let Some((index, failed_ids, reason)) = fallback.get(position) else {
+                    continue;
+                };
                 println!(
                     "airflow-dagproc: Python fallback for {}: {reason}",
                     failed_ids.join(", ")
@@ -1516,7 +1526,16 @@ impl DagProcessor {
                     .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
                 let fallback_result: ParsedFile =
                     serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
-                let result = &mut results[*index];
+                let Some(result) = results.get_mut(*index).and_then(Option::as_mut) else {
+                    continue;
+                };
+                let relative = result.relative.clone();
+                for (name, trace) in &fallback_result.import_errors {
+                    result
+                        .import_errors
+                        .entry(name.clone())
+                        .or_insert_with(|| trace.clone());
+                }
                 for dag_id in failed_ids {
                     if let Some(fallback_dag) = fallback_result
                         .dags
@@ -1528,18 +1547,19 @@ impl DagProcessor {
                             dag.data = fallback_dag.data.clone();
                         }
                     } else {
+                        // A Dag that disappears would leave no trace in the UI: keep an import
+                        // error for the file when the fallback cannot produce it either.
                         result.dags.retain(|dag| &dag.dag_id != dag_id);
+                        result.import_errors.entry(relative.clone()).or_insert_with(|| {
+                            format!(
+                                "Dag {dag_id} could not be serialized by the Python fallback: {reason}"
+                            )
+                        });
                     }
-                }
-                for (name, trace) in &fallback_result.import_errors {
-                    result
-                        .import_errors
-                        .entry(name.clone())
-                        .or_insert_with(|| trace.clone());
                 }
             }
         }
-        Ok(results)
+        Ok(results.into_iter().flatten().collect())
     }
 
     async fn persist(&mut self, result: &ParsedFile) -> Result<(), Error> {
@@ -1695,7 +1715,7 @@ impl DagProcessor {
         let out = self
             .manifest_round("next", "next-runs", &plugin_manifest)
             .await?;
-        for path in out {
+        for (_, path) in out {
             let text = std::fs::read_to_string(&path)
                 .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
             let payload: Value =
@@ -1715,13 +1735,13 @@ impl DagProcessor {
     }
 
     /// Write one manifest per pool slot into the workdir, run the shards concurrently, and
-    /// return their output files in the old per-index filename order.
+    /// return each output file with the manifest index it belongs to, sorted by that index.
     async fn manifest_round(
         &mut self,
         name: &str,
         mode: &str,
         manifest: &[Value],
-    ) -> Result<Vec<PathBuf>, Error> {
+    ) -> Result<Vec<(usize, PathBuf)>, Error> {
         if manifest.is_empty() {
             return Ok(Vec::new());
         }
@@ -1828,7 +1848,7 @@ impl DagProcessor {
         for plan in &plans {
             self.workers.after_request(plan.slot).await;
         }
-        let mut outputs: Vec<(String, PathBuf)> = Vec::new();
+        let mut outputs: Vec<(usize, PathBuf)> = Vec::new();
         for plan in &plans {
             let entries = std::fs::read_dir(&plan.host_out)
                 .map_err(|err| Error::Child(format!("{}: {err}", plan.host_out.display())))?;
@@ -1847,12 +1867,11 @@ impl DagProcessor {
                     .and_then(|stem| stem.to_str())
                     .and_then(|stem| stem.parse().ok())
                     .ok_or_else(|| Error::Child(format!("unexpected output {}", path.display())))?;
-                let global = plan.offset + local;
-                outputs.push((format!("{global}.json"), path));
+                outputs.push((plan.offset + local, path));
             }
         }
-        outputs.sort_by(|left, right| left.0.cmp(&right.0));
-        Ok(outputs.into_iter().map(|(_, path)| path).collect())
+        outputs.sort_by_key(|(index, _)| *index);
+        Ok(outputs)
     }
 
     /// One pass per loop; incremental passes chunk periodic work and wake on priority NOTIFY.
@@ -1998,6 +2017,125 @@ done
         std::fs::read_to_string(root.join("spawns"))
             .map(|text| text.lines().count())
             .unwrap_or(0)
+    }
+
+    /// Writes one result per manifest entry: entry 10 needs the Python fallback. The fallback
+    /// round writes a Dag for index 0 unless a `fallback-empty` marker sits next to the script.
+    const FAKE_PARSE_WORKER: &str = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"mode":"shutdown"'*) exit 0 ;;
+  esac
+  out=$(printf '%s\n' "$line" | sed -n 's/.*"out_dir":"\([^"]*\)".*/\1/p')
+  manifest=$(printf '%s\n' "$line" | sed -n 's/.*"manifest":"\([^"]*\)".*/\1/p')
+  mkdir -p "$out"
+  case "$manifest" in
+    */fallback/*)
+      if [ -e "$(dirname "$0")/fallback-empty" ]; then
+        printf '%s' '{"fileloc":"/b/f10.py","relative":"f10.py","bundle_name":"b","dags":[]}' > "$out/0.json"
+      else
+        printf '%s' '{"fileloc":"/b/f10.py","relative":"f10.py","bundle_name":"b","dags":[{"dag_id":"dag10","data":{"fallback":true}}]}' > "$out/0.json"
+      fi
+      ;;
+    *)
+      i=0
+      while [ "$i" -lt 12 ]; do
+        if [ "$i" -eq 10 ]; then
+          printf '%s' '{"fileloc":"/b/f10.py","relative":"f10.py","bundle_name":"b","dags":[{"dag_id":"dag10","ir":{"k":"bogus"}}]}' > "$out/$i.json"
+        else
+          printf '{"fileloc":"/b/f%s.py","relative":"f%s.py","bundle_name":"b","dags":[{"dag_id":"dag%s","data":{"n":%s}}]}' "$i" "$i" "$i" "$i" > "$out/$i.json"
+        fi
+        i=$((i + 1))
+      done
+      ;;
+  esac
+  printf '{"ok":true,"failures":0}\n'
+done
+"#;
+
+    fn parse_processor(root: &Path) -> DagProcessor {
+        let script = root.join("parse-worker.sh");
+        std::fs::write(&script, FAKE_PARSE_WORKER).expect("fake parse worker");
+        let mut config = config(
+            vec!["sh".to_string(), script.to_string_lossy().to_string()],
+            5.0,
+        );
+        config.workdir = root.to_string_lossy().to_string();
+        config.child_work = root.to_string_lossy().to_string();
+        let workers = WarmPool::new(&config);
+        let pool: &'static PgPool = Box::leak(Box::new(
+            PgPool::connect_lazy("postgres://localhost/airflow").expect("lazy pool"),
+        ));
+        DagProcessor {
+            pool,
+            job_id: 0,
+            config,
+            parsed: HashMap::new(),
+            heartbeat_task: None,
+            workers,
+            inventories: HashMap::new(),
+            inventory_roots: HashMap::new(),
+            python_listings: HashMap::new(),
+            listing_failures: HashMap::new(),
+            live_files: HashMap::new(),
+            scan_errors: HashMap::new(),
+            specs_failure: None,
+            specs: None,
+            specs_checked: None,
+            last_cleanup: None,
+            listener: None,
+        }
+    }
+
+    fn twelve_files() -> Vec<(String, String, String)> {
+        (0..12)
+            .map(|index| ("b".to_string(), "/b".to_string(), format!("f{index}.py")))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn fallback_uses_the_numeric_manifest_index() {
+        let root = scratch("fallback-order");
+        let mut processor = parse_processor(&root);
+        let parsed = processor
+            .parse_files(&twelve_files(), "parse")
+            .await
+            .expect("parse files");
+        assert_eq!(
+            parsed.len(),
+            12,
+            "{:?}",
+            parsed.iter().map(|r| &r.relative).collect::<Vec<_>>()
+        );
+        for (index, result) in parsed.iter().enumerate() {
+            assert_eq!(result.relative, format!("f{index}.py"));
+            if index == 10 {
+                assert_eq!(result.dags[0].data["fallback"], Value::Bool(true));
+            } else {
+                assert_eq!(result.dags[0].data["n"], json!(index));
+            }
+        }
+        processor.workers.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_dag_the_fallback_cannot_produce_leaves_an_import_error() {
+        let root = scratch("fallback-error");
+        std::fs::write(root.join("fallback-empty"), "").expect("marker");
+        let mut processor = parse_processor(&root);
+        let parsed = processor
+            .parse_files(&twelve_files(), "parse")
+            .await
+            .expect("parse files");
+        let result = parsed
+            .iter()
+            .find(|result| result.relative == "f10.py")
+            .expect("the file is still reported");
+        assert!(result.dags.is_empty());
+        assert!(result.import_errors.contains_key("f10.py"));
+        processor.workers.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `/tmp/airflow-dagproc` is shared: a planted symlink or a world-writable directory would let
