@@ -163,8 +163,14 @@ impl WorkerRuntime {
         self.shutting_down.load(Ordering::Acquire)
     }
 
-    pub fn shutdown(&self) {
+    /// Warm shutdown: stop taking work, keep running tasks and their zygote alive.
+    pub fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
+    }
+
+    /// Cold shutdown: also stop the zygotes and kill their running tasks.
+    pub fn shutdown(&self) {
+        self.begin_shutdown();
         self.zygote.shutdown();
     }
 

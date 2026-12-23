@@ -12,6 +12,7 @@ configured number of workloads, a failed workload, a crash or a timeout.
 
 import json
 import os
+import signal
 import struct
 import sys
 import traceback
@@ -61,6 +62,9 @@ def _write_frame(stream, payload):
 
 
 def main() -> int:
+    # The worker owns shutdown: a terminal Ctrl-C reaches this process through the foreground
+    # group, and a KeyboardInterrupt here would abort the task it is supervising.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     protocol = os.fdopen(_PROTOCOL_FD, "wb")
     _write_frame(protocol, {"ready": True})
     stdin = sys.stdin.buffer
