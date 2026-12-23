@@ -1872,7 +1872,24 @@ impl Scheduler {
         .await?;
         let mut global_free = (self.config.parallel_slots - total_active).max(0);
 
-        let candidates = queue_candidates(&mut tx, self.config.max_tis_per_query.max(1)).await?;
+        // Pools with open slots, as arrays for the candidate join: 3.4.1 leaves a full pool out
+        // of the next query, and a task that cannot fit its pool never takes a place in the
+        // batch, so it cannot starve the tasks behind it.
+        let (pool_names, pool_free): (Vec<String>, Vec<i64>) = capacity
+            .iter()
+            .filter(|(_, slots)| slots.free > 0)
+            .map(|(pool, slots)| (pool.clone(), slots.free))
+            .unzip();
+        for line in unqueueable_pool_warnings(&mut tx, &capacity).await? {
+            eprintln!("airflow-scheduler: {line}");
+        }
+        let candidates = queue_candidates(
+            &mut tx,
+            self.config.max_tis_per_query.max(1),
+            &pool_names,
+            &pool_free,
+        )
+        .await?;
 
         let mut frames = Vec::new();
         let mut labels = Vec::new();
@@ -1895,31 +1912,10 @@ impl Scheduler {
             }
             let pool: String = row.get("pool");
             let need = row.get::<Option<i32>, _>("pool_slots").unwrap_or(1).max(1) as i64;
-            match pool_verdict(need, capacity.get(&pool)) {
-                PoolVerdict::Fits => {}
-                PoolVerdict::NoSuchPool => {
-                    eprintln!(
-                        "airflow-scheduler: tasks using non-existent pool {pool} will not be scheduled"
-                    );
-                    continue;
-                }
-                PoolVerdict::PoolFull => continue,
-                PoolVerdict::RequestAboveTotal => {
-                    let total = capacity.get(&pool).map(|slots| slots.total).unwrap_or(0);
-                    eprintln!(
-                        "airflow-scheduler: not executing {dag_id}.{task_id}. Requested pool slots ({need}) are greater than total pool slots: {total} for pool: {pool}.",
-                        task_id = row.get::<String, _>("task_id"),
-                    );
-                    continue;
-                }
-                PoolVerdict::NotEnoughSlots => {
-                    let free = capacity.get(&pool).map(|slots| slots.free).unwrap_or(0);
-                    eprintln!(
-                        "airflow-scheduler: not executing {dag_id}.{task_id} since it requires {need} slots but there are {free} open slots in the pool {pool}.",
-                        task_id = row.get::<String, _>("task_id"),
-                    );
-                    continue;
-                }
+            // The candidate join already dropped pools that were full or too small for the
+            // request; the snapshot can still be exhausted by an earlier task of this batch.
+            if pool_verdict(need, capacity.get(&pool)) != PoolVerdict::Fits {
+                continue;
             }
             if global_free <= 0 {
                 continue;
@@ -2184,12 +2180,53 @@ fn resolved_version_data(
     }
 }
 
+/// One line per pool that can never run its scheduled tasks this pass, instead of 3.4.1's line
+/// per task per second (`SJR:855-930`): an unknown pool, or a request above the pool total.
+async fn unqueueable_pool_warnings(
+    tx: &mut Transaction<'_, Postgres>,
+    capacity: &HashMap<String, PoolCapacity>,
+) -> Result<Vec<String>, SchedulerError> {
+    let rows = sqlx::query(
+        r#"
+        select ti.pool,
+               count(*) as tasks,
+               max(greatest(coalesce(ti.pool_slots, 1), 1))::bigint as requested
+          from task_instance ti
+         where ti.state = 'scheduled' and ti.working_set
+         group by ti.pool
+        "#,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut lines = Vec::new();
+    for row in &rows {
+        let pool: String = row.get("pool");
+        let tasks: i64 = row.get("tasks");
+        let requested: i64 = row.get("requested");
+        match capacity.get(&pool) {
+            None => lines.push(format!(
+                "{tasks} task(s) using non-existent pool {pool} will not be scheduled"
+            )),
+            Some(slots) if requested > slots.total => lines.push(format!(
+                "{tasks} task(s) in pool {pool} request {requested} slots, more than the pool total {}; they will not be scheduled",
+                slots.total
+            )),
+            Some(_) => {}
+        }
+    }
+    Ok(lines)
+}
+
 /// One batch of schedulable TIs in priority order, locked so no other scheduler takes the same
-/// row. The bundle metadata comes from the run: its `bundle_version` and the `version_data` of
-/// the version it was created at (`ExecuteTask.make`, `executors/workloads/task.py:156-170`).
+/// row. `pools`/`free` are the pools with open slots: a task whose pool is full, unknown, or
+/// cannot fit its request never takes a place. The bundle metadata comes from the run: its
+/// `bundle_version` and the `version_data` of the version it was created at
+/// (`ExecuteTask.make`, `executors/workloads/task.py:156-170`).
 async fn queue_candidates(
     tx: &mut Transaction<'_, Postgres>,
     limit: i64,
+    pools: &[String],
+    free: &[i64],
 ) -> Result<Vec<sqlx::postgres::PgRow>, SchedulerError> {
     let rows = sqlx::query(
         r#"
@@ -2207,13 +2244,17 @@ async fn queue_candidates(
         from task_instance ti
         join dag d on d.dag_id = ti.dag_id
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+        join unnest($2::text[], $3::bigint[]) as p(pool, free) on p.pool = ti.pool
         left join dag_version dv on dv.id = dr.created_dag_version_id
         where ti.state = 'scheduled' and ti.working_set
+          and greatest(coalesce(ti.pool_slots, 1), 1) <= p.free
         order by -ti.priority_weight, dr.logical_date, ti.region_index
         limit $1
         "#,
     )
     .bind(limit)
+    .bind(pools)
+    .bind(free)
     .fetch_all(&mut **tx)
     .await?;
     Ok(rows)
@@ -2531,7 +2572,8 @@ mod tests {
             insert into slot_pool (pool, slots, description, include_deferred, team_name)
             values ('default_pool', 8, '', false, null),
                    ('deferred_pool', 4, '', true, null),
-                   ('plain_pool', 4, '', false, null);
+                   ('plain_pool', 4, '', false, null),
+                   ('tiny_pool', 1, '', false, null);
             insert into dag (dag_id, is_paused, is_draining, is_stale, exceeds_max_non_backfill,
                              bundle_name, fileloc, timetable_type, partition_mapper_info,
                              max_active_tasks, max_active_runs, max_consecutive_failed_dag_runs,
@@ -2572,6 +2614,25 @@ mod tests {
               ('00000000-0000-4000-8000-000000000016'::uuid, 'waiting', 'd', 'unpinned',
                '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'default_pool', 1,
                'default', 'scheduled', true, 1);
+            -- Twenty high-priority tasks that can never fit their pool, one normal task: the
+            -- normal one must still be selected, and the two pools reported once.
+            insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
+                                       try_number, max_tries, pool, pool_slots, queue, state,
+                                       working_set, priority_weight)
+            select gen_random_uuid(), 'over_' || i, 'd', 'pinned',
+                   '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'tiny_pool', 2,
+                   'default', 'scheduled', true, 100
+            from generate_series(1, 20) i;
+            insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
+                                       try_number, max_tries, pool, pool_slots, queue, state,
+                                       working_set, priority_weight)
+            values
+              ('00000000-0000-4000-8000-000000000021'::uuid, 'normal', 'd', 'pinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'default_pool', 1,
+               'default', 'scheduled', true, 1),
+              ('00000000-0000-4000-8000-000000000022'::uuid, 'ghost', 'd', 'pinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'ghost_pool', 1,
+               'default', 'scheduled', true, 1);
             "#,
         )
         .execute(pool)
@@ -2600,10 +2661,38 @@ mod tests {
                 super::PoolCapacity { total: 4, free: 4 }
             );
 
-            let rows = super::queue_candidates(&mut tx, 10)
+            let (pool_names, pool_free): (Vec<String>, Vec<i64>) = capacity
+                .iter()
+                .filter(|(_, slots)| slots.free > 0)
+                .map(|(pool, slots)| (pool.clone(), slots.free))
+                .unzip();
+            let rows = super::queue_candidates(&mut tx, 10, &pool_names, &pool_free)
                 .await
                 .expect("candidates");
-            assert_eq!(rows.len(), 2, "only the scheduled instances are candidates");
+            let task_ids: Vec<String> = rows.iter().map(|row| row.get("task_id")).collect();
+            // The twenty tasks that cannot fit their pool never take a place: the normal one
+            // is still in the batch.
+            assert!(task_ids.iter().any(|task| task == "normal"), "{task_ids:?}");
+            assert!(
+                !task_ids.iter().any(|task| task.starts_with("over_")),
+                "{task_ids:?}"
+            );
+            assert!(!task_ids.iter().any(|task| task == "ghost"), "{task_ids:?}");
+            let warnings = super::unqueueable_pool_warnings(&mut tx, &capacity)
+                .await
+                .expect("warnings");
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains("non-existent pool ghost_pool")),
+                "{warnings:?}"
+            );
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains("pool tiny_pool") && line.contains("total 1")),
+                "{warnings:?}"
+            );
             for row in &rows {
                 let run: String = row.get("run_id");
                 let run_bundle: Option<String> = row.try_get("run_bundle_version").unwrap();
