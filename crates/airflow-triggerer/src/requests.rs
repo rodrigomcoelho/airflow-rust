@@ -38,7 +38,7 @@ async fn task_instance(pool: &PgPool, trigger_id: Option<i32>) -> Result<Option<
         r#"
         select ti.id::text as id, ti.region_index
           from task_instance ti
-         where ti.trigger_id = $1 and ti.state = 'deferred'
+         where ti.trigger_id = $1 and ti.state = 'deferred' and ti.working_set
          order by ti.id
          limit 1
         "#,
@@ -53,23 +53,29 @@ async fn task_instance(pool: &PgPool, trigger_id: Option<i32>) -> Result<Option<
 }
 
 /// The team of the task, resolved like the Execution API does (the Dag's bundle); an asset or
-/// callback trigger has no task and falls back to its trigger row.
-async fn team(pool: &PgPool, ti: Option<&Ti>, trigger_id: Option<i32>) -> Option<String> {
+/// callback trigger has no task and falls back to its trigger row. A lookup error is returned:
+/// treating it as "no team" would serve the global values instead.
+async fn team(
+    pool: &PgPool,
+    ti: Option<&Ti>,
+    trigger_id: Option<i32>,
+) -> Result<Option<String>, ExecutionError> {
     if let Some(ti) = ti
-        && let Ok(Some(team)) = airflow_execution::team::team_name(pool, &ti.id).await
+        && let Some(team) = airflow_execution::team::team_name(pool, &ti.id).await?
     {
-        return Some(team);
+        return Ok(Some(team));
     }
     if !airflow_config::multi_team() {
-        return None;
+        return Ok(None);
     }
-    let trigger_id = trigger_id?;
-    sqlx::query_scalar("select team_name from trigger where id = $1")
+    let Some(trigger_id) = trigger_id else {
+        return Ok(None);
+    };
+    let team = sqlx::query_scalar("select team_name from trigger where id = $1")
         .bind(trigger_id)
         .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
+        .await?;
+    Ok(team.flatten())
 }
 
 fn text(body: &Value, key: &str) -> Option<String> {
@@ -193,7 +199,7 @@ fn unsupported(kind: &str) -> Value {
         "detail": {
             "reason": "not_supported",
             "message": format!(
-                "{kind} is not supported by the native triggerer; only Variable, Connection,                  XCom, task-state, dag-run and asset-state calls are"
+                "{kind} is not supported by the native triggerer; only Variable, Connection, XCom, task-state, dag-run and asset-state calls are"
             ),
         },
     })
@@ -209,7 +215,7 @@ async fn dispatch(
         return Ok(unsupported(kind));
     }
     let ti = task_instance(pool, trigger_id).await?;
-    let team = team(pool, ti.as_ref(), trigger_id).await;
+    let team = team(pool, ti.as_ref(), trigger_id).await?;
     let team = team.as_deref();
     match kind {
         "GetVariable" => {

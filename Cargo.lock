@@ -408,6 +408,7 @@ name = "airflow-triggerer"
 version = "0.2.0"
 dependencies = [
  "airflow-config",
+ "airflow-dags",
  "airflow-db",
  "airflow-execution",
  "airflow-fernet",

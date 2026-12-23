@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 airflow-config = { workspace = true }
 airflow-db = { workspace = true }
+airflow-dags = { workspace = true }
 airflow-execution = { workspace = true }
 airflow-fernet = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }

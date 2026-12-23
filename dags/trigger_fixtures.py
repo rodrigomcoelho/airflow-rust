@@ -223,6 +223,23 @@ class TemplatedTrigger(BaseTrigger):
         marker(f"{self.name}-cleanup")
 
 
+class TemplatedTrigger(BaseTrigger):
+    """A templated field the triggerer renders from the runtime task context."""
+
+    template_fields = ("value",)
+
+    def __init__(self, value: str = ""):
+        super().__init__()
+        self.value = value
+
+    def serialize(self):
+        return ("trigger_fixtures.TemplatedTrigger", {"value": self.value})
+
+    async def run(self):
+        marker(f"template-value-{self.value}")
+        yield TriggerEvent({"value": self.value})
+
+
 class BadImportTrigger(BaseTrigger):
     """Defers onto a module that calls sys.exit() when imported."""
 
