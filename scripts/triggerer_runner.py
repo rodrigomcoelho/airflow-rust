@@ -117,14 +117,25 @@ class Runner:
         from airflow.sdk.serde import serialize
 
         state = getattr(event, "task_instance_state", None)
+        payload = getattr(event, "payload", None)
         record = {
             "type": "event",
             "id": trigger_id,
             "mro": [qualname(cls) for cls in type(event).__mro__],
-            "payload": serialize(getattr(event, "payload", None)),
+            "payload": serialize(payload),
         }
         if state is not None:
             record["state"] = getattr(state, "value", str(state))
+            record["xcoms"] = getattr(event, "xcoms", None)
+        else:
+            # Rows written before the serde switch keep the legacy encoding: the parent
+            # needs the same payload in it to resume those task instances.
+            try:
+                from airflow.serialization.serialized_objects import BaseSerialization
+
+                record["legacy_payload"] = BaseSerialization.serialize(payload, strict=True)
+            except Exception as error:
+                record["legacy_error"] = f"{type(error).__name__}: {error}"
         emit(record)
 
     def get_trigger_by_classpath(self, classpath):

@@ -133,6 +133,48 @@ class PrintingTrigger(BaseTrigger):
         yield TriggerEvent({"printed": True})
 
 
+class RetryTrigger(BaseTrigger):
+    """Fails the task with xcoms on the first attempt, succeeds on the retried one."""
+
+    def __init__(self, name: str = "retry"):
+        super().__init__()
+        self.name = name
+
+    def serialize(self):
+        return ("trigger_fixtures.RetryTrigger", {"name": self.name})
+
+    async def run(self):
+        from airflow.triggers.base import TaskFailedEvent, TaskSuccessEvent
+
+        directory = Path(os.environ.get("TRIGGER_FIXTURE_DIR", "/tmp/trigger_fixture"))
+        directory.mkdir(parents=True, exist_ok=True)
+        counter = directory / f"{self.name}-attempts"
+        attempts = int(counter.read_text()) if counter.exists() else 0
+        counter.write_text(str(attempts + 1))
+        marker(f"{self.name}-run-{attempts + 1}")
+        if attempts == 0:
+            yield TaskFailedEvent(xcoms={"retry_xcom": "first"})
+        else:
+            yield TaskSuccessEvent(xcoms={"retry_xcom": "second"})
+
+
+class CountingTrigger(BaseTrigger):
+    """Marks its start: two triggerers must never run the same trigger twice."""
+
+    def __init__(self, name: str = "count", seconds: float = 3.0):
+        super().__init__()
+        self.name = name
+        self.seconds = seconds
+
+    def serialize(self):
+        return ("trigger_fixtures.CountingTrigger", {"name": self.name, "seconds": self.seconds})
+
+    async def run(self):
+        marker(f"{self.name}-start")
+        await asyncio.sleep(self.seconds)
+        yield TriggerEvent({"name": self.name})
+
+
 class BadImportTrigger(BaseTrigger):
     """Defers onto a module that calls sys.exit() when imported."""
 

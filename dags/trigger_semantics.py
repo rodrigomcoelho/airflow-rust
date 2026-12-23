@@ -78,6 +78,32 @@ with DAG(
     no_event = DeferOperator(
         task_id="no_event", scenario="no-event", trigger_name="NoEventTrigger"
     )
+    two_a = DeferOperator(
+        task_id="two_a",
+        scenario="two",
+        trigger_name="CountingTrigger",
+        trigger_kwargs={"name": "two-a"},
+    )
+    two_b = DeferOperator(
+        task_id="two_b",
+        scenario="two",
+        trigger_name="CountingTrigger",
+        trigger_kwargs={"name": "two-b"},
+    )
+    retry = DeferOperator(
+        task_id="retry",
+        scenario="retry",
+        trigger_name="RetryTrigger",
+        trigger_kwargs={"name": "retry"},
+        retries=1,
+    )
+    no_retry = DeferOperator(
+        task_id="no_retry",
+        scenario="no-retry",
+        trigger_name="RetryTrigger",
+        trigger_kwargs={"name": "no-retry"},
+        retries=0,
+    )
     bad_import = DeferOperator(
         task_id="bad_import", scenario="bad-import", trigger_name="BadImportTrigger"
     )

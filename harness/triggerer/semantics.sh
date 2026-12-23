@@ -100,6 +100,48 @@ wait_ti_state blocking success 180
 wait_ti_state healthy_blocking success 180
 printf 'blocking: task=success healthy=success\n'
 
+# TaskFailedEvent with retries left: the attempt is archived and its successor retried, then the
+# second trigger run succeeds and pushes only the success XCom.
+rm -f "$PWD/logs/trigger_fixture/retry-attempts"
+trigger_run retry
+wait_marker retry-run-2 150
+wait_ti_state retry success 180
+retry_xcoms=$(psql_q "select count(*) from xcom_v2 x join task_instance ti on ti.id = x.task_instance_id
+                       where ti.dag_id = 'trigger_semantics' and ti.task_id = 'retry' and x.key = 'retry_xcom'")
+retry_final=$(psql_q "select x.value from xcom_v2 x join task_instance ti on ti.id = x.task_instance_id
+                       where ti.dag_id = 'trigger_semantics' and ti.task_id = 'retry' and x.key = 'retry_xcom' limit 1")
+printf 'retry: runs=%s task=success xcoms=%s final=%s\n' "$(count retry-run-)" "$retry_xcoms" "$retry_final"
+
+# TaskFailedEvent without retries left: the task fails terminally.
+rm -f "$PWD/logs/trigger_fixture/no-retry-attempts"
+trigger_run no-retry
+wait_marker no-retry-run-1 90
+wait_ti_state no_retry failed 150
+printf 'no-retry: runs=%s task=failed\n' "$(count no-retry-run-)"
+
+# Two triggerers at once: each trigger runs in exactly one of them.
+if [ "$MODE" = "--rust" ]; then
+  second_home=$(mktemp -d)
+  mkdir -p "$second_home/logs"
+  AIRFLOW_HOME="$second_home" \
+    AIRFLOW__LOGGING__BASE_LOG_FOLDER="$second_home/logs" \
+    RUST_TRIGGERER_PYTHON="$PWD/.venv/bin/python" \
+    TRIGGER_FIXTURE_DIR="$PWD/logs/trigger_fixture" \
+    PYTHONPATH="$PWD/dags" \
+    sh scripts/run-rust-triggerer.sh --capacity 2 > /tmp/triggerer-native-2.log 2>&1 &
+  second_pid=$!
+  sleep 3
+  trigger_run two
+  wait_ti_state two_a success 150
+  wait_ti_state two_b success 150
+  printf 'two-triggerers: a-runs=%s b-runs=%s\n' "$(count two-a-start)" "$(count two-b-start)"
+  kill -TERM "$second_pid" 2>/dev/null || true
+  for _ in $(seq 1 60); do kill -0 "$second_pid" 2>/dev/null || break; sleep 1; done
+  rm -rf "$second_home"
+else
+  echo "two-triggerers: skipped (one compose triggerer)"
+fi
+
 # SIGTERM: graceful stop cancels with cleanup and without on_kill.
 trigger_run sigterm
 wait_marker sigterm-start 60

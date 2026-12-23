@@ -11,7 +11,7 @@ const BASE_TASK_END_EVENT: &str = "airflow.triggers.base.BaseTaskEndEvent";
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventPayload {
     Payload(Value),
-    TaskEnd { state: String },
+    TaskEnd { state: String, xcoms: Value },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,10 @@ pub enum RunnerFrame {
     Event {
         id: i32,
         payload: EventPayload,
+        /// The same payload in the pre-serde `BaseSerialization` form, for a stored
+        /// `next_kwargs` that still uses it; `legacy_error` says it could not be encoded.
+        legacy: Option<Value>,
+        legacy_error: Option<String>,
     },
     Callback {
         id: i32,
@@ -84,11 +88,20 @@ pub fn parse_runner_frame(line: &str) -> Option<RunnerFrame> {
                         .and_then(Value::as_str)
                         .unwrap_or("failed")
                         .to_string(),
+                    xcoms: value.get("xcoms").cloned().unwrap_or(Value::Null),
                 }
             } else {
                 EventPayload::Payload(value.get("payload").cloned().unwrap_or(Value::Null))
             };
-            Some(RunnerFrame::Event { id: id()?, payload })
+            Some(RunnerFrame::Event {
+                id: id()?,
+                payload,
+                legacy: value.get("legacy_payload").cloned(),
+                legacy_error: value
+                    .get("legacy_error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
         }
         "callback" => {
             let result = if value.get("ok").and_then(Value::as_bool)? {
@@ -209,7 +222,9 @@ mod tests {
             parse_runner_frame(&line),
             Some(RunnerFrame::Event {
                 id: 7,
-                payload: EventPayload::Payload(payload)
+                payload: EventPayload::Payload(payload),
+                legacy: None,
+                legacy_error: None,
             })
         );
     }
@@ -240,8 +255,11 @@ mod tests {
                 Some(RunnerFrame::Event {
                     id: 1,
                     payload: EventPayload::TaskEnd {
-                        state: state.to_string()
-                    }
+                        state: state.to_string(),
+                        xcoms: Value::Null,
+                    },
+                    legacy: None,
+                    legacy_error: None,
                 })
             );
         }
@@ -256,7 +274,9 @@ mod tests {
             parse_runner_frame(&line),
             Some(RunnerFrame::Event {
                 id: 1,
-                payload: EventPayload::Payload(json!({"task_instance_state": "success"}))
+                payload: EventPayload::Payload(json!({"task_instance_state": "success"})),
+                legacy: None,
+                legacy_error: None,
             })
         );
     }

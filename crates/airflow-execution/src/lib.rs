@@ -25,7 +25,7 @@ pub use hitl as human;
 pub use hitl::CreateBody as HitlCreateBody;
 pub use port::{
     ExecutionError, Refresh, RunContext, RunPayload, StateOutcome, heartbeat, rtif,
-    run_task_instance, update_state,
+    run_task_instance, successor, update_state,
 };
 pub use router::{refresh_from_config, router};
 pub use runtime::{
