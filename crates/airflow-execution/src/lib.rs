@@ -13,6 +13,7 @@ pub mod runtime;
 pub mod secrets;
 mod secrets_child;
 pub mod state_store;
+pub mod task_groups;
 pub mod task_reads;
 pub mod team;
 mod token_refresh;
@@ -41,10 +42,10 @@ pub use secrets::{
 pub use state_store::{
     PutBody, clear as clear_state_store, delete as delete_state, get as get_state, set as set_state,
 };
-pub use task_reads::{
-    Filters as TiFilters, breadcrumbs, count as ti_count, inactive_assets, previous as previous_ti,
-    set_dag_run_note, states as ti_states,
+pub use task_groups::{
+    breadcrumbs, count as ti_count, previous as previous_ti, states as ti_states,
 };
+pub use task_reads::{Filters as TiFilters, inactive_assets, set_dag_run_note};
 pub use trigger::{TriggerPayload, trigger};
 pub use xcom::{
     delete as delete_xcom, get as get_xcom, get_item as get_xcom_item, get_slice as get_xcom_slice,

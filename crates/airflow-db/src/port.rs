@@ -15,6 +15,7 @@ use serde::Serialize;
 use sqlx::{Connection, PgConnection, PgPool, Row};
 
 use crate::compressed::{decompress_serialized_dags, is_missing_table};
+use crate::upgrade::{self, MigrateError};
 
 const SCHEMA: &str = include_str!("../assets/schema.sql");
 const CELERY_SCHEMA: &str = include_str!("../assets/celery_schema.sql");
@@ -26,44 +27,10 @@ const AIRFLOW_MOVED_TABLE_PREFIX: &str = "_airflow_moved";
 /// `DBLocks.MIGRATIONS.value` (`utils/db.py:1589-1592`).
 const MIGRATIONS_LOCK_ID: i64 = 1;
 
-/// `FabAuthManager.init_flask_resources` → `sync_roles` for the new `Dag Bundles` view: an
-/// existing database that predates it gets the view, its two permission views and the built-in
-/// `Op`/`Admin` grants. Idempotent; `nextval` because the FAB tables have no column defaults and
-/// the unique constraints cover repeated/concurrent runs.
-const FAB_SYNC_PERMISSIONS: &str = r#"
--- Explicit-id seed rows and manual test writes can leave the sequences behind max(id).
-select setval('ab_permission_id_seq', greatest((select last_value from ab_permission_id_seq), coalesce((select max(id) from ab_permission), 0) + 1), false);
-select setval('ab_view_menu_id_seq', greatest((select last_value from ab_view_menu_id_seq), coalesce((select max(id) from ab_view_menu), 0) + 1), false);
-select setval('ab_permission_view_id_seq', greatest((select last_value from ab_permission_view_id_seq), coalesce((select max(id) from ab_permission_view), 0) + 1), false);
-select setval('ab_permission_view_role_id_seq', greatest((select last_value from ab_permission_view_role_id_seq), coalesce((select max(id) from ab_permission_view_role), 0) + 1), false);
-
-insert into ab_permission (id, name)
-select nextval('ab_permission_id_seq'), v.name
-from (values ('can_read'), ('menu_access')) v(name)
-where not exists (select 1 from ab_permission p where p.name = v.name)
-on conflict (name) do nothing;
-
-insert into ab_view_menu (id, name)
-select nextval('ab_view_menu_id_seq'), v.name
-from (values ('Dag Bundles')) v(name)
-where not exists (select 1 from ab_view_menu vm where vm.name = v.name)
-on conflict (name) do nothing;
-
-insert into ab_permission_view (id, permission_id, view_menu_id)
-select nextval('ab_permission_view_id_seq'), p.id, vm.id
-from ab_permission p
-join ab_view_menu vm on vm.name = 'Dag Bundles'
-where p.name in ('can_read', 'menu_access')
-on conflict (permission_id, view_menu_id) do nothing;
-
-insert into ab_permission_view_role (id, permission_view_id, role_id)
-select nextval('ab_permission_view_role_id_seq'), pv.id, r.id
-from ab_permission_view pv
-join ab_permission p on p.id = pv.permission_id and p.name in ('can_read', 'menu_access')
-join ab_view_menu vm on vm.id = pv.view_menu_id and vm.name = 'Dag Bundles'
-join ab_role r on r.name in ('Admin', 'Op')
-on conflict (permission_view_id, role_id) do nothing;
-"#;
+/// `FabAuthManager.init_flask_resources` → `sync_roles` for the new `Dag Bundles` view:
+/// `assets/fab_sync_permissions.sql` documents why the port runs it and the reference only does
+/// at API server startup.
+const FAB_SYNC_PERMISSIONS: &str = include_str!("../assets/fab_sync_permissions.sql");
 
 /// Harness overlay (`compose.harness.yaml`) exposes Postgres on 15432.
 pub const DEFAULT_DATABASE_URL: &str = "postgres://airflow:airflow@localhost:15432/airflow";
@@ -203,44 +170,73 @@ pub fn normalize_dsn(dsn: &str) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Migrate {
     Created,
+    Upgraded,
     AlreadyDone,
 }
 
-/// `airflow db migrate` on a fresh database: create the golden schema and stamp the heads.
-/// On a database that already has `alembic_version`, it does nothing (the original upgrades in
-/// place; we only need the create path today, and refuse nothing that already exists).
-pub async fn migrate(dsn: &str) -> Result<Migrate, sqlx::Error> {
-    let pool = sqlx::PgPool::connect_with(
-        dsn.parse::<sqlx::postgres::PgConnectOptions>()?
-            .statement_cache_capacity(0),
-    )
-    .await?;
+/// `airflow db migrate`: create the golden schema on a fresh database, or upgrade an existing
+/// one to the 3.4.1 head under the migrations advisory lock (see [`crate::upgrade`]).
+pub async fn migrate(dsn: &str) -> Result<Migrate, MigrateError> {
+    let scheme = dsn.split("://").next().unwrap_or(dsn);
+    let backend = scheme.split('+').next().unwrap_or(scheme);
+    if !matches!(backend, "postgres" | "postgresql") {
+        return Err(MigrateError::UnsupportedDriver(scheme.to_string()));
+    }
+    let options = dsn
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .map_err(|_| MigrateError::UnsupportedDriver(scheme.to_string()))?
+        .statement_cache_capacity(0);
+    let mut conn = PgConnection::connect_with(&options).await?;
+    let lock = upgrade::lock(&options).await?;
+    let result = migrate_locked(&mut conn, dsn).await;
+    let released = lock.release().await;
+    let _ = conn.close().await;
+    let outcome = result?;
+    released?;
+    Ok(outcome)
+}
 
+async fn migrate_locked(conn: &mut PgConnection, dsn: &str) -> Result<Migrate, MigrateError> {
     let existing: Option<String> =
         sqlx::query_scalar("select to_regclass('public.alembic_version')::text")
-            .fetch_one(&pool)
+            .fetch_one(&mut *conn)
             .await?;
     if existing.is_some() {
         let version: Option<String> =
             sqlx::query_scalar("select version_num from alembic_version limit 1")
-                .fetch_optional(&pool)
+                .fetch_optional(&mut *conn)
                 .await?;
-        if version.is_some() {
-            // shortcut: any stamped database counts as done; the original upgrades between
-            // revisions. Upgrade path lands when a case needs it (ADR-026). Refresh the new FAB
-            // permission best-effort: a read-only or Simple-only database still migrates.
-            if let Err(err) = sync_fab_permissions(&pool).await {
+        if let Some(version) = version {
+            let at_head_before = version == upgrade::CORE_MIGRATION_HEAD;
+            upgrade::upgrade_existing(conn, dsn).await?;
+            // Refresh the new FAB permission best-effort: a read-only or Simple-only database
+            // still migrates (the reference syncs it at API server startup).
+            if let Err(err) = sqlx::raw_sql(FAB_SYNC_PERMISSIONS)
+                .execute(&mut *conn)
+                .await
+            {
                 eprintln!("airflow: syncing FAB permissions: {err}");
             }
-            rewrite_compressed(&pool).await;
-            pool.close().await;
-            return Ok(Migrate::AlreadyDone);
+            return Ok(if at_head_before {
+                Migrate::AlreadyDone
+            } else {
+                Migrate::Upgraded
+            });
+        }
+        // Tables but no stamp: the reference would create the missing tables from the ORM and
+        // stamp head, which cannot be reproduced from the golden schema dump.
+        let has_tables: Option<String> =
+            sqlx::query_scalar("select to_regclass('public.dag')::text")
+                .fetch_one(&mut *conn)
+                .await?;
+        if has_tables.is_some() {
+            return Err(MigrateError::UnstampedDatabase);
         }
     }
 
     // The reference runs the whole upgrade in one transaction ("Will assume transactional DDL");
     // a half-written database would otherwise look stamped on the next attempt.
-    let mut tx = pool.begin().await?;
+    let mut tx = conn.begin().await?;
     sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
     // Celery's result-backend tables live outside Airflow metadata; `db migrate` creates them
     // (the old schema dump bundled them) while `db reset` leaves existing ones untouched.
@@ -253,8 +249,7 @@ pub async fn migrate(dsn: &str) -> Result<Migrate, sqlx::Error> {
     seed_fab(&mut tx).await?;
     sqlx::raw_sql(STAMP).execute(&mut *tx).await?;
     tx.commit().await?;
-    rewrite_compressed(&pool).await;
-    pool.close().await;
+    upgrade::rewrite_compressed(dsn).await;
     Ok(Migrate::Created)
 }
 
@@ -621,14 +616,6 @@ pub struct HealthResponse {
 }
 
 static POOL: tokio::sync::OnceCell<PgPool> = tokio::sync::OnceCell::const_new();
-
-/// `db migrate`: best-effort rewrite of Airflow-compressed `serialized_dag` rows; the next
-/// component start retries if the database is momentarily unavailable.
-async fn rewrite_compressed(pool: &PgPool) {
-    if let Err(err) = decompress_serialized_dags(pool).await {
-        eprintln!("airflow: rewriting compressed serialized DAGs: {err}");
-    }
-}
 
 /// The shared pool, created on first use. `None` when the database cannot be reached.
 ///
