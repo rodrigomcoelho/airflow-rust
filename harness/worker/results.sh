@@ -42,10 +42,15 @@ cleanup() {
 trap cleanup EXIT
 
 submit() {
-  local dag="$1" run="$2" logical="$3"
-  curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  local dag="$1" run="$2" logical="$3" code
+  code=$(curl -sS -o /tmp/results-submit.json -w '%{http_code}' -X POST \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"$logical\"}" \
-    "$BASE/api/v2/dags/$dag/dagRuns"
+    "$BASE/api/v2/dags/$dag/dagRuns")
+  case "$code" in
+    200|201) ;;
+    *) die "cannot create $dag/$run ($code): $(cat /tmp/results-submit.json)" ;;
+  esac
 }
 
 wait_run() {
@@ -55,6 +60,10 @@ wait_run() {
     case "$state" in success|failed) return 0 ;; esac
     sleep 1
   done
+  echo "$dag/$run did not finish (state=${state:-missing}); tasks:" >&2
+  psql_q "select task_id || ' try=' || try_number || ' ' || coalesce(state, 'null')
+            from task_instance where dag_id = '$dag' and run_id = '$run'
+           order by task_id, try_number" >&2 || true
   return 1
 }
 
@@ -110,19 +119,30 @@ start_broken_worker() {
 }
 
 stop_broken_worker() {
-  [ -n "$BROKEN_WORKER_PID" ] && kill "$BROKEN_WORKER_PID" 2>/dev/null || true
+  if [ -n "$BROKEN_WORKER_PID" ]; then
+    # Wait for the warm shutdown: a still-draining worker would consume the next phase's
+    # messages and write into the previous log.
+    kill "$BROKEN_WORKER_PID" 2>/dev/null || true
+    wait "$BROKEN_WORKER_PID" 2>/dev/null || true
+  fi
   BROKEN_WORKER_PID=""
+}
+
+# After every db-reset the Dag rows come from the seed template: wait for the fixture Dags to
+# be parsed again and unpause them before a run is triggered.
+wait_dags() {
+  for _ in $(seq 1 120); do
+    [ "$(psql_q "select count(*) from dag where dag_id in ('worker_results', 'worker_results_no_api')")" = "2" ] && break
+    sleep 2
+  done
+  [ "$(psql_q "select count(*) from dag where dag_id in ('worker_results', 'worker_results_no_api')")" = "2" ] ||
+    die "the dag-processor did not pick up the results fixtures"
+  psql_q "update dag set is_paused = false where dag_id like 'worker_results%'" >/dev/null
 }
 
 cp harness/worker/fixtures/results.py dags/worker_results.py
 sh scripts/db-reset.sh >/dev/null
-for _ in $(seq 1 120); do
-  [ "$(psql_q "select count(*) from dag where dag_id in ('worker_results', 'worker_results_no_api')")" = "2" ] && break
-  sleep 2
-done
-[ "$(psql_q "select count(*) from dag where dag_id in ('worker_results', 'worker_results_no_api')")" = "2" ] ||
-  die "the dag-processor did not pick up the results fixtures"
-psql_q "update dag set is_paused = false where dag_id like 'worker_results%'" >/dev/null
+wait_dags
 
 $COMPOSE stop airflow-scheduler airflow-worker >/dev/null 2>&1 || true
 kill_own "target/debug/airflow-scheduler"
@@ -167,48 +187,49 @@ case "$ROW" in
 esac
 stop_broken_worker
 
-# 2b. The database stops while the slot waits: the task still ends, is acked, and only one
-# line is logged (the second write is dropped during the cooldown instead of timing out).
+# 2b. The database is unreachable while the slot waits: the task still ends, is acked, and
+# only one line is logged (the second write is dropped during the cooldown instead of timing
+# out). Same worker behavior as a stopped server, without stopping the shared one.
+redis_cli DEL results_no_api >/dev/null
 submit worker_results_no_api no_api_db_down_1 2026-11-19T02:00:00Z
 submit worker_results_no_api no_api_db_down_2 2026-11-19T02:01:00Z
-for _ in $(seq 1 90); do
-  [ "$(redis_cli LLEN results_no_api)" = "2" ] && break
-  sleep 1
-done
-[ "$(redis_cli LLEN results_no_api)" = "2" ] || die "the scheduler did not publish the database-down workloads"
-$COMPOSE stop postgres >/dev/null
-for _ in $(seq 1 60); do
-  [ "$(docker inspect -f '{{.State.Running}}' airflow-original-postgres-1 2>/dev/null)" = "false" ] && break
-  sleep 1
-done
-DOWN_LOG="$WORK/worker-db-down.log"
-start_broken_worker "http://127.0.0.1:1/execution/" "$DOWN_LOG"
 for _ in $(seq 1 120); do
-  [ "$(redis_cli LLEN results_no_api)" = "0" ] && [ "$(redis_cli HLEN unacked)" = "0" ] && break
+  [ "$(redis_cli LLEN results_no_api || echo 0)" = "2" ] && break
   sleep 1
 done
-[ "$(redis_cli LLEN results_no_api)" = "0" ] || die "the database-down deliveries were not consumed"
-[ "$(redis_cli HLEN unacked)" = "0" ] || die "the database-down deliveries were not acked"
+[ "$(redis_cli LLEN results_no_api || echo 0)" = "2" ] ||
+  die "the scheduler did not publish the database-down workloads (LLEN=$(redis_cli LLEN results_no_api || echo '?'))"
+DOWN_LOG="$WORK/worker-db-down.log"
+worker_env "http://127.0.0.1:1/execution/" \
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@127.0.0.1:1/airflow" \
+  AIRFLOW__WORKERS__EXECUTION_API_TIMEOUT=1 \
+  AIRFLOW__WORKERS__EXECUTION_API_RETRIES=1 \
+  AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MIN=0.2 \
+  AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MAX=0.2 \
+  target/debug/airflow-worker -q results_no_api > "$DOWN_LOG" 2>&1 &
+BROKEN_WORKER_PID=$!
+for _ in $(seq 1 300); do
+  [ "$(redis_cli LLEN results_no_api || echo 1)" = "0" ] && [ "$(redis_cli HLEN unacked || echo 1)" = "0" ] && break
+  sleep 1
+done
+[ "$(redis_cli LLEN results_no_api || echo 1)" = "0" ] || die "the database-down deliveries were not consumed"
+[ "$(redis_cli HLEN unacked || echo 1)" = "0" ] || die "the database-down deliveries were not acked"
+for _ in $(seq 1 60); do
+  [ "$(grep -c -E "cannot store the Celery result|storing the Celery result timed out" "$DOWN_LOG" || true)" -ge 1 ] && break
+  sleep 1
+done
+sleep 2
 [ "$(grep -c -E "cannot store the Celery result|storing the Celery result timed out" "$DOWN_LOG" || true)" = "1" ] ||
   die "expected exactly one result-backend error line, got:
 $(grep -E "cannot store the Celery result|storing the Celery result timed out" "$DOWN_LOG" || true)"
 stop_broken_worker
-$COMPOSE start postgres >/dev/null
-for _ in $(seq 1 120); do
-  [ "$(docker inspect -f '{{.State.Health.Status}}' airflow-original-postgres-1 2>/dev/null)" = "healthy" ] && break
-  sleep 1
-done
-[ "$(docker inspect -f '{{.State.Health.Status}}' airflow-original-postgres-1 2>/dev/null)" = "healthy" ] ||
-  die "postgres did not come back"
 
 # 3. The 3.4.1 Celery backend reads the Rust worker's rows (pickle, states).
 IDS="$(psql_q "select external_executor_id from task_instance
                 where dag_id = 'worker_results' and external_executor_id is not null
                 order by task_id, try_number")"
-env AIRFLOW_HOME="$HOME_DIR/home" \
-  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:15432/airflow" \
-  AIRFLOW__CELERY__RESULT_BACKEND="db+postgresql+psycopg://airflow:airflow@localhost:15432/airflow" \
-  .venv/bin/python - "$IDS" <<'PY'
+# In the 3.4.1 container, not the checkout's venv: it is the reference Celery backend.
+$COMPOSE exec -T airflow-apiserver python - "$IDS" "$(cat harness/worker/fixtures/celery-pickle.hex)" <<'PY'
 import pickle, sys
 from airflow.providers.celery.executors.celery_executor_utils import _get_celery_app
 from celery.result import AsyncResult
@@ -220,7 +241,7 @@ states = [AsyncResult(task_id, app=app).state for task_id in ids]
 assert states == ["SUCCESS"] * 4, states
 # The shared fixture: every pickle form the Rust encoder produces, including non-ASCII
 # and a message longer than 255 bytes.
-fixture = dict(line.strip().split("=", 1) for line in open("harness/worker/fixtures/celery-pickle.hex"))
+fixture = dict(line.split("=", 1) for line in sys.argv[2].splitlines())
 started = pickle.loads(bytes.fromhex(fixture["started"]))
 failure = pickle.loads(bytes.fromhex(fixture["failure"]))
 assert started == {"pid": 4321, "hostname": "celery@worker"}, started
@@ -244,13 +265,21 @@ for _ in $(seq 1 180); do
 done
 [ "$state" = "failed" ] || die "the 3.4.1 scheduler did not consume the Rust FAILURE row (state=$state)"
 stop_broken_worker
-kill "${WORKER_PIDS[@]+"${WORKER_PIDS[@]}"}" 2>/dev/null || true
+for pid in ${WORKER_PIDS[@]+"${WORKER_PIDS[@]}"}; do
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+done
 WORKER_PIDS=()
 kill_own "target/debug/airflow-worker"
 
 # 5. A/B: the same DAG on the pure 3.4.1 stack writes the same rows.
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE start airflow-worker >/dev/null
+for _ in $(seq 1 60); do
+  [ "$(docker inspect -f '{{.State.Health.Status}}' airflow-original-airflow-worker-1 2>/dev/null)" = "healthy" ] && break
+  sleep 2
+done
+wait_dags
 redis_cli DEL default results_no_api unacked unacked_index unacked_mutex >/dev/null
 submit worker_results results_ab 2026-11-19T00:00:00Z
 wait_run worker_results results_ab || die "the reference run did not finish"
