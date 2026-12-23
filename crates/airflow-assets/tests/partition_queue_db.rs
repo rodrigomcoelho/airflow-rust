@@ -462,7 +462,12 @@ async fn duplicate_downstream_keys_are_not_collapsed() {
             "downstream_mapper": mapper("airflow.partition_mappers.temporal.StartOfMonthMapper", json!({})),
         }),
     );
-    consumer(pool, "collapsing_batched", timetable(collapsing.clone(), true)).await;
+    consumer(
+        pool,
+        "collapsing_batched",
+        timetable(collapsing.clone(), true),
+    )
+    .await;
     consumer(pool, "collapsing_per_event", timetable(collapsing, false)).await;
 
     emit(pool, Some("2026-03-13T10:42:15"), None).await;
@@ -470,11 +475,15 @@ async fn duplicate_downstream_keys_are_not_collapsed() {
     let rows = pending(pool).await;
     // 3.4.1 keeps every occurrence: batched reuses one APDR per key, per-event creates one each.
     assert_eq!(
-        rows.iter().filter(|(dag, _, _)| dag == "collapsing_batched").count(),
+        rows.iter()
+            .filter(|(dag, _, _)| dag == "collapsing_batched")
+            .count(),
         1
     );
     assert_eq!(
-        rows.iter().filter(|(dag, _, _)| dag == "collapsing_per_event").count(),
+        rows.iter()
+            .filter(|(dag, _, _)| dag == "collapsing_per_event")
+            .count(),
         31
     );
     assert_eq!(key_log(pool).await.len(), 62);
