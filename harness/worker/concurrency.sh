@@ -84,7 +84,9 @@ parallel, serial = float(sys.argv[1]), float(sys.argv[2])
 # Each task pays a fresh Python import on this host, so the assertion is relative: four slots must
 # fit the four tasks in one batch, one slot must take roughly four.
 assert parallel < serial * 0.6, f"4 slots {parallel}s is not clearly faster than 1 slot {serial}s"
-assert serial >= 20.0, f"1 slot took {serial}s; the fixture did not run four tasks"
+# Four tasks sleep 2 s each, so one slot takes at least 8 s; the old 20 s bound came from the
+# per-task Python import and fails on a fast host.
+assert serial >= 8.0, f"1 slot took {serial}s; the fixture did not run four tasks"
 print(f"concurrency: 4 slots {parallel}s, 1 slot {serial}s")
 PY
 echo "CONCURRENCY MATCHES"
