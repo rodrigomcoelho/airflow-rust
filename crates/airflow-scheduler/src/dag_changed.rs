@@ -181,6 +181,7 @@ mod tests {
             last_heartbeat_check: Mutex::new(None),
             last_orphanage: Mutex::new(None),
             warned_asset_timetables: Mutex::new(HashSet::new()),
+            partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),

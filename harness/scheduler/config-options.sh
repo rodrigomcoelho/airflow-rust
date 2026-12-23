@@ -59,9 +59,18 @@ psql_q "update dag set is_paused = true where dag_id <> 'config_options'" >/dev/
 psql_q "update dag set is_paused = false where dag_id = 'config_options'" >/dev/null
 
 submit() {
-  curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d "{\"dag_run_id\":\"$1\",\"logical_date\":\"2026-11-19T00:00:00Z\"}" \
-    "$BASE/api/v2/dags/config_options/dagRuns"
+  local run="$1" logical_date="$2" status body
+  body="$(mktemp)"
+  status=$(curl -sS -o "$body" -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"$logical_date\"}" \
+    "$BASE/api/v2/dags/config_options/dagRuns")
+  if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
+    echo "creating $run failed: HTTP $status $(cat "$body")" >&2
+    rm -f "$body"
+    return 1
+  fi
+  rm -f "$body"
 }
 
 wait_queued() {
@@ -108,7 +117,7 @@ docker rm -f "$ONE_OFF" >/dev/null 2>&1 || true
 $COMPOSE run --rm -d --no-deps --name "$ONE_OFF" \
   -e AIRFLOW__SCHEDULER__TASK_QUEUED_TIMEOUT=123 \
   airflow-scheduler >/dev/null
-submit cfg_run_original
+submit cfg_run_original 2026-11-18T00:00:00Z
 capture cfg_run_original /dev/null > "$WORK/original.txt"
 docker rm -f "$ONE_OFF" >/dev/null
 
@@ -117,7 +126,7 @@ AIRFLOW__SCHEDULER__TASK_QUEUED_TIMEOUT=123 \
   sh scripts/run-rust-scheduler.sh > /tmp/config-options-scheduler.log 2>&1 &
 RUST_PIDS+=("$!")
 sleep 2
-submit cfg_run_rust
+submit cfg_run_rust 2026-11-19T00:00:00Z
 capture cfg_run_rust /tmp/config-options-scheduler.log > "$WORK/rust.txt"
 
 echo "original:"; cat "$WORK/original.txt"

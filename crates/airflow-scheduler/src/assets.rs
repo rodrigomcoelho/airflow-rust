@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use serde_json::{Value, json};
+use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use crate::port::{
     Scheduler, SchedulerError, dag_document, latest_dag_versions, resolved_bundle_version,
@@ -30,7 +30,7 @@ fn asset_run_id(run_after: DateTime<Utc>) -> String {
 }
 
 /// `get_random_string()` (`utils/strings.py`): 8 characters from letters and digits.
-fn random_suffix() -> String {
+pub(crate) fn random_suffix() -> String {
     const CHOICES: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     uuid::Uuid::new_v4()
         .as_bytes()
@@ -108,6 +108,27 @@ pub struct AssetSchedule {
     pub partitioned: bool,
     /// `Timetable.batch_asset_events`: one run consumes every queued event.
     pub batch_asset_events: bool,
+    /// The mapper configuration of a partitioned timetable, for APDR evaluation.
+    pub partition: Option<PartitionSchedule>,
+}
+
+/// The partition configuration of a `PartitionedAssetTimetable`, from its serialized `__var`:
+/// the mapper of each asset and the rollup fingerprint that detects a changed definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionSchedule {
+    var: serde_json::Map<String, Value>,
+}
+
+impl PartitionSchedule {
+    /// `PartitionedAssetTimetable.get_partition_mapper` (`timetables/simple.py:347-356`).
+    pub fn mapper(&self, name: &str, uri: &str) -> Value {
+        airflow_assets::events::mapper_for(&self.var, name, uri)
+    }
+
+    /// `compute_rollup_fingerprint` (`timetables/base.py:553-600`).
+    pub fn fingerprint(&self) -> Value {
+        airflow_assets::events::rollup_fingerprint(&self.var)
+    }
 }
 
 impl AssetSchedule {
@@ -134,6 +155,12 @@ impl AssetSchedule {
             "airflow.timetables.assets.AssetAndTimeSchedule" => (false, true, false, false),
             _ => return Self::default(),
         };
+        let partition = if partitioned {
+            var.and_then(Value::as_object)
+                .map(|var| PartitionSchedule { var: var.clone() })
+        } else {
+            None
+        };
         Self {
             condition: var
                 .and_then(|var| var.get("asset_condition"))
@@ -142,6 +169,7 @@ impl AssetSchedule {
             gated,
             partitioned,
             batch_asset_events,
+            partition,
         }
     }
 
@@ -467,10 +495,13 @@ pub struct DueDag {
     pub max_active_runs: Option<i32>,
     pub bundle_version: Option<String>,
     pub timetable_asset_gated: bool,
+    pub timetable_partitioned: bool,
     pub next_dagrun: Option<DateTime<Utc>>,
     pub next_dagrun_data_interval_start: Option<DateTime<Utc>>,
     pub next_dagrun_data_interval_end: Option<DateTime<Utc>>,
     pub next_dagrun_create_after: Option<DateTime<Utc>>,
+    pub next_dagrun_partition_key: Option<String>,
+    pub next_dagrun_partition_date: Option<DateTime<Utc>>,
 }
 
 /// `dags_needing_dagruns`'s locked selection: asset-triggered Dags, gated Dags whose condition
@@ -484,8 +515,9 @@ pub async fn select_due_dags(
     let rows = sqlx::query(
         r#"
         select d.dag_id, d.max_active_runs, d.bundle_version, d.timetable_asset_gated,
-               d.next_dagrun, d.next_dagrun_data_interval_start,
-               d.next_dagrun_data_interval_end, d.next_dagrun_create_after
+               d.timetable_partitioned, d.next_dagrun, d.next_dagrun_data_interval_start,
+               d.next_dagrun_data_interval_end, d.next_dagrun_create_after,
+               d.next_dagrun_partition_key, d.next_dagrun_partition_date
           from dag d
          where not d.is_paused and not d.is_draining and not d.is_stale
            and not d.has_import_errors and not d.exceeds_max_non_backfill
@@ -511,10 +543,13 @@ pub async fn select_due_dags(
                 max_active_runs: row.try_get("max_active_runs")?,
                 bundle_version: row.try_get("bundle_version")?,
                 timetable_asset_gated: row.try_get("timetable_asset_gated")?,
+                timetable_partitioned: row.try_get("timetable_partitioned")?,
                 next_dagrun: row.try_get("next_dagrun")?,
                 next_dagrun_data_interval_start: row.try_get("next_dagrun_data_interval_start")?,
                 next_dagrun_data_interval_end: row.try_get("next_dagrun_data_interval_end")?,
                 next_dagrun_create_after: row.try_get("next_dagrun_create_after")?,
+                next_dagrun_partition_key: row.try_get("next_dagrun_partition_key")?,
+                next_dagrun_partition_date: row.try_get("next_dagrun_partition_date")?,
             })
         })
         .collect()
@@ -1004,6 +1039,178 @@ fn python_repr(value: &str) -> String {
     out
 }
 
+/// `MAX_PARTITION_DAG_RUNS_PER_LOOP` (`SJR:176`): a per-tick work bound, not a user setting.
+const MAX_PARTITION_DAG_RUNS_PER_LOOP: i64 = 500;
+
+/// One pending `AssetPartitionDagRun` row locked by the partitioned path, with the bundle
+/// version of its target Dag.
+#[derive(Debug, Clone)]
+pub struct PendingApdr {
+    pub id: i32,
+    pub target_dag_id: String,
+    pub partition_key: String,
+    pub partition_date: Option<DateTime<Utc>>,
+    pub rollup_fingerprint: Option<Value>,
+    pub bundle_version: Option<String>,
+}
+
+/// The pending APDR rows of the partitioned path, `FOR UPDATE SKIP LOCKED` like the ADRQ
+/// claim, in FIFO order (a stuck row at the head blocks newer ones, as in 3.4.1).
+pub async fn lock_pending_apdrs(
+    tx: &mut Transaction<'_, Postgres>,
+    limit: i64,
+) -> Result<Vec<PendingApdr>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        select p.id, p.target_dag_id, p.partition_key, p.partition_date, p.rollup_fingerprint,
+               d.bundle_version
+          from asset_partition_dag_run p
+          join dag d on d.dag_id = p.target_dag_id
+         where p.created_dag_run_id is null
+           and not d.is_paused and not d.is_draining and not d.is_stale
+         order by p.created_at, p.id
+         limit $1
+         for update of p skip locked
+        "#,
+    )
+    .bind(limit)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(PendingApdr {
+                id: row.try_get("id")?,
+                target_dag_id: row.try_get("target_dag_id")?,
+                partition_key: row.try_get("partition_key")?,
+                partition_date: row.try_get("partition_date")?,
+                rollup_fingerprint: row.try_get("rollup_fingerprint")?,
+                bundle_version: row.try_get("bundle_version")?,
+            })
+        })
+        .collect()
+}
+
+/// The stale-fingerprint cleanup: the key log rows and the APDR rows of a changed rollup
+/// definition are dropped together, in the caller's transaction.
+pub async fn delete_apdr_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[i32],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("delete from partitioned_asset_key_log where asset_partition_dag_run_id = any($1)")
+        .bind(ids)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("delete from asset_partition_dag_run where id = any($1)")
+        .bind(ids)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// One `PartitionedAssetKeyLog` row joined to its asset, kept only while the asset is active:
+/// an inactive asset freezes the rollup instead of counting its stale history.
+#[derive(Debug, Clone)]
+pub struct ApdrKeyLog {
+    pub apdr_id: i32,
+    pub asset_id: i32,
+    pub source_key: String,
+    pub name: String,
+    pub uri: String,
+}
+
+pub async fn apdr_key_logs(
+    tx: &mut Transaction<'_, Postgres>,
+    apdr_ids: &[i32],
+) -> Result<Vec<ApdrKeyLog>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        select l.asset_partition_dag_run_id, l.asset_id, l.source_partition_key, a.name, a.uri
+          from partitioned_asset_key_log l
+          join asset a on a.id = l.asset_id
+         where l.asset_partition_dag_run_id = any($1)
+           and exists (select 1 from asset_active aa where aa.name = a.name and aa.uri = a.uri)
+        "#,
+    )
+    .bind(apdr_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ApdrKeyLog {
+                apdr_id: row.try_get("asset_partition_dag_run_id")?,
+                asset_id: row.try_get("asset_id")?,
+                source_key: row.try_get("source_partition_key")?,
+                name: row.try_get("name")?,
+                uri: row.try_get("uri")?,
+            })
+        })
+        .collect()
+}
+
+/// The event ids each pending APDR logged, sorted and deduplicated: they become the run's
+/// consumed events.
+pub async fn apdr_event_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    apdr_ids: &[i32],
+) -> Result<HashMap<i32, Vec<i32>>, sqlx::Error> {
+    let rows = sqlx::query(
+        "select asset_partition_dag_run_id, asset_event_id from partitioned_asset_key_log \
+         where asset_partition_dag_run_id = any($1) order by asset_event_id",
+    )
+    .bind(apdr_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut events: HashMap<i32, Vec<i32>> = HashMap::new();
+    for row in &rows {
+        let apdr_id: i32 = row.try_get("asset_partition_dag_run_id")?;
+        let event_id: i32 = row.try_get("asset_event_id")?;
+        let ids = events.entry(apdr_id).or_default();
+        if ids.last() != Some(&event_id) {
+            ids.push(event_id);
+        }
+    }
+    Ok(events)
+}
+
+/// The run that satisfied the APDR is recorded on it in the same transaction, under the lock.
+pub async fn mark_apdr_created(
+    tx: &mut Transaction<'_, Postgres>,
+    apdr_id: i32,
+    dag_run_id: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "update asset_partition_dag_run set created_dag_run_id = $2, updated_at = now() where id = $1",
+    )
+    .bind(apdr_id)
+    .bind(dag_run_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// One Dag's partition shape for a batch of APDR rows: its pending rows keyed by id, the logged
+/// keys per asset and the asset (name, uri) behind each id.
+#[derive(Default)]
+struct ApdrBatch {
+    keys_by_asset: HashMap<i32, HashMap<i32, std::collections::BTreeSet<String>>>,
+    asset_info: HashMap<i32, HashMap<i32, (String, String)>>,
+}
+
+impl ApdrBatch {
+    fn add(&mut self, log: ApdrKeyLog) {
+        self.keys_by_asset
+            .entry(log.apdr_id)
+            .or_default()
+            .entry(log.asset_id)
+            .or_default()
+            .insert(log.source_key);
+        self.asset_info
+            .entry(log.apdr_id)
+            .or_default()
+            .insert(log.asset_id, (log.name, log.uri));
+    }
+}
+
 impl Scheduler {
     /// `DagModel.dags_needing_dagruns` (`models/dag.py:720-863`): the asset condition of every
     /// Dag with queued events is evaluated once, on the unconsumed rows.
@@ -1283,11 +1490,421 @@ impl Scheduler {
                 triggered_by: "ASSET",
                 bundle_version: resolved_bundle_version(&serialized, bundle_version).as_deref(),
                 dag_version_id: version,
+                partition_key: None,
+                partition_date: None,
             },
             data,
         )
         .await
     }
+
+    /// `_create_dagruns_for_partitioned_asset_dags` (`SJR:2437-2690`): a pending APDR row whose
+    /// partition satisfies the wait policy becomes an asset-triggered run. Returns the Dag ids
+    /// that got a run, which the other creation paths skip this tick.
+    pub(crate) async fn create_partitioned_asset_runs(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        skipped: &mut HashSet<String>,
+    ) -> Result<HashSet<String>, SchedulerError> {
+        let mut pending = lock_pending_apdrs(tx, MAX_PARTITION_DAG_RUNS_PER_LOOP).await?;
+        if pending.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let dag_ids: Vec<String> = pending
+            .iter()
+            .map(|apdr| apdr.target_dag_id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+
+        // The same map serves the stale-fingerprint cleanup and the rollup evaluation, so the
+        // serialized table is hit once per tick.
+        let mut facts_by_dag = HashMap::new();
+        let mut version_by_dag = HashMap::new();
+        for (dag_id, version, hash) in latest_dag_versions(&mut **tx, &dag_ids).await? {
+            match self.dag_facts_for(tx, &dag_id, &version, &hash).await {
+                Ok(Some(facts)) => {
+                    version_by_dag.insert(dag_id.clone(), version);
+                    facts_by_dag.insert(dag_id, facts);
+                }
+                Ok(None) => {}
+                Err(SchedulerError::DagData(err)) => {
+                    if skipped.insert(err.dag_id.clone()) {
+                        eprintln!("airflow-scheduler: skipping {err}");
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        // An APDR queued under another mapper/window definition may not fire on partial data,
+        // nor hold forever on keys the new mapper never produces: it and its key log are
+        // dropped. A Dag whose fingerprint cannot be computed keeps its rows (a broken
+        // serialized Dag must not wipe pending progress), and NULL legacy stamps are stale.
+        // `compute_rollup_fingerprint` is `{}` for a timetable that is not partitioned: a Dag
+        // that switched away from the partitioned timetable still has a stale APDR to drop.
+        let fingerprints: HashMap<String, Value> = facts_by_dag
+            .iter()
+            .map(|(dag_id, facts)| {
+                let fingerprint = facts
+                    .assets
+                    .partition
+                    .as_ref()
+                    .map_or_else(|| json!({}), |partition| partition.fingerprint());
+                (dag_id.clone(), fingerprint)
+            })
+            .collect();
+        let stale: Vec<i32> = pending
+            .iter()
+            .filter(|apdr| {
+                fingerprints
+                    .get(&apdr.target_dag_id)
+                    .is_some_and(|latest| apdr.rollup_fingerprint.as_ref() != Some(latest))
+            })
+            .map(|apdr| apdr.id)
+            .collect();
+        if !stale.is_empty() {
+            let stale_set: HashSet<i32> = stale.iter().copied().collect();
+            let mut cleared: HashMap<&str, usize> = HashMap::new();
+            for apdr in pending.iter().filter(|apdr| stale_set.contains(&apdr.id)) {
+                *cleared.entry(apdr.target_dag_id.as_str()).or_default() += 1;
+            }
+            for (dag_id, count) in cleared {
+                println!(
+                    "airflow-scheduler: {dag_id}: cleared {count} provisional partition Dag run(s) because the rollup definition changed"
+                );
+            }
+            delete_apdr_rows(tx, &stale).await?;
+            pending.retain(|apdr| !stale_set.contains(&apdr.id));
+            if pending.is_empty() {
+                return Ok(HashSet::new());
+            }
+        }
+
+        // Every key and asset name of the batch in one query, its events in another.
+        let apdr_ids: Vec<i32> = pending.iter().map(|apdr| apdr.id).collect();
+        let mut batch = ApdrBatch::default();
+        for log in apdr_key_logs(tx, &apdr_ids).await? {
+            batch.add(log);
+        }
+        let events = apdr_event_ids(tx, &apdr_ids).await?;
+
+        // Alias expansion for the conditions of these Dags, once.
+        let mut refs = Vec::new();
+        let mut aliases = HashSet::new();
+        for facts in facts_by_dag.values() {
+            facts.assets.collect_assets(&mut refs, &mut aliases);
+        }
+        let mut aliases: Vec<String> = aliases.into_iter().collect();
+        aliases.sort();
+        let resolution = resolve_assets(tx, &refs, &aliases).await?;
+
+        let mut created_dag_ids = HashSet::new();
+        let mut documents: HashMap<String, Option<Value>> = HashMap::new();
+        // One warning row per Dag and tick: 500 locked rows must not mean 500 writes.
+        let mut warnings: HashMap<String, String> = HashMap::new();
+        for apdr in pending {
+            let Some(facts) = facts_by_dag.get(&apdr.target_dag_id) else {
+                eprintln!(
+                    "airflow-scheduler: {}: Dag not found in serialized_dag table",
+                    apdr.target_dag_id
+                );
+                continue;
+            };
+            let Some(version) = version_by_dag.get(&apdr.target_dag_id) else {
+                continue;
+            };
+            // One APDR in a savepoint: a broken one is logged and rolled back alone.
+            let mut savepoint = tx.begin().await?;
+            let outcome = self
+                .create_partitioned_run(
+                    &mut savepoint,
+                    &apdr,
+                    facts,
+                    version,
+                    &batch,
+                    &events,
+                    &resolution,
+                    &mut documents,
+                    &mut warnings,
+                )
+                .await;
+            match outcome {
+                Ok(Some(dag_id)) => {
+                    savepoint.commit().await?;
+                    created_dag_ids.insert(dag_id);
+                }
+                Ok(None) => savepoint.commit().await?,
+                Err(SchedulerError::DagData(err)) => {
+                    if skipped.insert(err.dag_id.clone()) {
+                        eprintln!("airflow-scheduler: skipping {err}");
+                    }
+                    let _ = savepoint.rollback().await;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "airflow-scheduler: creating a partitioned run for {}: {err}",
+                        apdr.target_dag_id
+                    );
+                    let _ = savepoint.rollback().await;
+                }
+            }
+        }
+        for (dag_id, message) in warnings {
+            write_partition_warning(tx, &dag_id, &message).await?;
+        }
+        Ok(created_dag_ids)
+    }
+
+    /// One pending APDR (`SJR:2570-2680`): the wait policy over the logged keys decides, then the
+    /// run consumes the logged events and the APDR records it.
+    #[allow(clippy::too_many_arguments)]
+    async fn create_partitioned_run(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        apdr: &PendingApdr,
+        facts: &crate::state::DagFacts,
+        version: &str,
+        batch: &ApdrBatch,
+        events: &HashMap<i32, Vec<i32>>,
+        resolution: &AssetResolution,
+        documents: &mut HashMap<String, Option<Value>>,
+        warnings: &mut HashMap<String, String>,
+    ) -> Result<Option<String>, SchedulerError> {
+        let dag_id = apdr.target_dag_id.as_str();
+        if facts.assets.condition.is_none() {
+            // A custom timetable that overrides the asset protocol is user code: keep the row.
+            return Ok(None);
+        }
+        let no_info = HashMap::new();
+        let info = batch.asset_info.get(&apdr.id).unwrap_or(&no_info);
+        let keys_by_asset = batch.keys_by_asset.get(&apdr.id);
+        let mut true_keys: HashSet<(String, String)> = HashSet::new();
+        for (asset_id, (name, uri)) in info {
+            let satisfied = match &facts.assets.partition {
+                Some(partition) => {
+                    self.resolve_partition_status(
+                        apdr,
+                        name,
+                        uri,
+                        partition,
+                        keys_by_asset.and_then(|keys| keys.get(asset_id)),
+                        warnings,
+                    )
+                    .await?
+                }
+                None => true,
+            };
+            if satisfied {
+                true_keys.insert((name.clone(), uri.clone()));
+            }
+        }
+        if !facts.assets.ready(&true_keys, resolution) {
+            return Ok(None);
+        }
+
+        // `timezone.utcnow()` in the reference; the run id keeps two runs of one instant apart.
+        let run_after = Utc::now();
+        let run_id = asset_run_id(run_after);
+        let partition_date = match &facts.assets.partition {
+            Some(partition) => {
+                let infos: Vec<(String, String)> = info.values().cloned().collect();
+                resolve_partition_date(
+                    partition,
+                    &infos,
+                    &apdr.partition_key,
+                    dag_id,
+                    apdr.partition_date,
+                )
+            }
+            None => None,
+        };
+
+        // The Dag document is read once per Dag, not once per APDR.
+        let entry = match documents.get(dag_id) {
+            Some(entry) => entry,
+            None => {
+                let document = dag_document(&mut **tx, dag_id, version).await?;
+                documents.entry(dag_id.to_string()).or_insert(document)
+            }
+        };
+        let Some(data) = entry else {
+            return Ok(None);
+        };
+        let serialized = data.get("dag").cloned().unwrap_or(Value::Null);
+        let bundle_version = resolved_bundle_version(&serialized, apdr.bundle_version.as_deref());
+        let Some(run_pk) = crate::port::create_queued_run(
+            self,
+            tx,
+            &crate::port::NewRun {
+                dag_id,
+                run_id: &run_id,
+                logical_date: None,
+                data_interval: None,
+                run_after,
+                run_type: "asset_triggered",
+                triggered_by: "ASSET",
+                bundle_version: bundle_version.as_deref(),
+                dag_version_id: version,
+                partition_key: Some(&apdr.partition_key),
+                partition_date,
+            },
+            data,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(ids) = events.get(&apdr.id)
+            && !ids.is_empty()
+        {
+            insert_consumed_events(tx, run_pk, ids).await?;
+        }
+        mark_apdr_created(tx, apdr.id, run_pk).await?;
+        Ok(Some(dag_id.to_string()))
+    }
+
+    /// `_resolve_asset_partition_status` (`SJR:2310-2363`): a logged non-rollup asset counts as
+    /// received; a rollup asset must satisfy its wait policy over the logged source keys.
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_partition_status(
+        &self,
+        apdr: &PendingApdr,
+        name: &str,
+        uri: &str,
+        partition: &PartitionSchedule,
+        actual: Option<&std::collections::BTreeSet<String>>,
+        warnings: &mut HashMap<String, String>,
+    ) -> Result<bool, SchedulerError> {
+        let mapper_json = partition.mapper(name, uri);
+        let mapper_type = mapper_json
+            .get("__type")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let mapper = match airflow_assets::mappers::PartitionMapper::parse(&mapper_json) {
+            Ok(mapper) => mapper,
+            Err(err) => {
+                if err.is_unsupported() {
+                    // Stuck only on our side (the reference runs any Python mapper): say it
+                    // once per Dag with a stable warning row.
+                    warnings.entry(apdr.target_dag_id.clone()).or_insert_with(|| format!(
+                        "Partition mapper for asset (name='{name}', uri='{uri}') in Dag '{}' cannot run in the Rust stack: {mapper_type}: {err}. Its pending partitioned Dag runs cannot be evaluated.",
+                        apdr.target_dag_id
+                    ));
+                }
+                return Ok(false);
+            }
+        };
+        if !mapper.is_rollup() {
+            return Ok(true);
+        }
+        let Some(wait_policy) = mapper.wait_policy() else {
+            return Ok(false);
+        };
+        let expected = match mapper.to_upstream(&apdr.partition_key) {
+            Ok(Some(expected)) => expected,
+            Ok(None) => std::collections::BTreeSet::new(),
+            Err(err) => {
+                eprintln!(
+                    "airflow-scheduler: {}: cannot map partition {} upstream for {name}: {err}",
+                    apdr.target_dag_id, apdr.partition_key
+                );
+                return Ok(false);
+            }
+        };
+        let empty = std::collections::BTreeSet::new();
+        let satisfaction = wait_policy.satisfied(actual.unwrap_or(&empty), &expected);
+        if satisfaction.unreachable {
+            let mut seen = self
+                .partition_unreachable_seen
+                .lock()
+                .expect("partition unreachable");
+            if seen.insert((
+                apdr.target_dag_id.clone(),
+                name.to_string(),
+                uri.to_string(),
+            )) {
+                eprintln!(
+                    "airflow-scheduler: rollup asset (name={name:?}, uri={uri:?}) on Dag {} is permanently unreachable: {}",
+                    apdr.target_dag_id,
+                    satisfaction
+                        .unreachable_reason
+                        .as_deref()
+                        .unwrap_or("the wait policy can never be satisfied")
+                );
+            }
+            return Ok(false);
+        }
+        Ok(satisfaction.satisfied)
+    }
+}
+
+/// `_resolve_partition_date` (`SJR:2365-2435`): the temporal anchor of the partition key across
+/// the contributing assets, the carried identity date when none is temporal, and None on a
+/// conflict or mapper error.
+fn resolve_partition_date(
+    partition: &PartitionSchedule,
+    asset_infos: &[(String, String)],
+    partition_key: &str,
+    dag_id: &str,
+    carried: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let mut anchors: std::collections::BTreeSet<DateTime<Utc>> = std::collections::BTreeSet::new();
+    for (name, uri) in asset_infos {
+        let mapper_json = partition.mapper(name, uri);
+        let mapper = match airflow_assets::mappers::PartitionMapper::parse(&mapper_json) {
+            Ok(mapper) => mapper,
+            Err(err) => {
+                eprintln!(
+                    "airflow-scheduler: {dag_id}: cannot resolve partition_date for {partition_key}: {err}; partition_date will be None"
+                );
+                return None;
+            }
+        };
+        match mapper.to_partition_date(partition_key) {
+            Ok(Some(anchor)) => {
+                anchors.insert(anchor);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!(
+                    "airflow-scheduler: {dag_id}: cannot resolve partition_date for {partition_key}: {err}; partition_date will be None"
+                );
+                return None;
+            }
+        }
+    }
+    if anchors.is_empty() {
+        return carried;
+    }
+    if anchors.len() > 1 {
+        eprintln!(
+            "airflow-scheduler: {dag_id}: upstream partition mappers resolved conflicting partition_date values for {partition_key}; leaving partition_date unset"
+        );
+        return None;
+    }
+    anchors.into_iter().next()
+}
+
+/// The unsupported-mapper warning row of a partitioned Dag, written once.
+async fn write_partition_warning(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    message: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into dag_warning (dag_id, warning_type, message, "timestamp")
+        values ($1, 'asset partition pending', $2, now())
+        on conflict (dag_id, warning_type) do nothing
+        "#,
+    )
+    .bind(dag_id)
+    .bind(message)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1416,5 +2033,94 @@ mod tests {
         assert_eq!(python_repr("s3://a"), "'s3://a'");
         assert_eq!(python_repr("it's"), "\"it's\"");
         assert_eq!(python_repr("both ' and \""), "'both \\' and \"'");
+    }
+
+    fn partitioned_timetable(mappers: Value, default: Value) -> AssetSchedule {
+        AssetSchedule::from_dag(&dag(json!({
+            "__type": "airflow.timetables.simple.PartitionedAssetTimetable",
+            "__var": {
+                "asset_condition": {"__type": "asset_all", "objects": [asset("a", "s3://a")]},
+                "partition_mapper_config": mappers,
+                "default_partition_mapper": default,
+                "batch_asset_events": true
+            }
+        })))
+    }
+
+    fn hourly() -> Value {
+        json!({"__type": "airflow.partition_mappers.temporal.StartOfHourMapper",
+               "__var": {"timezone": "UTC", "input_format": "%Y-%m-%dT%H:%M:%S",
+                         "output_format": "%Y-%m-%dT%H"}})
+    }
+
+    fn identity() -> Value {
+        json!({"__type": "airflow.partition_mappers.identity.IdentityMapper", "__var": {}})
+    }
+
+    #[test]
+    fn partitioned_timetable_keeps_its_mapper_configuration() {
+        let schedule = partitioned_timetable(json!([[asset("a", "s3://a"), hourly()]]), identity());
+        assert!(schedule.triggered);
+        assert!(schedule.partitioned);
+        let partition = schedule.partition.as_ref().expect("partition");
+        assert_eq!(partition.mapper("a", "s3://a"), hourly());
+        // A name lookup that misses goes to the default, never to the URI (3.4.1).
+        assert_eq!(partition.mapper("missing", "s3://a"), identity());
+        // The fingerprint is the sorted `{name}|{uri}` -> mapper object.
+        let fingerprint = partition.fingerprint();
+        assert_eq!(fingerprint, json!({"a|s3://a": hourly()}));
+    }
+
+    #[test]
+    fn non_partitioned_timetables_have_no_partition_configuration() {
+        assert!(
+            AssetSchedule::from_dag(&dag(json!({
+                "__type": "airflow.timetables.simple.AssetTriggeredTimetable",
+                "__var": {"asset_condition": asset("a", "s3://a")}
+            })))
+            .partition
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn partition_date_uses_the_anchor_or_the_carried_date() {
+        let schedule = partitioned_timetable(json!([[asset("a", "s3://a"), hourly()]]), identity());
+        let partition = schedule.partition.expect("partition");
+        let infos = vec![("a".to_string(), "s3://a".to_string())];
+        // The temporal mapper decodes the key to the period start.
+        assert_eq!(
+            resolve_partition_date(&partition, &infos, "2024-03-13T10", "d", None),
+            Some("2024-03-13T10:00:00Z".parse().expect("date"))
+        );
+        // No temporal anchor (identity): the date carried at queue time is returned.
+        let carried = Utc::now() - chrono::Duration::days(1);
+        let default = partitioned_timetable(json!([]), identity())
+            .partition
+            .expect("partition");
+        assert_eq!(
+            resolve_partition_date(&default, &infos, "2024-03-13T10", "d", Some(carried)),
+            Some(carried)
+        );
+        // Conflicting anchors leave it unset instead of masking the conflict.
+        let mixed = partitioned_timetable(
+            json!([
+                [asset("a", "s3://a"), hourly()],
+                [asset("b", "s3://b"), json!({"__type": "airflow.partition_mappers.temporal.StartOfDayMapper",
+                                             "__var": {"timezone": "UTC", "input_format": "%Y-%m-%dT%H",
+                                                       "output_format": "%Y-%m-%d"}})]
+            ]),
+            identity(),
+        )
+        .partition
+        .expect("partition");
+        let two = vec![
+            ("a".to_string(), "s3://a".to_string()),
+            ("b".to_string(), "s3://b".to_string()),
+        ];
+        assert_eq!(
+            resolve_partition_date(&mixed, &two, "2024-03-13T10", "d", Some(carried)),
+            None
+        );
     }
 }

@@ -54,7 +54,7 @@ pub fn compute_next_run(
         Err(TimetableError::Unsupported(type_name)) => return Err(NextRunError::Plugin(type_name)),
         // `SerializedDAG.next_dagrun_info` catches timetable decode/schedule errors and returns
         // `None` when there is no reference run to map through `run_info_from_dag_run` first.
-        Err(TimetableError::Invalid(message)) => {
+        Err(TimetableError::Invalid(message) | TimetableError::InvalidPartitionKey(message)) => {
             if reference_run.is_none() {
                 return Ok(None);
             }
