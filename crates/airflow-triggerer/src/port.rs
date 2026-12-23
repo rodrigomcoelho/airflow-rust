@@ -1299,6 +1299,7 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
             payload,
             legacy,
             legacy_error,
+            persist_seq,
         } => {
             if let Some(run) = state.lock().await.runs.get_mut(&id) {
                 run.events += 1;
@@ -1312,6 +1313,14 @@ async fn handle_runner_line(pool: &PgPool, job_id: i32, state: &Arc<Mutex<State>
                 event::EventPayload::Payload(payload) => {
                     dispatch_event(pool, id, &payload, legacy.as_ref(), legacy_error.as_deref())
                         .await
+                }
+            }
+            if let Some(seq) = persist_seq {
+                // The event is handled (stored, or terminally failed after its retries): the
+                // reference confirms stored events so the shared stream can advance past them.
+                if let Some(runner) = state.lock().await.runner.as_mut() {
+                    let frame = json!({ "type": "persisted", "seqs": [seq] });
+                    let _ = runner.outbox.send(format!("{frame}\n"));
                 }
             }
         }

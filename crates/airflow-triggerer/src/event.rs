@@ -37,6 +37,8 @@ pub enum RunnerFrame {
         /// `next_kwargs` that still uses it; `legacy_error` says it could not be encoded.
         legacy: Option<Value>,
         legacy_error: Option<String>,
+        /// A shared-stream event's sequence number: the runner confirms it persisted.
+        persist_seq: Option<i64>,
     },
     Callback {
         id: i32,
@@ -125,6 +127,7 @@ pub fn parse_runner_frame(line: &str) -> Option<RunnerFrame> {
                     .get("legacy_error")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                persist_seq: value.get("persist_seq").and_then(Value::as_i64),
             })
         }
         "callback" => {
@@ -270,6 +273,7 @@ mod tests {
                 payload: EventPayload::Payload(payload),
                 legacy: None,
                 legacy_error: None,
+                persist_seq: None,
             })
         );
     }
@@ -306,6 +310,7 @@ mod tests {
                     },
                     legacy: None,
                     legacy_error: None,
+                    persist_seq: None,
                 })
             );
         }
@@ -323,6 +328,7 @@ mod tests {
                 payload: EventPayload::Payload(json!({"task_instance_state": "success"})),
                 legacy: None,
                 legacy_error: None,
+                persist_seq: None,
             })
         );
     }
@@ -352,6 +358,7 @@ mod tests {
                 },
                 legacy: None,
                 legacy_error: None,
+                persist_seq: None,
             })
         );
     }
@@ -383,6 +390,7 @@ mod tests {
                 },
                 legacy: None,
                 legacy_error: None,
+                persist_seq: None,
             })
         );
     }

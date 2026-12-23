@@ -334,150 +334,21 @@ class TriggerComms:
                 future.set_exception(RuntimeError(reason))
 
 
-class _SubscriberOverflow(Exception):
-    """A subscriber fell behind its queue bound: the reference force-fails it too."""
-
-
-class _End:
-    pass
-
-
-_END = _End()
-
-
-def _force_put(queue, item):
-    """Deliver a terminal item even to a full queue, dropping its oldest event."""
-    while True:
-        try:
-            queue.put_nowait(item)
-            return
-        except asyncio.QueueFull:
-            try:
-                queue.get_nowait()
-            except asyncio.QueueEmpty:
-                return
-
-
-class SharedStreamManager:
-    """`airflow.triggers.shared_stream.SharedStreamManager`, fast path.
-
-    One poll task per shared key drives the trigger class's `open_shared_stream`;
-    each subscriber gets its own bounded queue and converts the raw events with
-    its own `filter_shared_stream`. Ack mode (a trigger overriding
-    `create_shared_stream_producer`) is not supported by the native triggerer.
-    """
-
-    def __init__(self, max_queue, cohort_grace_period):
-        self.groups = {}
-        self.max_queue = max_queue
-        self.cohort_grace_period = cohort_grace_period
-
-    def subscribe(self, trigger_id, trigger, key):
-        group = self.groups.get(key)
-        if group is None:
-            _, kwargs = trigger.serialize()
-            group = _SharedStreamGroup(self, key, type(trigger), kwargs)
-            self.groups[key] = group
-            group.start()
-        return group.subscribe(trigger_id)
-
-    async def unsubscribe(self, trigger_id, key):
-        group = self.groups.get(key)
-        if group is None:
-            return
-        group.unsubscribe(trigger_id)
-        if group.empty():
-            # Evict before awaiting the stop: a subscriber arriving meanwhile
-            # must build a fresh group, never attach to a dying one.
-            self.groups.pop(key, None)
-            await group.stop()
-
-    async def stop_all(self):
-        groups = list(self.groups.values())
-        self.groups.clear()
-        for group in groups:
-            await group.stop()
-
-
-class _SharedStreamGroup:
-    def __init__(self, manager, key, trigger_class, kwargs):
-        self.manager = manager
-        self.key = key
-        self.trigger_class = trigger_class
-        self.kwargs = kwargs
-        self.queues = {}
-        self.failed = set()
-        self.task = None
-
-    def start(self):
-        self.task = asyncio.create_task(self._poll())
-
-    async def _poll(self):
-        try:
-            if self.manager.cohort_grace_period:
-                await asyncio.sleep(self.manager.cohort_grace_period)
-            async for event in self.trigger_class.open_shared_stream(self.kwargs):
-                for trigger_id, queue in list(self.queues.items()):
-                    try:
-                        queue.put_nowait(event)
-                    except asyncio.QueueFull:
-                        # Bounded memory: the subscriber fails on its next read.
-                        self.failed.add(trigger_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            for queue in list(self.queues.values()):
-                _force_put(queue, error)
-        finally:
-            for queue in list(self.queues.values()):
-                _force_put(queue, _END)
-            if self.manager.groups.get(self.key) is self:
-                self.manager.groups.pop(self.key, None)
-
-    def subscribe(self, trigger_id):
-        queue = asyncio.Queue(maxsize=self.manager.max_queue)
-        self.queues[trigger_id] = queue
-        return self._iterate(trigger_id, queue)
-
-    async def _iterate(self, trigger_id, queue):
-        while True:
-            if trigger_id in self.failed:
-                self.failed.discard(trigger_id)
-                raise _SubscriberOverflow("shared stream subscriber queue overflowed")
-            item = await queue.get()
-            if item is _END:
-                return
-            if isinstance(item, BaseException):
-                raise item
-            yield item
-
-    def unsubscribe(self, trigger_id):
-        self.queues.pop(trigger_id, None)
-        self.failed.discard(trigger_id)
-
-    def empty(self):
-        return not self.queues
-
-    async def stop(self):
-        if self.task is None:
-            return
-        self.task.cancel()
-        try:
-            await self.task
-        except asyncio.CancelledError:
-            pass
-
-
 class Runner:
     def __init__(self, job_id, on_kill_timeout, comms):
         self.job_id = job_id
         self.on_kill_timeout = on_kill_timeout
         self.comms = comms
         from airflow.configuration import conf
+        from airflow.triggers.shared_stream import SharedStreamManager
 
+        # The reference class itself: it runs in this process of the user triggers anyway.
         self.shared_streams = SharedStreamManager(
-            max_queue=conf.getint(
+            max_subscriber_queue=conf.getint(
                 "triggerer", "shared_stream_subscriber_queue_size", fallback=1024
+            ),
+            ack_timeout=conf.getfloat(
+                "triggerer", "shared_stream_ack_timeout", fallback=300.0
             ),
             cohort_grace_period=conf.getfloat(
                 "triggerer", "shared_stream_cohort_grace_period", fallback=0.0
@@ -488,7 +359,7 @@ class Runner:
         self.legacy = {}
         self.stopping = False
 
-    def emit_event(self, trigger_id, event):
+    def emit_event(self, trigger_id, event, persist_seq=None):
         from airflow.sdk.serde import serialize
 
         state = getattr(event, "task_instance_state", None)
@@ -512,6 +383,9 @@ class Runner:
             "mro": [qualname(cls) for cls in type(event).__mro__],
             "payload": encoded,
         }
+        if persist_seq is not None:
+            # The parent confirms it after storing the event; the manager advances on that.
+            record["persist_seq"] = persist_seq
         if state is not None:
             record["state"] = getattr(state, "value", str(state))
             xcoms = getattr(event, "xcoms", None)
@@ -571,19 +445,26 @@ class Runner:
                     traceback.print_exc()
                     key = None
                 if key is not None:
-                    if (
-                        type(trigger).create_shared_stream_producer
-                        is not BaseEventTrigger.create_shared_stream_producer
-                    ):
-                        raise NotImplementedError(
-                            "shared stream ack mode is not supported by the native triggerer"
-                        )
                     shared_key = key
-                    event_stream = trigger.filter_shared_stream(
-                        self.shared_streams.subscribe(trigger_id, trigger, key)
+                    # subscribe() may start the group's poll task, which copies the context
+                    # but serves several triggers: it never belongs to this trigger.
+                    subscribe_context = contextvars.copy_context()
+                    subscribe_context.run(_current_trigger_id.set, None)
+                    shared_stream = subscribe_context.run(
+                        self.shared_streams.subscribe,
+                        trigger_id=trigger_id,
+                        trigger=trigger,
+                        key=key,
                     )
+                    event_stream = trigger.filter_shared_stream(shared_stream)
             async for event in event_stream:
-                self.emit_event(trigger_id, event)
+                persist_seq = None
+                if shared_key is not None:
+                    # Bound right before the send, with no await in between.
+                    persist_seq = self.shared_streams.bind_pending_event(
+                        trigger_id=trigger_id, key=shared_key
+                    )
+                self.emit_event(trigger_id, event, persist_seq)
         except asyncio.CancelledError as error:
             reason = error.args[0] if error.args else None
             expired = timeout_after is not None and timeout_after < datetime.now(timezone.utc)
@@ -734,6 +615,8 @@ class Runner:
             task = self.triggers.get(command["id"])
             if task is not None and not task.done():
                 task.cancel(command.get("reason"))
+        elif kind == "persisted":
+            self.shared_streams.confirm_persisted(command.get("seqs") or [])
         elif kind == "shutdown":
             self.stopping = True
 
