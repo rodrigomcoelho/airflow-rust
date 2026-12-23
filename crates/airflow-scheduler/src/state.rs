@@ -138,6 +138,9 @@ pub struct DagFacts {
     pub catchup: bool,
     /// `fail_fast`: the reference stops the run at the first failed task (PR3 here).
     pub fail_fast: bool,
+    /// The tasks that need expansion: own and ancestor mapped inputs, for the scheduler's
+    /// run-time expansion (`mapped.rs`).
+    pub mapped: HashMap<String, crate::mapped::MappedFacts>,
 }
 
 impl DagFacts {
@@ -170,6 +173,25 @@ impl DagFacts {
             task.upstream = upstream.get(&task.task_id).cloned().unwrap_or_default();
         }
 
+        let mut mapped = HashMap::new();
+        for (task_id, _) in tasks.tasks() {
+            if !tasks.needs_expansion(task_id) {
+                continue;
+            }
+            let context = tasks.mapped_context(task_id);
+            mapped.insert(
+                task_id.clone(),
+                crate::mapped::MappedFacts {
+                    expand_input: tasks.effective(task_id).and_then(|task| {
+                        airflow_dags::task_settings::expand_input(task).map(|(kind, value)| {
+                            serde_json::json!({"type": kind, "value": value})
+                        })
+                    }),
+                    group_inputs: context.group_inputs.clone(),
+                    in_loop: context.in_loop,
+                },
+            );
+        }
         let mut facts = Self {
             order,
             upstream,
@@ -183,6 +205,7 @@ impl DagFacts {
                 .get("fail_fast")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            mapped,
         };
         facts.leaves = facts.effective_leaves();
         facts.setup_ancestors = facts
