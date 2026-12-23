@@ -11,7 +11,7 @@ import os
 import time
 from pathlib import Path
 
-from airflow.triggers.base import BaseEventTrigger, BaseTrigger, TriggerEvent
+from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 
 def marker(name: str) -> None:
@@ -343,34 +343,6 @@ class FloodTrigger(BaseTrigger):
                 await asyncio.sleep(0)
         marker(f"{self.name}-done")
         yield TriggerEvent({"flooded": self.lines})
-
-
-class SharedStreamTrigger(BaseEventTrigger):
-    """Two tasks on one shared stream: the poll opens once and fans out to both."""
-
-    def __init__(self, name: str = "shared"):
-        super().__init__()
-        self.name = name
-
-    def serialize(self):
-        return ("trigger_fixtures.SharedStreamTrigger", {"name": self.name})
-
-    def shared_stream_key(self):
-        return ("trigger_fixtures.SharedStreamTrigger", "one-source")
-
-    @classmethod
-    async def open_shared_stream(cls, kwargs):
-        marker("shared-stream-open")
-        index = 0
-        while True:
-            yield index
-            index += 1
-            await asyncio.sleep(0.2)
-
-    async def filter_shared_stream(self, stream):
-        async for value in stream:
-            yield TriggerEvent({"shared": value, "name": self.name})
-            return
 
 
 class TemplatedTrigger(BaseTrigger):
