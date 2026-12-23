@@ -686,6 +686,9 @@ impl Triggerer {
         // for a task that actually starts from its trigger, and a normal trigger is one set
         // lookup.
         let mut dag_cache: HashMap<String, Option<CachedDag>> = HashMap::new();
+        // One lookup per distinct pinned template for the whole batch, not one per trigger:
+        // a start with 1,000 deferred triggers must not run 1,000 identical queries.
+        let mut template_cache: HashMap<Option<i32>, Option<String>> = HashMap::new();
         let mut assigned = Vec::with_capacity(rows.len());
         for row in &rows {
             let id: i32 = row.get("id");
@@ -814,7 +817,8 @@ impl Triggerer {
                     eprintln!("airflow-triggerer: cannot encrypt kwargs of trigger {id}: {err:?}")
                 }
             }
-            let log_path = Self::trigger_log_path(self.pool, self.job_id, row).await;
+            let log_path =
+                Self::trigger_log_path(self.pool, self.job_id, row, &mut template_cache).await;
             assigned.push(Assigned {
                 id,
                 classpath,
@@ -840,6 +844,7 @@ impl Triggerer {
         pool: &PgPool,
         job_id: i32,
         row: &sqlx::postgres::PgRow,
+        template_cache: &mut HashMap<Option<i32>, Option<String>>,
     ) -> Option<String> {
         let ti_id: Option<String> = row.try_get("ti_id").ok().flatten();
         if ti_id.is_none() {
@@ -851,9 +856,17 @@ impl Triggerer {
             };
         }
         let template_id: Option<i32> = row.try_get("log_template_id").ok().flatten();
-        let template = airflow_dags::task_log_path::template(pool, template_id)
-            .await
-            .ok()??;
+        let template = if let Some(cached) = template_cache.get(&template_id) {
+            cached.clone()
+        } else {
+            let loaded = airflow_dags::task_log_path::template(pool, template_id)
+                .await
+                .ok()
+                .flatten();
+            template_cache.insert(template_id, loaded.clone());
+            loaded
+        };
+        let template = template?;
         if !airflow_dags::task_log_path::supported(&template) {
             return None;
         }
@@ -3111,7 +3124,7 @@ mod tests {
             .await
             .expect("assigned rows");
         assert_eq!(rows.len(), 1);
-        let path = Triggerer::trigger_log_path(pool, 42, &rows[0])
+        let path = Triggerer::trigger_log_path(pool, 42, &rows[0], &mut HashMap::new())
             .await
             .expect("log path");
         assert_eq!(
