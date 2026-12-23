@@ -438,6 +438,7 @@ step "worker/queues" sh harness/worker/queues.sh
 step "worker/warm_shutdown" sh harness/worker/warm_shutdown.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
+step "scheduler/auto-pause" sh harness/scheduler/auto-pause.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
