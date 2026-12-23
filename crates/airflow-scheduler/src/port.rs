@@ -344,6 +344,10 @@ pub struct Scheduler {
     last_drain: std::sync::Mutex<Option<std::time::Instant>>,
     last_heartbeat_check: std::sync::Mutex<Option<std::time::Instant>>,
     last_orphanage: std::sync::Mutex<Option<std::time::Instant>>,
+    last_executor_events: std::sync::Mutex<Option<std::time::Instant>>,
+    executor_events_down: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Where the Celery result rows live; `Unsupported` for a redis:// or rpc:// backend.
+    result_source: crate::executor_events::ResultSource,
     /// `(dag_id, dag_version_id)` of asset timetables already reported as not ported.
     pub(crate) warned_asset_timetables: std::sync::Mutex<HashSet<String>>,
     /// `(dag_id, name, uri)` of unreachable rollup assets already warned about
@@ -728,12 +732,211 @@ fn scheduled_run_id(
     format!("scheduled__{suffix}")
 }
 
+/// What an executor event still requires of the attempt under the row lock: a task requeued
+/// between the poll and this transaction keeps its row id but gets a new
+/// `external_executor_id`, so the old SUCCESS row must not fail the new healthy attempt.
+pub(crate) struct FailureGuard<'a> {
+    pub external_executor_id: &'a str,
+    pub queued_by_job_id: i32,
+    /// A queued SUCCESS from before a resumed deferral must not fail the task.
+    pub reject_resumed_success: bool,
+    /// The reference writes this `Log` row in the same session as the failure.
+    pub log_event: Option<(&'a str, &'a str)>,
+}
+
+/// `handle_failure` for one attempt this scheduler owns (`SJR:1690-1830`): in one locked
+/// transaction, archive the attempt and open the next try (`up_for_retry`, so `retry_delay`
+/// applies) or fail it, then queue the dag-processor callback and write the log row.
+/// `expected` is the state set the caller read, and `guard` the attempt identity an executor
+/// event read before it: a row that changed since is left alone.
+pub(crate) async fn handle_attempt_failure(
+    pool: &PgPool,
+    id: &str,
+    expected: &[&str],
+    msg: &str,
+    heartbeat_timeout: Option<f64>,
+    guard: Option<FailureGuard<'_>>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        r#"
+        select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.try_number, ti.max_tries,
+               ti.state as ti_state, ti.working_set,
+               ti.external_executor_id, ti.queued_by_job_id, ti.next_method,
+               ti.last_heartbeat_at < now() - make_interval(secs => $2) as heartbeat_expired,
+               coalesce(
+                   ti.dag_version_id,
+                   dr.created_dag_version_id,
+                   (select id from dag_version where dag_id = ti.dag_id
+                     order by version_number desc limit 1)
+               )::text as dag_version_id,
+               ti.region_index as map_index, ti.region_id::text as region_id, ti.region_index,
+               ti.hostname, ti.context_carrier, ti.queue,
+               d.relative_fileloc, d.bundle_name,
+               dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
+               dr.start_date, dr.end_date, dr.clear_number, dr.run_type, dr.state,
+               dr.bundle_version, dr.conf, dr.triggering_user_name, dr.partition_key,
+               dr.partition_date, n.content as note
+          from task_instance ti
+          join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+          join dag d on d.dag_id = ti.dag_id
+          left join dag_run_note n on n.dag_run_id = dr.id
+         where ti.id = $1::uuid
+         for update of ti
+        "#,
+    )
+    .bind(id)
+    .bind(heartbeat_timeout.unwrap_or(0.0))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let state: Option<String> = row.get("ti_state");
+    let working_set: bool = row.get("working_set");
+    if !working_set
+        || !state
+            .as_deref()
+            .is_some_and(|state| expected.contains(&state))
+    {
+        return Ok(false);
+    }
+    // The attempt may have been requeued between the caller's read and this lock: it keeps
+    // its row id, but a new external id means this event belongs to the old attempt.
+    if let Some(guard) = &guard {
+        let external: Option<String> = row.try_get("external_executor_id")?;
+        let owner: Option<i32> = row.try_get("queued_by_job_id")?;
+        let next_method: Option<String> = row.try_get("next_method")?;
+        if external.as_deref() != Some(guard.external_executor_id)
+            || owner != Some(guard.queued_by_job_id)
+            || (guard.reject_resumed_success
+                && state.as_deref() == Some("queued")
+                && next_method.is_some())
+        {
+            return Ok(false);
+        }
+    }
+    // A heartbeat may have landed between the caller's read and this lock: the task is alive.
+    if heartbeat_timeout.is_some() && !row.get::<bool, _>("heartbeat_expired") {
+        return Ok(false);
+    }
+    let try_number: i32 = row.get("try_number");
+    let max_tries: i32 = row.get("max_tries");
+    if try_number <= max_tries {
+        let next_id = reset_attempt(&mut tx, id).await?;
+        sqlx::query(
+            "update task_instance set state = 'up_for_retry', updated_at = now() where id = $1::uuid",
+        )
+        .bind(&next_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            r#"
+            update task_instance
+               set state = 'failed', end_date = now(),
+                   duration = case when start_date is not null
+                                   then extract(epoch from (now() - start_date))
+                                   else duration end,
+                   next_method = null, next_kwargs = null, trigger_id = null,
+                   updated_at = now()
+             where id = $1::uuid
+            "#,
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    // `TaskCallbackRequest` (`SJR:4120-4170`): the killed task's callback is queued for the
+    // dag-processor while `handle_failure` moves the TI out of its state.
+    let callback_type = if try_number <= max_tries {
+        "up_for_retry"
+    } else {
+        "failed"
+    };
+    let dag_id: String = row.get("dag_id");
+    let run_id: String = row.get("run_id");
+    let context_from_server = json!({
+        "dag_run": run_json(&row, &dag_id, &run_id),
+        "max_tries": max_tries,
+        "variables": [],
+        "connections": [],
+        "xcom_keys_to_clear": [],
+    });
+    let request = json!({
+        "filepath": row.get::<Option<String>, _>("relative_fileloc").unwrap_or_default(),
+        "bundle_name": row.get::<Option<String>, _>("bundle_name"),
+        "bundle_version": row.get::<Option<String>, _>("bundle_version"),
+        "version_data": Value::Null,
+        "msg": msg,
+        "ti": ti_json(&row),
+        "task_callback_type": callback_type,
+        "context_from_server": context_from_server,
+        "type": "TaskCallbackRequest",
+    });
+    let data = json!({
+        "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
+        "__type": "dict",
+    });
+    sqlx::query(
+        r#"
+        insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
+        values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
+        "#,
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(sqlx::types::Json(data))
+    .bind(row.get::<Option<String>, _>("bundle_name"))
+    .execute(&mut *tx)
+    .await?;
+    // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
+    sqlx::query(
+        r#"
+        insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
+                         try_number, logical_date, owner, extra)
+        select now(), 'failed', ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index,
+               ti.try_number, dr.logical_date, d.owners, null
+        from task_instance ti
+        join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+        join dag d on d.dag_id = ti.dag_id
+        where ti.id = $1::uuid
+        "#,
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    // The reference writes the caller's event log in the same session as the failure.
+    if let Some((event, extra)) = guard.as_ref().and_then(|guard| guard.log_event) {
+        sqlx::query(
+            r#"
+            insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
+                             try_number, logical_date, owner, extra)
+            select now(), $2, ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index,
+                   ti.try_number, dr.logical_date, d.owners, $3
+            from task_instance ti
+            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+            join dag d on d.dag_id = ti.dag_id
+            where ti.id = $1::uuid
+            "#,
+        )
+        .bind(id)
+        .bind(event)
+        .bind(extra)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 impl Scheduler {
     pub async fn start(config: SchedulerConfig) -> Result<Self, SchedulerError> {
         validate_parallelism(config.parallel_slots)?;
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| SchedulerError::Database(sqlx::Error::PoolClosed))?;
+        let (result_source, result_line) = crate::executor_events::ResultSource::from_config();
+        println!("{result_line}");
         let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         let executor = airflow_config::get("core", "executor")
@@ -778,6 +981,9 @@ impl Scheduler {
             last_drain: std::sync::Mutex::new(None),
             last_heartbeat_check: std::sync::Mutex::new(None),
             last_orphanage: std::sync::Mutex::new(None),
+            last_executor_events: std::sync::Mutex::new(None),
+            executor_events_down: std::sync::Mutex::new(None),
+            result_source,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(
@@ -876,6 +1082,7 @@ impl Scheduler {
         actions += self.create_scheduled_runs(&mut skipped).await?;
         actions += self.check_trigger_timeouts().await?;
         actions += self.check_awaiting_input_timeouts().await?;
+        actions += self.process_executor_events().await?;
         actions += self.check_stuck_queued().await?;
         actions += self.start_queued_runs().await?;
 
@@ -951,9 +1158,15 @@ impl Scheduler {
         );
         let mut actions = 0;
         for id in &ids {
-            if self
-                .handle_attempt_failure(id, &["running", "restarting"], &msg, Some(timeout))
-                .await?
+            if handle_attempt_failure(
+                self.pool,
+                id,
+                &["running", "restarting"],
+                &msg,
+                Some(timeout),
+                None,
+            )
+            .await?
             {
                 actions += 1;
             }
@@ -967,148 +1180,74 @@ impl Scheduler {
             .unwrap_or(300.0)
     }
 
-    /// `handle_failure` for one attempt this scheduler owns (`SJR:1690-1830`): in one locked
-    /// transaction, archive the attempt and open the next try (`up_for_retry`, so `retry_delay`
-    /// applies) or fail it, then queue the dag-processor callback and write the log row.
-    /// `expected` is the state set the caller read: a row that changed since is left alone.
-    async fn handle_attempt_failure(
-        &self,
-        id: &str,
-        expected: &[&str],
-        msg: &str,
-        heartbeat_timeout: Option<f64>,
-    ) -> Result<bool, SchedulerError> {
-        let mut tx = self.pool.begin().await?;
-        let row = sqlx::query(
-            r#"
-            select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.try_number, ti.max_tries,
-                   ti.state as ti_state, ti.working_set,
-                   ti.last_heartbeat_at < now() - make_interval(secs => $2) as heartbeat_expired,
-                   coalesce(
-                       ti.dag_version_id,
-                       dr.created_dag_version_id,
-                       (select id from dag_version where dag_id = ti.dag_id
-                         order by version_number desc limit 1)
-                   )::text as dag_version_id,
-                   ti.region_index as map_index, ti.region_id::text as region_id, ti.region_index,
-                   ti.hostname, ti.context_carrier, ti.queue,
-                   d.relative_fileloc, d.bundle_name,
-                   dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
-                   dr.start_date, dr.end_date, dr.clear_number, dr.run_type, dr.state,
-                   dr.bundle_version, dr.conf, dr.triggering_user_name, dr.partition_key,
-                   dr.partition_date, n.content as note
-              from task_instance ti
-              join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-              join dag d on d.dag_id = ti.dag_id
-              left join dag_run_note n on n.dag_run_id = dr.id
-             where ti.id = $1::uuid
-             for update of ti
-            "#,
-        )
-        .bind(id)
-        .bind(heartbeat_timeout.unwrap_or(0.0))
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(row) = row else {
-            return Ok(false);
+    /// `process_executor_events` (`SJR:1471-1860`): a terminal Celery row for a live attempt
+    /// repairs the TI through `handle_failure`. Polled at most once per second; the two batch
+    /// queries and the per-event transaction live in `executor_events`.
+    async fn process_executor_events(&self) -> Result<usize, SchedulerError> {
+        let due = self
+            .last_executor_events
+            .lock()
+            .map(|last| last.is_none_or(|instant| instant.elapsed().as_secs_f64() >= 1.0))
+            .unwrap_or(false);
+        if !due {
+            return Ok(0);
+        }
+        if let Ok(mut last) = self.last_executor_events.lock() {
+            *last = Some(std::time::Instant::now());
+        }
+        let Some(result_pool) = self.result_source.pool(self.pool) else {
+            return Ok(0);
         };
-        let state: Option<String> = row.get("ti_state");
-        let working_set: bool = row.get("working_set");
-        if !working_set
-            || !state
-                .as_deref()
-                .is_some_and(|state| expected.contains(&state))
-        {
-            return Ok(false);
+        if self.result_events_down() {
+            return Ok(0);
         }
-        // A heartbeat may have landed between the caller's read and this lock: the task is alive.
-        if heartbeat_timeout.is_some() && !row.get::<bool, _>("heartbeat_expired") {
-            return Ok(false);
-        }
-        let try_number: i32 = row.get("try_number");
-        let max_tries: i32 = row.get("max_tries");
-        if try_number <= max_tries {
-            let next_id = reset_attempt(&mut tx, id).await?;
-            sqlx::query("update task_instance set state = 'up_for_retry' where id = $1::uuid")
-                .bind(&next_id)
-                .execute(&mut *tx)
-                .await?;
-        } else {
-            sqlx::query(
-                r#"
-                update task_instance
-                   set state = 'failed', end_date = now(),
-                       duration = case when start_date is not null
-                                       then extract(epoch from (now() - start_date))
-                                       else duration end,
-                       next_method = null, next_kwargs = null, trigger_id = null
-                 where id = $1::uuid
-                "#,
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        }
-        // `TaskCallbackRequest` (`SJR:4120-4170`): the killed task's callback is queued for the
-        // dag-processor while `handle_failure` moves the TI out of its state.
-        let callback_type = if try_number <= max_tries {
-            "up_for_retry"
-        } else {
-            "failed"
+        let events = match crate::executor_events::poll(self.pool, result_pool).await {
+            Ok(events) => {
+                if let Ok(mut down) = self.executor_events_down.lock() {
+                    *down = None;
+                }
+                events
+            }
+            Err(err) => {
+                self.mark_result_events_down(&err);
+                return Ok(0);
+            }
         };
-        let dag_id: String = row.get("dag_id");
-        let run_id: String = row.get("run_id");
-        let context_from_server = json!({
-            "dag_run": run_json(&row, &dag_id, &run_id),
-            "max_tries": max_tries,
-            "variables": [],
-            "connections": [],
-            "xcom_keys_to_clear": [],
-        });
-        let request = json!({
-            "filepath": row.get::<Option<String>, _>("relative_fileloc").unwrap_or_default(),
-            "bundle_name": row.get::<Option<String>, _>("bundle_name"),
-            "bundle_version": row.get::<Option<String>, _>("bundle_version"),
-            "version_data": Value::Null,
-            "msg": msg,
-            "ti": ti_json(&row),
-            "task_callback_type": callback_type,
-            "context_from_server": context_from_server,
-            "type": "TaskCallbackRequest",
-        });
-        let data = json!({
-            "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
-            "__type": "dict",
-        });
-        sqlx::query(
-            r#"
-            insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
-            values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
-            "#,
-        )
-        .bind(uuid::Uuid::new_v4().to_string())
-        .bind(sqlx::types::Json(data))
-        .bind(row.get::<Option<String>, _>("bundle_name"))
-        .execute(&mut *tx)
-        .await?;
-        // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
-        sqlx::query(
-            r#"
-            insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
-                             try_number, logical_date, owner, extra)
-            select now(), 'failed', ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index,
-                   ti.try_number, dr.logical_date, d.owners, null
-            from task_instance ti
-            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-            join dag d on d.dag_id = ti.dag_id
-            where ti.id = $1::uuid
-            "#,
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(true)
+        let executor = airflow_config::get("core", "executor")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "CeleryExecutor".to_string());
+        let mut actions = 0;
+        for event in events {
+            match crate::executor_events::apply(self.pool, self.job_id, &executor, &event).await {
+                Ok(true) => actions += 1,
+                Ok(false) => {}
+                // One bad event must not end the pass or block the later ones.
+                Err(err) => {
+                    eprintln!("airflow-scheduler: executor event {}: {err}", event.label());
+                }
+            }
+        }
+        Ok(actions)
+    }
+
+    fn result_events_down(&self) -> bool {
+        self.executor_events_down
+            .lock()
+            .map(|down| down.is_some_and(|until| until > std::time::Instant::now()))
+            .unwrap_or(false)
+    }
+
+    fn mark_result_events_down(&self, err: &sqlx::Error) {
+        let now = std::time::Instant::now();
+        let Ok(mut down) = self.executor_events_down.lock() else {
+            return;
+        };
+        if down.is_none_or(|until| until <= now) {
+            eprintln!(
+                "airflow-scheduler: cannot read Celery executor events, skipping them for 60 s: {err}"
+            );
+        }
+        *down = Some(now + std::time::Duration::from_secs(60));
     }
 
     /// `_finalize_draining_dags` (`SJR:1918-1957`): a draining dag with no unfinished run becomes
@@ -2328,5 +2467,67 @@ mod tests {
             effective_cached(&cache, "d", "v1", "hash-b").is_none(),
             "a rewritten version row must not reuse the old effective tasks"
         );
+    }
+
+    /// A database without `celery_taskmeta` (Celery creates it lazily) must not end the pass:
+    /// the poll error is logged once and cooled down.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_missing_result_table_does_not_end_the_pass() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&dsn).await;
+        let pool: &'static PgPool = Box::leak(Box::new(scratch.pool().clone()));
+        // One live attempt: the poll only reads the result table when there is one.
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('down_dag', false, false, 'dags-folder', '/opt/airflow/dags/down.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date, conf)
+            values (nextval('dag_run_id_seq'), 'down_dag', 'down_run', 'manual', now(), 'running',
+                    '2026-11-19T00:00:00Z', '{}'::jsonb);
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, state, working_set, queued_by_job_id,
+                                       external_executor_id)
+            values ('00000000-0000-4000-8000-0000000000aa'::uuid, 't', 'down_dag', 'down_run',
+                    1, 0, 'default_pool', 1, 'default', 'queued', true, 0, 'celery-down');
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("live attempt");
+        let scheduler = Scheduler {
+            pool,
+            job_id: 0,
+            config: SchedulerConfig::from_config(),
+            last_adoption: Mutex::new(None),
+            last_drain: Mutex::new(None),
+            last_heartbeat_check: Mutex::new(None),
+            last_orphanage: Mutex::new(None),
+            last_executor_events: Mutex::new(None),
+            executor_events_down: Mutex::new(None),
+            result_source: crate::executor_events::ResultSource::Metadata,
+            warned_asset_timetables: Mutex::new(HashSet::new()),
+            partition_unreachable_seen: Mutex::new(HashSet::new()),
+            dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
+            run_failures: Mutex::new(HashMap::new()),
+            effective: Mutex::new(HashMap::new()),
+            warned_pool_lines: Mutex::new(HashSet::new()),
+            last_pool_warning: Mutex::new(None),
+        };
+        assert_eq!(
+            scheduler
+                .process_executor_events()
+                .await
+                .expect("the pass goes on"),
+            0
+        );
+        assert!(scheduler.result_events_down(), "the failure is cooled down");
     }
 }

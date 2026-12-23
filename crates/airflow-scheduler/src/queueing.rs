@@ -912,10 +912,12 @@ impl Scheduler {
                         ),
                     )
                     .await?;
-                    self.handle_attempt_failure(
+                    crate::port::handle_attempt_failure(
+                        self.pool,
                         &id,
                         &["queued"],
                         &format!("Task could not be published to the broker ({err})."),
+                        None,
                         None,
                     )
                     .await?;
@@ -1031,6 +1033,9 @@ mod tests {
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            last_executor_events: Mutex::new(None),
+            executor_events_down: Mutex::new(None),
+            result_source: crate::executor_events::ResultSource::Metadata,
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         }

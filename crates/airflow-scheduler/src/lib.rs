@@ -7,6 +7,7 @@ mod auto_pause;
 mod callback;
 pub mod dag_cache;
 pub mod deadlines;
+pub mod executor_events;
 pub mod mapped;
 pub mod port;
 pub mod state;
