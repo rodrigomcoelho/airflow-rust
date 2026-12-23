@@ -113,17 +113,22 @@ impl ResultWriter {
 }
 
 /// Whether a failed write says the backend is unreachable (skip the next writes for a while)
-/// or only that one row was refused (log it and keep storing the others).
+/// or only that one row was refused (log it and keep storing the others). A restarting
+/// PostgreSQL answers with a database error: class 08 (connection exception), 57P01/57P02/57P03
+/// (shutdown, crash, cannot connect now) and 53300 (too many connections).
 fn backend_down(err: &sqlx::Error) -> bool {
-    matches!(
-        err,
+    match err {
         sqlx::Error::Io(_)
-            | sqlx::Error::Tls(_)
-            | sqlx::Error::Protocol(_)
-            | sqlx::Error::PoolTimedOut
-            | sqlx::Error::PoolClosed
-            | sqlx::Error::AnyDriverError(_)
-    )
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::Protocol(_)
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::AnyDriverError(_) => true,
+        sqlx::Error::Database(database) => database.code().is_some_and(|code| {
+            code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03" | "53300")
+        }),
+        _ => false,
+    }
 }
 
 fn spawn_writer(
@@ -235,13 +240,61 @@ mod tests {
         );
     }
 
+    #[derive(Debug)]
+    struct FakeDatabaseError(&'static str);
+
+    impl std::fmt::Display for FakeDatabaseError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for FakeDatabaseError {}
+
+    impl sqlx::error::DatabaseError for FakeDatabaseError {
+        fn message(&self) -> &str {
+            self.0
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(std::borrow::Cow::Borrowed(self.0))
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+    }
+
+    fn database_error(code: &'static str) -> sqlx::Error {
+        sqlx::Error::Database(Box::new(FakeDatabaseError(code)))
+    }
+
     #[test]
     fn only_connection_errors_and_timeouts_mark_the_backend_down() {
         assert!(backend_down(&sqlx::Error::PoolTimedOut));
         assert!(backend_down(&sqlx::Error::PoolClosed));
         assert!(backend_down(&sqlx::Error::Protocol("gone".into())));
+        // A restarting PostgreSQL answers with a database error, not an I/O one.
+        for code in ["57P01", "57P02", "57P03", "53300", "08006", "08001"] {
+            assert!(backend_down(&database_error(code)), "{code}");
+        }
         assert!(!backend_down(&sqlx::Error::RowNotFound));
         assert!(!backend_down(&sqlx::Error::ColumnNotFound("x".into())));
         assert!(!backend_down(&sqlx::Error::Configuration("x".into())));
+        // A refused row is not an unreachable backend.
+        assert!(!backend_down(&database_error("23505")), "unique violation");
+        assert!(!backend_down(&database_error("42P01")), "missing table");
     }
 }
