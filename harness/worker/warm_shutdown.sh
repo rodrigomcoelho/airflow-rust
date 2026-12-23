@@ -21,12 +21,17 @@ WORKER_PID=""
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 
 cleanup() {
+  status=$?
   kill_own "target/debug/airflow-worker"
   kill_own "target/debug/airflow-scheduler"
   kill_own "target/debug/airflow-execution"
   rm -f dags/warm_shutdown.py
   $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
-  rm -rf "$HOME_DIR"
+  if [ "$status" = 0 ]; then
+    rm -rf "$HOME_DIR"
+  else
+    echo "a case failed: the worker and task logs are kept in $HOME_DIR" >&2
+  fi
 }
 trap cleanup EXIT
 
