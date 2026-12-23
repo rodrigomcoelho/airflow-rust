@@ -32,7 +32,7 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 | `schedule_tis`: write by id with a state CAS (one query per TI, no chunk) | `DR:2687-2800` | ported (SC1) | DB test (`AIRFLOW_SCHEDULER_DSN`) |
 | `EmptyOperator` fast path (success directly, no worker) | `DR:2796-2810` | ported (SC1) | unit + harness |
 | `start_from_trigger` | `DR:2719-2760`, `TI:2688` | fallback with a warning: the task stays queued to the worker | no own gate (warning in `dag_warning`) |
-| `fail_fast` / `max_consecutive_failed_dag_runs` | `DR:1440-1470` | pending (PR3); `fail_fast` writes a warning until then | `core-state.sh` (warning) |
+| `fail_fast` / `max_consecutive_failed_dag_runs` | `DR:1440-1470` | pending (PR3); `fail_fast` writes a warning until then | DB test (`AIRFLOW_SCHEDULER_DSN`) |
 | `_are_premature_tis` | `DR:1867-1884` | ported on the common path: retry, reschedule and live states count as runnable | `core-state.sh` |
 | `expansion` of mapped tasks / regions / loops | `DR:1755-1850` | out of v1 (ADR-031/032) | documented refusal |
 | Dag and task callbacks | `DR:1607-1650`, `SJR:4120-4170` | ported | `harness/scheduler/callbacks.sh`, `task-callbacks.sh` |
@@ -66,9 +66,9 @@ The Rust scheduler writes a durable warning when it runs a feature it does not s
 
 The dag-processor reconciles only the four types it produces itself
 (`airflow-dagproc/src/store.rs::WARNING_TYPES`), so a Dag reparse does not delete the warning
-(DB test in `airflow-dagproc`, `AIRFLOW_DAGPROC_DSN`). `core-state.sh` checks that the warning is
-written. The reference (Python) dag-processor does delete warning types it does not produce on a
-reparse, so the survival holds for the native dag-processor, not for the reference stack.
+(DB test in `airflow-dagproc`, `AIRFLOW_DAGPROC_DSN`). The reference (Python) dag-processor does
+delete warning types it does not produce on a reparse, so the survival holds for the native
+dag-processor, not for the reference stack (the harness therefore does not check it).
 
 ### Going back to the reference scheduler
 

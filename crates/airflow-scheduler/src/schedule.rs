@@ -1399,6 +1399,32 @@ mod tests {
             .expect("second read")
             .expect("cached facts");
         assert_eq!(first.order, second.order);
+
+        // The unsupported-feature warning is a real dag_warning row.
+        sqlx::raw_sql(
+            r#"
+            create temp table dag_warning (
+                dag_id varchar(250) not null,
+                warning_type varchar(100) not null,
+                message text,
+                timestamp timestamptz,
+                primary key (dag_id, warning_type)
+            );
+            "#,
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("warning fixture");
+        scheduler
+            .warn_unsupported(&mut tx, "d", "", "fail_fast")
+            .await
+            .expect("warn");
+        let warnings: Vec<(String, String)> =
+            sqlx::query_as("select dag_id, warning_type from dag_warning")
+                .fetch_all(&mut *tx)
+                .await
+                .expect("read warnings");
+        assert_eq!(warnings, [("d".to_string(), WARNING_TYPE.to_string())]);
         tx.rollback().await.expect("rollback");
     }
 }

@@ -537,6 +537,14 @@ mod tests {
     }
 
     #[test]
+    fn fail_fast_comes_from_the_dag_payload() {
+        let data = json!({"dag": {"fail_fast": true, "tasks": []}});
+        let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+        let facts = DagFacts::from_tasks(&tasks, data.get("dag").unwrap());
+        assert!(facts.fail_fast);
+    }
+
+    #[test]
     fn leaves_ignore_plain_teardowns() {
         let facts = dag();
         assert!(facts.leaves.contains("work"));

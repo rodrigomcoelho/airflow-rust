@@ -172,13 +172,4 @@ if ! diff -u "$WORK/reference.tis" "$WORK/rust.tis"; then
   exit 1
 fi
 
-# Unsupported-feature warnings are written for fail_fast until it lands (condition 1); the
-# survival across a reparse is a property of the native dag-processor and is tested there.
-warnings=$(psql_q "select count(*) from dag_warning where warning_type = 'scheduler unsupported feature'")
-[ "$warnings" -ge 1 ] || {
-  echo "expected the fail_fast warning, found $warnings" >&2
-  psql_q "select dag_id, warning_type from dag_warning order by 1,2" >&2 || true
-  exit 1
-}
-
 echo "SC1 CORE STATE MATCHES ($(wc -l < "$WORK/reference.runs" | tr -d ' ') runs, $(wc -l < "$WORK/reference.tis" | tr -d ' ') task instances)"
