@@ -194,6 +194,7 @@ dependencies = [
  "airflow-serialized",
  "airflow-timetable",
  "chrono",
+ "getrandom 0.4.4",
  "md-5",
  "serde",
  "serde_json",

@@ -39,8 +39,8 @@ use airflow_bundle::{
 use md5::{Digest, Md5};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use sqlx::postgres::PgListener;
+use sqlx::{Acquire, PgPool, Postgres, Transaction};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::store;
@@ -267,7 +267,63 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Database(err) => Some(err),
+            Error::Bundle(err) => Some(err),
+            Error::Write(err) => Some(err),
+            Error::DagWrite(err) => Some(err),
+            Error::DagRow(err) => Some(err),
+            Error::Child(_) | Error::Json(_) => None,
+        }
+    }
+}
+
+impl Error {
+    /// A new attempt can fix this error: connection loss, serialization failure, deadlock,
+    /// lock/statement timeout, too many connections, server restart or a version lock
+    /// (`utils/retries.py:38-53` retries every `DBAPIError`; a constraint violation is one
+    /// Dag's error instead, `collection.py:300-310`).
+    fn is_retryable(&self) -> bool {
+        match self {
+            Error::Database(err) => retryable_sqlx(err),
+            Error::Write(airflow_serialized::WriteError::Database(err)) => retryable_sqlx(err),
+            Error::Write(airflow_serialized::WriteError::VersionLocked) => true,
+            Error::DagWrite(err) => dag_write_retryable(err),
+            _ => false,
+        }
+    }
+}
+
+/// `airflow_dagrow::WriteError` is classified in one place: every variant an attempt cannot fix
+/// is a Dag error, and a database error only retries when it is transient.
+fn dag_write_retryable(err: &airflow_dagrow::WriteError) -> bool {
+    match err {
+        airflow_dagrow::WriteError::Database(err) => retryable_sqlx(err),
+        _ => false,
+    }
+}
+
+fn retryable_sqlx(err: &sqlx::Error) -> bool {
+    match err {
+        sqlx::Error::Database(database) => match database.code().as_deref() {
+            Some(code) if code.starts_with("08") => true, // connection exception
+            Some("40001") => true,                        // serialization failure
+            Some("40P01") => true,                        // deadlock detected
+            Some("55P03") => true,                        // lock not available
+            Some("53300") => true,                        // too many connections
+            Some("57P01" | "57P02" | "57P03") => true,    // server shutdown or restart
+            Some("57014") => database.message().contains("timeout"),
+            _ => false,
+        },
+        sqlx::Error::Io(_)
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::WorkerCrashed => true,
+        _ => false,
+    }
+}
 
 impl From<sqlx::Error> for Error {
     fn from(err: sqlx::Error) -> Self {
@@ -337,6 +393,142 @@ fn dag_relative(dag: &ParsedDag, result: &ParsedFile) -> String {
         .as_str()
         .map(str::to_string)
         .unwrap_or_else(|| result.relative.clone())
+}
+
+/// `[database] max_db_retries` (`utils/retries.py:35`): total attempts of one write, not retries
+/// after the first.
+fn max_db_retries() -> u32 {
+    number("database", "max_db_retries", 3.0).max(1.0) as u32
+}
+
+/// `tenacity.wait_random_exponential(multiplier=0.5, max=5)`: uniform(0, min(5, 0.5 * 2^(n-1))).
+fn retry_wait(attempt: u32) -> Duration {
+    let cap = (0.5 * 2f64.powi(attempt.saturating_sub(1) as i32)).min(5.0);
+    let mut bytes = [0u8; 8];
+    let fraction = match getrandom::fill(&mut bytes) {
+        Ok(()) => u64::from_le_bytes(bytes) as f64 / u64::MAX as f64,
+        Err(_) => 0.5,
+    };
+    Duration::from_secs_f64(fraction * cap)
+}
+
+/// Saved round trips the second pass adds: zero for a healthy file.
+#[derive(Debug, Default, Clone, Copy)]
+struct WriteCounts {
+    savepoints: usize,
+    dag_writes: usize,
+}
+
+struct WriteRetry {
+    attempts: u32,
+    due: Instant,
+}
+
+/// Files whose write hit a retryable error, with the time of their next attempt. The writer never
+/// sleeps: the round keeps going and the file is parsed again when it is due.
+#[derive(Default)]
+struct WriteRetries {
+    entries: HashMap<(String, String), WriteRetry>,
+}
+
+impl WriteRetries {
+    fn failed(&mut self, key: (String, String), attempts_allowed: u32) -> (u32, Duration) {
+        let entry = self.entries.entry(key).or_insert(WriteRetry {
+            attempts: 0,
+            due: Instant::now(),
+        });
+        entry.attempts += 1;
+        let wait = retry_wait(entry.attempts.min(attempts_allowed));
+        entry.due = Instant::now() + wait;
+        (entry.attempts, wait)
+    }
+
+    fn succeeded(&mut self, key: &(String, String)) {
+        self.entries.remove(key);
+    }
+
+    fn pending(&self, key: &(String, String)) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|entry| entry.due > Instant::now())
+    }
+
+    fn retain(&mut self, live: &HashSet<(String, String)>) {
+        self.entries.retain(|key, _| live.contains(key));
+    }
+}
+
+/// `[core] dagbag_import_error_traceback_depth`: the reference keeps the innermost frames of the
+/// traceback; the error chain here keeps the innermost causes.
+fn traceback_depth() -> usize {
+    number("core", "dagbag_import_error_traceback_depth", 2.0).max(1.0) as usize
+}
+
+fn error_chain(err: &Error) -> Vec<String> {
+    let mut chain: Vec<String> = Vec::new();
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(item) = current {
+        let text = password_free(&item.to_string());
+        // The outermost Display often repeats its cause ("database error: <cause>").
+        if !text.is_empty() && !chain.last().is_some_and(|last| last.contains(&text)) {
+            chain.push(text);
+        }
+        current = item.source();
+    }
+    let depth = traceback_depth();
+    chain.split_off(chain.len().saturating_sub(depth))
+}
+
+fn write_error_message(dag_id: &str, err: &Error) -> String {
+    format!(
+        "Dag {dag_id} could not be written: {}",
+        error_chain(err).join(": ")
+    )
+}
+
+fn file_error_message(err: &Error) -> String {
+    format!(
+        "Dag file could not be written: {}",
+        error_chain(err).join(": ")
+    )
+}
+
+/// A user-facing error never carries a password or a DSN: credentials inside a URL authority
+/// and `password=` values are removed.
+fn password_free(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find("://") {
+        let (head, tail) = rest.split_at(index + 3);
+        out.push_str(head);
+        match tail.find(|c: char| c == '@' || c == '/' || c.is_whitespace()) {
+            Some(at) if tail[at..].starts_with('@') => {
+                match tail[..at].split_once(':') {
+                    Some((user, _)) => {
+                        out.push_str(user);
+                        out.push('@');
+                    }
+                    None => out.push_str(&tail[..=at]),
+                }
+                rest = &tail[at + 1..];
+            }
+            _ => rest = tail,
+        }
+    }
+    out.push_str(rest);
+    let mut scrubbed = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    while let Some(index) = rest.find("password=") {
+        let (head, tail) = rest.split_at(index + "password=".len());
+        scrubbed.push_str(head);
+        scrubbed.push_str("<redacted>");
+        let end = tail
+            .find(|c: char| c == '&' || c.is_whitespace() || matches!(c, ')' | '"' | '\''))
+            .unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    scrubbed.push_str(rest);
+    scrubbed
 }
 
 /// One parse unit returned by a Python bundle listing (`list_bundle_definitions`).
@@ -1214,6 +1406,7 @@ pub struct DagProcessor {
     specs_checked: Option<Instant>,
     last_cleanup: Option<Instant>,
     listener: Option<PgListener>,
+    write_retries: WriteRetries,
 }
 
 impl DagProcessor {
@@ -1295,6 +1488,7 @@ impl DagProcessor {
             specs_checked: None,
             last_cleanup: None,
             listener,
+            write_retries: WriteRetries::default(),
         })
     }
 
@@ -1473,6 +1667,10 @@ impl DagProcessor {
                 if priority_keys.contains(&key) {
                     continue;
                 }
+                // A file whose write is waiting for a retry is not parsed again before it is due.
+                if self.write_retries.pending(&key) {
+                    continue;
+                }
                 let changed = match self.parsed.get(&key) {
                     None => true,
                     Some(state) => match &state.snapshot {
@@ -1511,6 +1709,7 @@ impl DagProcessor {
             })
             .collect();
         self.parsed.retain(|key, _| live_keys.contains(key));
+        self.write_retries.retain(&live_keys);
 
         let (batch, pending) = if !urgent.is_empty() {
             let pending = !periodic.is_empty();
@@ -1572,7 +1771,7 @@ impl DagProcessor {
                 let fresh = self.parsed.get(&key).is_none_or(|state| {
                     state.parsed_at.elapsed().as_secs_f64() >= self.config.min_file_process_interval
                 });
-                if fresh && !priority_keys.contains(&key) {
+                if fresh && !priority_keys.contains(&key) && !self.write_retries.pending(&key) {
                     due.push((spec.name.clone(), spec.path.clone(), relative));
                 }
             }
@@ -1891,9 +2090,7 @@ impl DagProcessor {
                         results[index] = Some(result);
                     }
                     // A failed write is not a parsed file: it stays out of the results.
-                    Err(err) => {
-                        println!("airflow-dagproc: writing {} failed: {err}", result.relative)
-                    }
+                    Err(err) => self.note_write_failure(&result, &err),
                 }
             } else {
                 fallback.push((index, failed, reasons));
@@ -2003,7 +2200,7 @@ impl DagProcessor {
                         results[index] = Some(result);
                     }
                     Err(err) => {
-                        println!("airflow-dagproc: writing {} failed: {err}", result.relative)
+                        self.note_write_failure(&result, &err);
                     }
                 }
             }
@@ -2108,6 +2305,8 @@ impl DagProcessor {
         plugin_manifest: &mut Vec<Value>,
     ) -> Result<(), Error> {
         self.persist(result).await?;
+        self.write_retries
+            .succeeded(&(result.bundle_name.clone(), result.relative.clone()));
         if let Some(live) = live
             && live
                 .get(&result.bundle_name)
@@ -2249,8 +2448,6 @@ impl DagProcessor {
     }
 
     async fn persist(&mut self, result: &ParsedFile) -> Result<(), Error> {
-        let relative = result.relative.clone();
-        let has_import_errors = !result.import_errors.is_empty();
         // Duplicate dag_id warnings compare against the rows as they were before this file's
         // write (`collection.py:660-668`).
         let parsed: Vec<(String, String)> = result
@@ -2259,71 +2456,145 @@ impl DagProcessor {
             .map(|dag| (dag.dag_id.clone(), dag_relative(dag, result)))
             .collect();
         let duplicates = store::duplicate_warnings(self.pool, &result.bundle_name, &parsed).await?;
-        let mut tx = self.pool.begin().await?;
-        let mut tag_rows: Vec<(String, Vec<String>)> = Vec::with_capacity(result.dags.len());
-        for dag in &result.dags {
-            let row = airflow_dagrow::project(&dag.data).map_err(Error::DagRow)?;
-            let dag_fileloc = dag.data["dag"]["fileloc"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| result.fileloc.clone());
-            let dag_relative_loc = dag_relative(dag, result);
-            let facts = airflow_dagrow::Facts {
-                bundle_name: result.bundle_name.clone(),
-                bundle_version: None,
-                fileloc: dag_fileloc.clone(),
-                relative_fileloc: Some(dag_relative_loc),
-                last_parse_duration: result.duration,
-                has_import_errors,
-                exceeds_max_non_backfill: false,
-                is_paused_at_creation: self.config.dags_are_paused_at_creation,
-                is_paused_upon_creation: dag.data["dag"]
-                    .get("is_paused_upon_creation")
-                    .and_then(Value::as_bool),
-                next: None,
-            };
-            airflow_dagrow::upsert_dag(&mut tx, &dag.dag_id, &row, &facts).await?;
-            let tags: Vec<String> = dag.data["dag"]["tags"]
-                .as_array()
-                .map(|tags| {
-                    tags.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            tag_rows.push((dag.dag_id.clone(), tags));
-            let write = airflow_serialized::DagWrite {
-                dag_id: &dag.dag_id,
-                bundle_name: &result.bundle_name,
-                bundle_version: None,
-                data: &dag.data,
-                fileloc: &dag_fileloc,
-                source_code: dag
-                    .source_code
-                    .as_deref()
-                    .or(result.source_code.as_deref())
-                    .unwrap_or(""),
-                language: dag.language.as_deref().unwrap_or("python"),
-                min_update_interval: self.config.min_serialized_update_interval,
-            };
-            match airflow_serialized::write_dag(&mut tx, &write).await {
-                Ok(_) => {}
-                Err(airflow_serialized::WriteError::VersionLocked) => {
+        let mut counts = WriteCounts::default();
+        // First pass: exactly the statements of a healthy write, no savepoints.
+        match Self::write_file(
+            self.pool,
+            &self.config,
+            result,
+            &duplicates,
+            false,
+            &mut counts,
+        )
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(err) if err.is_retryable() => return Err(err),
+            Err(err) => println!(
+                "airflow-dagproc: writing {} failed: {err}; writing it again with one savepoint per Dag",
+                result.relative
+            ),
+        }
+        // Second pass, only after a failure: one savepoint per Dag, so one Dag's error becomes
+        // an import error of its file while the others are written.
+        match Self::write_file(
+            self.pool,
+            &self.config,
+            result,
+            &duplicates,
+            true,
+            &mut counts,
+        )
+        .await
+        {
+            Ok(()) => Ok(()),
+            Err(err) if err.is_retryable() => Err(err),
+            Err(err) => {
+                println!("airflow-dagproc: writing {} failed: {err}", result.relative);
+                // 3.4.1 loses the whole file here. Keep the last good versions and make the
+                // failure visible instead: an import error of the file in its own transaction
+                // (documented difference).
+                let message = file_error_message(&err);
+                if let Err(write) = Self::write_file_import_error(self.pool, result, &message).await
+                {
                     println!(
-                        "airflow-dagproc: version of {} is locked; retrying next loop",
-                        dag.dag_id
+                        "airflow-dagproc: import error for {} could not be written: {write}",
+                        result.relative
                     );
                 }
-                Err(err) => return Err(Error::Write(err)),
+                Err(err)
+            }
+        }
+    }
+
+    /// A file that failed to write is not marked parsed. A retryable error keeps it queued until
+    /// its backoff time; anything else was already made visible as an import error.
+    fn note_write_failure(&mut self, result: &ParsedFile, err: &Error) {
+        let key = (result.bundle_name.clone(), result.relative.clone());
+        if !err.is_retryable() {
+            self.write_retries.succeeded(&key);
+            println!("airflow-dagproc: writing {} failed: {err}", result.relative);
+            return;
+        }
+        let max = max_db_retries();
+        let (attempts, wait) = self.write_retries.failed(key, max);
+        if attempts <= max {
+            println!(
+                "airflow-dagproc: writing {} failed (attempt {attempts}/{max}), parsing it again in {:.1}s: {err}",
+                result.relative,
+                wait.as_secs_f64()
+            );
+        } else {
+            println!(
+                "airflow-dagproc: writing {} failed again ({attempts} attempts), parsing it again in {:.1}s: {err}",
+                result.relative,
+                wait.as_secs_f64()
+            );
+        }
+    }
+
+    /// One attempt at writing a parsed file. `capture` is the second pass: each Dag runs in a
+    /// savepoint, so a failing one is rolled back on its own.
+    async fn write_file(
+        pool: &PgPool,
+        config: &Config,
+        result: &ParsedFile,
+        duplicates: &[(String, String)],
+        capture: bool,
+        counts: &mut WriteCounts,
+    ) -> Result<(), Error> {
+        let relative = result.relative.clone();
+        let has_import_errors = !result.import_errors.is_empty();
+        let mut tx = pool.begin().await?;
+        let mut tag_rows: Vec<(String, Vec<String>)> = Vec::with_capacity(result.dags.len());
+        let mut written: Vec<&ParsedDag> = Vec::with_capacity(result.dags.len());
+        let mut errors: Vec<(String, String)> = result
+            .import_errors
+            .iter()
+            .map(|(name, trace)| (name.clone(), trace.clone()))
+            .collect();
+        for dag in &result.dags {
+            counts.dag_writes += 1;
+            let outcome = if capture {
+                counts.savepoints += 1;
+                let mut savepoint = tx.begin().await?;
+                match Self::write_one_dag(&mut savepoint, dag, result, config, has_import_errors)
+                    .await
+                {
+                    Ok(tags) => {
+                        savepoint.commit().await?;
+                        Ok(tags)
+                    }
+                    Err(err) => {
+                        if err.is_retryable() {
+                            return Err(err);
+                        }
+                        savepoint.rollback().await?;
+                        Err(err)
+                    }
+                }
+            } else {
+                Self::write_one_dag(&mut tx, dag, result, config, has_import_errors).await
+            };
+            match outcome {
+                Ok(tags) => {
+                    tag_rows.push((dag.dag_id.clone(), tags));
+                    written.push(dag);
+                }
+                Err(err) if capture => errors.push((
+                    dag_relative(dag, result),
+                    write_error_message(&dag.dag_id, &err),
+                )),
+                Err(err) => return Err(err),
             }
         }
         // Two statements for every tag of the file instead of two per Dag.
         airflow_dagrow::sync_tags_many(&mut tx, &tag_rows).await?;
         // `AssetModelOperation` and `update_dag_asset_expression` run after every Dag row of the
-        // file, in the same transaction (`serialization/definitions/dag.py:257-276`).
-        let documents: Vec<(&str, &Value)> = result
-            .dags
+        // file, in the same transaction (`serialization/definitions/dag.py:257-276`). Only the
+        // Dags that were written: a rolled-back Dag must not leave asset, reference or watcher
+        // rows behind.
+        let documents: Vec<(&str, &Value)> = written
             .iter()
             .map(|dag| (dag.dag_id.as_str(), &dag.data))
             .collect();
@@ -2334,18 +2605,36 @@ impl DagProcessor {
         airflow_dagrow::assets::update_expressions(&mut tx, &documents, &ids)
             .await
             .map_err(Error::DagWrite)?;
-        let errors: Vec<(String, String)> = result
-            .import_errors
-            .iter()
-            .map(|(name, trace)| (name.clone(), trace.clone()))
-            .collect();
-        let mut files_parsed = vec![relative];
+        let mut files_parsed = vec![relative.clone()];
         files_parsed.extend(result.parsed_definitions.iter().cloned());
-        files_parsed.extend(result.import_errors.keys().cloned());
-        store::import_errors(&mut tx, &result.bundle_name, &files_parsed, &errors).await?;
+        files_parsed.extend(errors.iter().map(|(name, _)| name.clone()));
+        if capture {
+            // Each of the two writes below keeps its own error handling: the Dags stay when
+            // only they fail (`collection.py:701-715`).
+            counts.savepoints += 1;
+            let mut savepoint = tx.begin().await?;
+            match store::import_errors(&mut savepoint, &result.bundle_name, &files_parsed, &errors)
+                .await
+            {
+                Ok(()) => savepoint.commit().await?,
+                Err(err) => {
+                    savepoint.rollback().await?;
+                    println!(
+                        "airflow-dagproc: import errors for {} failed: {err}",
+                        result.relative
+                    );
+                }
+            }
+        } else {
+            store::import_errors(&mut tx, &result.bundle_name, &files_parsed, &errors).await?;
+        }
+        let written_ids: HashSet<&str> = written.iter().map(|dag| dag.dag_id.as_str()).collect();
         let mut warning_rows: Vec<(String, Vec<(String, String)>)> =
             Vec::with_capacity(result.dags.len());
         for dag in &result.dags {
+            if capture && !written_ids.contains(dag.dag_id.as_str()) {
+                continue;
+            }
             let mut warnings: Vec<(String, String)> = result
                 .warnings
                 .iter()
@@ -2360,9 +2649,104 @@ impl DagProcessor {
             );
             warning_rows.push((dag.dag_id.clone(), warnings));
         }
-        // Errors and warnings join the file's transaction: one commit per file, no implicit
-        // transactions on the pool after it.
-        store::replace_warnings(&mut tx, &warning_rows).await?;
+        if capture {
+            counts.savepoints += 1;
+            let mut savepoint = tx.begin().await?;
+            match store::replace_warnings(&mut savepoint, &warning_rows).await {
+                Ok(()) => savepoint.commit().await?,
+                Err(err) => {
+                    savepoint.rollback().await?;
+                    println!(
+                        "airflow-dagproc: dag warnings for {} failed: {err}",
+                        result.relative
+                    );
+                }
+            }
+        } else {
+            // Errors and warnings join the file's transaction: one commit per file, no implicit
+            // transactions on the pool after it.
+            store::replace_warnings(&mut tx, &warning_rows).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Write one Dag: its `dag` row, then its serialized document. Returns its tags.
+    async fn write_one_dag(
+        tx: &mut Transaction<'_, Postgres>,
+        dag: &ParsedDag,
+        result: &ParsedFile,
+        config: &Config,
+        has_import_errors: bool,
+    ) -> Result<Vec<String>, Error> {
+        let row = airflow_dagrow::project(&dag.data).map_err(Error::DagRow)?;
+        let dag_fileloc = dag.data["dag"]["fileloc"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| result.fileloc.clone());
+        let dag_relative_loc = dag_relative(dag, result);
+        let facts = airflow_dagrow::Facts {
+            bundle_name: result.bundle_name.clone(),
+            bundle_version: None,
+            fileloc: dag_fileloc.clone(),
+            relative_fileloc: Some(dag_relative_loc),
+            last_parse_duration: result.duration,
+            has_import_errors,
+            exceeds_max_non_backfill: false,
+            is_paused_at_creation: config.dags_are_paused_at_creation,
+            is_paused_upon_creation: dag.data["dag"]
+                .get("is_paused_upon_creation")
+                .and_then(Value::as_bool),
+            next: None,
+        };
+        airflow_dagrow::upsert_dag(tx, &dag.dag_id, &row, &facts).await?;
+        let tags: Vec<String> = dag.data["dag"]["tags"]
+            .as_array()
+            .map(|tags| {
+                tags.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let write = airflow_serialized::DagWrite {
+            dag_id: &dag.dag_id,
+            bundle_name: &result.bundle_name,
+            bundle_version: None,
+            data: &dag.data,
+            fileloc: &dag_fileloc,
+            source_code: dag
+                .source_code
+                .as_deref()
+                .or(result.source_code.as_deref())
+                .unwrap_or(""),
+            language: dag.language.as_deref().unwrap_or("python"),
+            min_update_interval: config.min_serialized_update_interval,
+        };
+        match airflow_serialized::write_dag(tx, &write).await {
+            Ok(_) => {}
+            Err(err) => return Err(Error::Write(err)),
+        }
+        Ok(tags)
+    }
+
+    /// Record a file-level write failure (a bulk step, not one Dag) in its own transaction,
+    /// after the failed one rolled back: the Dags keep their last good version and the failure
+    /// is visible in the UI instead of only in the log.
+    async fn write_file_import_error(
+        pool: &PgPool,
+        result: &ParsedFile,
+        message: &str,
+    ) -> Result<(), Error> {
+        let mut tx = pool.begin().await?;
+        let filename = result.relative.clone();
+        store::import_errors(
+            &mut tx,
+            &result.bundle_name,
+            std::slice::from_ref(&filename),
+            &[(filename.clone(), message.to_string())],
+        )
+        .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -2687,10 +3071,15 @@ done
     }
 
     fn parse_processor_with(config: Config) -> DagProcessor {
-        let workers = WarmPool::new(&config);
-        let pool: &'static PgPool = Box::leak(Box::new(
+        parse_processor_with_pool(
+            config,
             PgPool::connect_lazy("postgres://localhost:1/airflow").expect("lazy pool"),
-        ));
+        )
+    }
+
+    fn parse_processor_with_pool(config: Config, pool: PgPool) -> DagProcessor {
+        let workers = WarmPool::new(&config);
+        let pool: &'static PgPool = Box::leak(Box::new(pool));
         DagProcessor {
             pool,
             job_id: 0,
@@ -2709,6 +3098,7 @@ done
             specs_checked: None,
             last_cleanup: None,
             listener: None,
+            write_retries: WriteRetries::default(),
         }
     }
 
@@ -3260,5 +3650,528 @@ done
         assert_eq!(spawns(&root), 2);
         pool.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ---- Database tests, ignored by default: AIRFLOW_DAGPROC_DSN is a PostgreSQL server (never
+    // the Airflow installation DSN). Run them with `--ignored --test-threads=1`: every test
+    // creates and drops its own database through `ScratchDatabase`. ----
+
+    use airflow_db::scratch::ScratchDatabase;
+
+    async fn scratch_database() -> ScratchDatabase {
+        let dsn = std::env::var("AIRFLOW_DAGPROC_DSN").expect(
+            "AIRFLOW_DAGPROC_DSN (a PostgreSQL server, never the Airflow installation DSN)",
+        );
+        ScratchDatabase::migrated(&dsn).await
+    }
+
+    fn fixture_dags(count: usize) -> Vec<(String, Value)> {
+        let entries: Vec<Value> = serde_json::from_str(include_str!(
+            "../../airflow-dagrow/tests/fixtures/serialized.json"
+        ))
+        .expect("serialized fixture");
+        entries
+            .into_iter()
+            .take(count)
+            .map(|entry| {
+                let dag_id = entry["dag_id"].as_str().expect("dag id").to_string();
+                let mut data = entry["data"].clone();
+                data["dag"]["fileloc"] = json!("/dags/fixture.py");
+                data["dag"]["relative_fileloc"] = json!("fixture.py");
+                (dag_id, data)
+            })
+            .collect()
+    }
+
+    fn fixture_file(count: usize) -> ParsedFile {
+        ParsedFile {
+            fileloc: "/dags/fixture.py".to_string(),
+            relative: "fixture.py".to_string(),
+            bundle_name: "dags-folder".to_string(),
+            source_code: Some("print('fixture')\n".to_string()),
+            parsed_definitions: Vec::new(),
+            dags: fixture_dags(count)
+                .into_iter()
+                .map(|(dag_id, data)| ParsedDag {
+                    dag_id,
+                    data,
+                    ir: None,
+                    source_code: None,
+                    language: None,
+                })
+                .collect(),
+            import_errors: HashMap::new(),
+            duration: Some(0.1),
+            warnings: Vec::new(),
+        }
+    }
+
+    async fn seed_bundles(pool: &PgPool) {
+        sqlx::query(
+            "insert into dag_bundle (name, active, template_params) values ('dags-folder', true, '{}') \
+             on conflict do nothing",
+        )
+        .execute(pool)
+        .await
+        .expect("bundle");
+    }
+
+    async fn install_trigger(pool: &PgPool, sql: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(pool)
+            .await
+            .expect("trigger");
+    }
+
+    /// The `dag` write of one Dag fails with `code` (a constraint violation by default).
+    async fn fail_dag_writes(pool: &PgPool, dag_id: &str, code: &str) {
+        install_trigger(
+            pool,
+            &format!(
+                r#"
+                create or replace function dpe_fail_dag() returns trigger language plpgsql as $$
+                begin
+                    if new.dag_id = '{dag_id}' then
+                        raise exception 'fixture: cannot write dag %', new.dag_id
+                            using errcode = '{code}';
+                    end if;
+                    return new;
+                end $$;
+                create trigger dpe_fail_dag before insert or update on dag
+                    for each row execute function dpe_fail_dag();
+                "#
+            ),
+        )
+        .await;
+    }
+
+    async fn drop_dag_trigger(pool: &PgPool) {
+        sqlx::query("drop trigger dpe_fail_dag on dag")
+            .execute(pool)
+            .await
+            .expect("drop trigger");
+    }
+
+    /// The serialized write of one Dag fails after its `dag` row was written.
+    async fn fail_serialized_writes(pool: &PgPool, dag_id: &str) {
+        install_trigger(
+            pool,
+            &format!(
+                r#"
+                create or replace function dpe_fail_serialized() returns trigger language plpgsql as $$
+                begin
+                    if new.dag_id = '{dag_id}' then
+                        raise exception 'fixture: cannot write serialized dag %', new.dag_id
+                            using errcode = '23514';
+                    end if;
+                    return new;
+                end $$;
+                create trigger dpe_fail_serialized before insert or update on serialized_dag
+                    for each row execute function dpe_fail_serialized();
+                "#
+            ),
+        )
+        .await;
+    }
+
+    /// The first `dag` write raises a deadlock; the sequence survives the rollback, so the second
+    /// attempt passes. `always` keeps raising instead.
+    async fn deadlock_writes(pool: &PgPool, always: bool) {
+        let condition = if always {
+            "true".to_string()
+        } else {
+            "nextval('dpe_attempt') = 1".to_string()
+        };
+        install_trigger(
+            pool,
+            &format!(
+                r#"
+                create sequence if not exists dpe_attempt;
+                create or replace function dpe_deadlock() returns trigger language plpgsql as $$
+                begin
+                    if {condition} then
+                        raise exception 'deadlock detected' using errcode = '40P01';
+                    end if;
+                    return new;
+                end $$;
+                create trigger dpe_deadlock before insert or update on dag
+                    for each row execute function dpe_deadlock();
+                "#
+            ),
+        )
+        .await;
+    }
+
+    fn db_config() -> Config {
+        config(Vec::new(), 5.0)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_healthy_file_uses_no_savepoint_and_writes_each_dag_once() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let file = fixture_file(3);
+        let parsed: Vec<(String, String)> = file
+            .dags
+            .iter()
+            .map(|dag| (dag.dag_id.clone(), dag_relative(dag, &file)))
+            .collect();
+        let duplicates = store::duplicate_warnings(&pool, &file.bundle_name, &parsed)
+            .await
+            .expect("duplicates");
+        let mut counts = WriteCounts::default();
+        DagProcessor::write_file(&pool, &db_config(), &file, &duplicates, false, &mut counts)
+            .await
+            .expect("healthy write");
+        assert_eq!(counts.savepoints, 0, "a healthy file adds no savepoint");
+        assert_eq!(counts.dag_writes, 3, "every Dag is written exactly once");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn one_bad_dag_of_three_is_an_import_error_and_the_file_heals() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let file = fixture_file(3);
+        let bad = file.dags[1].dag_id.clone();
+        let good: Vec<String> = file
+            .dags
+            .iter()
+            .filter(|dag| dag.dag_id != bad)
+            .map(|dag| dag.dag_id.clone())
+            .collect();
+        fail_dag_writes(&pool, &bad, "23514").await;
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        processor
+            .persist(&file)
+            .await
+            .expect("the other Dags are written");
+
+        let dag_ids: Vec<String> = sqlx::query_scalar("select dag_id from dag order by 1")
+            .fetch_all(&pool)
+            .await
+            .expect("dag rows");
+        assert_eq!(dag_ids, good);
+        let errors: Vec<(String, String)> =
+            sqlx::query_as("select filename, stacktrace from import_error")
+                .fetch_all(&pool)
+                .await
+                .expect("import errors");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].0, "fixture.py");
+        assert!(errors[0].1.contains(&bad), "{}", errors[0].1);
+        assert!(
+            errors[0].1.contains("could not be written"),
+            "{}",
+            errors[0].1
+        );
+        assert!(!errors[0].1.contains("postgres"), "{}", errors[0].1);
+        let versions: Vec<(String, i64)> =
+            sqlx::query_as("select dag_id, count(*) from dag_version group by dag_id order by 1")
+                .fetch_all(&pool)
+                .await
+                .expect("versions");
+        assert_eq!(versions.len(), 2, "{versions:?}");
+        assert!(
+            versions
+                .iter()
+                .all(|(dag_id, count)| good.contains(dag_id) && *count == 1)
+        );
+
+        // The same file healthy again: the error goes away and the flags are reset.
+        drop_dag_trigger(&pool).await;
+        processor.persist(&file).await.expect("healthy again");
+        let count: i64 = sqlx::query_scalar("select count(*) from dag")
+            .fetch_one(&pool)
+            .await
+            .expect("dag count");
+        assert_eq!(count, 3);
+        let errors: i64 = sqlx::query_scalar("select count(*) from import_error")
+            .fetch_one(&pool)
+            .await
+            .expect("error count");
+        assert_eq!(errors, 0);
+        let flagged: i64 =
+            sqlx::query_scalar("select count(*) from dag where has_import_errors or is_stale")
+                .fetch_one(&pool)
+                .await
+                .expect("flags");
+        assert_eq!(flagged, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_failed_dag_keeps_its_last_good_version() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let mut file = fixture_file(2);
+        let bad = file.dags[1].dag_id.clone();
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        processor.persist(&file).await.expect("healthy write");
+        // A changed document so the write reaches serialized_dag instead of the unchanged branch.
+        file.dags[1].data["dag"]["doc_md"] = json!("changed");
+        let before: (String, i64) = (
+            sqlx::query_scalar(
+                "select dag_hash from serialized_dag where dag_id = $1 order by created_at desc limit 1",
+            )
+            .bind(&bad)
+            .fetch_one(&pool)
+            .await
+            .expect("hash"),
+            sqlx::query_scalar("select count(*) from dag_version where dag_id = $1")
+                .bind(&bad)
+                .fetch_one(&pool)
+                .await
+                .expect("versions"),
+        );
+        fail_serialized_writes(&pool, &bad).await;
+        processor.persist(&file).await.expect("captured");
+        let after: (String, i64) = (
+            sqlx::query_scalar(
+                "select dag_hash from serialized_dag where dag_id = $1 order by created_at desc limit 1",
+            )
+            .bind(&bad)
+            .fetch_one(&pool)
+            .await
+            .expect("hash"),
+            sqlx::query_scalar("select count(*) from dag_version where dag_id = $1")
+                .bind(&bad)
+                .fetch_one(&pool)
+                .await
+                .expect("versions"),
+        );
+        assert_eq!(before, after, "the failed Dag keeps its last good version");
+        let errors: i64 = sqlx::query_scalar("select count(*) from import_error")
+            .fetch_one(&pool)
+            .await
+            .expect("errors");
+        assert_eq!(errors, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_deadlock_is_retried_and_the_second_attempt_writes() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let file = fixture_file(2);
+        deadlock_writes(&pool, false).await;
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        let err = processor
+            .persist(&file)
+            .await
+            .expect_err("the first attempt deadlocks");
+        assert!(err.is_retryable(), "{err}");
+        let errors: i64 = sqlx::query_scalar("select count(*) from import_error")
+            .fetch_one(&pool)
+            .await
+            .expect("errors");
+        assert_eq!(errors, 0, "a retryable error is not recorded");
+        processor.note_write_failure(&file, &err);
+        let key = (file.bundle_name.clone(), file.relative.clone());
+        assert!(processor.write_retries.pending(&key));
+        processor
+            .persist(&file)
+            .await
+            .expect("the second attempt succeeds");
+        let dags: i64 = sqlx::query_scalar("select count(*) from dag")
+            .fetch_one(&pool)
+            .await
+            .expect("dags");
+        assert_eq!(dags, 2);
+        let versions: Vec<i64> =
+            sqlx::query_scalar("select count(*) from dag_version group by dag_id")
+                .fetch_all(&pool)
+                .await
+                .expect("versions");
+        assert_eq!(versions, [1, 1], "a repeated write never adds a version");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn retries_are_used_up_without_an_import_error() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let file = fixture_file(2);
+        deadlock_writes(&pool, true).await;
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        let key = (file.bundle_name.clone(), file.relative.clone());
+        for attempt in 1..=max_db_retries() {
+            let err = processor
+                .persist(&file)
+                .await
+                .expect_err("every attempt deadlocks");
+            assert!(err.is_retryable(), "{err}");
+            processor.note_write_failure(&file, &err);
+            assert_eq!(
+                processor.write_retries.entries[&key].attempts, attempt,
+                "one attempt is recorded per failure"
+            );
+        }
+        assert!(
+            processor.write_retries.pending(&key),
+            "the file stays queued"
+        );
+        let errors: i64 = sqlx::query_scalar("select count(*) from import_error")
+            .fetch_one(&pool)
+            .await
+            .expect("errors");
+        assert_eq!(errors, 0);
+        let dags: i64 = sqlx::query_scalar("select count(*) from dag")
+            .fetch_one(&pool)
+            .await
+            .expect("dags");
+        assert_eq!(dags, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_failing_warning_write_keeps_the_dags() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let file = fixture_file(2);
+        install_trigger(
+            &pool,
+            r#"
+            create function dpe_fail_warning() returns trigger language plpgsql as $$
+            begin raise exception 'fixture: no warning write' using errcode = '23514'; end $$;
+            create trigger dpe_fail_warning before insert or update on dag_warning
+                for each row execute function dpe_fail_warning();
+            "#,
+        )
+        .await;
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        processor
+            .persist(&file)
+            .await
+            .expect("the Dags stay when only the warnings fail");
+        let dags: i64 = sqlx::query_scalar("select count(*) from dag")
+            .fetch_one(&pool)
+            .await
+            .expect("dags");
+        assert_eq!(dags, 2);
+        let warnings: i64 = sqlx::query_scalar("select count(*) from dag_warning")
+            .fetch_one(&pool)
+            .await
+            .expect("warnings");
+        assert_eq!(warnings, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_bulk_error_keeps_the_last_versions_and_writes_an_import_error() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let file = fixture_file(2);
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        processor.persist(&file).await.expect("healthy write");
+        let before: Vec<String> =
+            sqlx::query_scalar("select dag_hash from serialized_dag order by dag_id")
+                .fetch_all(&pool)
+                .await
+                .expect("hashes");
+        // A bulk step after the Dag writes fails (the tag sync, like an asset sync error).
+        install_trigger(
+            &pool,
+            r#"
+            create function dpe_fail_tag() returns trigger language plpgsql as $$
+            begin raise exception 'fixture: no tag write' using errcode = '23514'; end $$;
+            create trigger dpe_fail_tag before insert or update on dag_tag
+                for each row execute function dpe_fail_tag();
+            "#,
+        )
+        .await;
+        let err = processor
+            .persist(&file)
+            .await
+            .expect_err("the bulk write fails");
+        assert!(!err.is_retryable(), "{err}");
+        let errors: Vec<(String, String)> =
+            sqlx::query_as("select filename, stacktrace from import_error")
+                .fetch_all(&pool)
+                .await
+                .expect("import errors");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].0, "fixture.py");
+        assert!(
+            errors[0].1.contains("Dag file could not be written"),
+            "{}",
+            errors[0].1
+        );
+        let after: Vec<String> =
+            sqlx::query_scalar("select dag_hash from serialized_dag order by dag_id")
+                .fetch_all(&pool)
+                .await
+                .expect("hashes");
+        assert_eq!(before, after, "the last good versions are kept");
+        let versions: Vec<i64> =
+            sqlx::query_scalar("select count(*) from dag_version group by dag_id")
+                .fetch_all(&pool)
+                .await
+                .expect("versions");
+        assert_eq!(versions, [1, 1]);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn writing_the_same_file_twice_is_harmless() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let file = fixture_file(2);
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        processor.persist(&file).await.expect("first write");
+        processor
+            .persist(&file)
+            .await
+            .expect("a repeat after a lost commit is harmless");
+        let versions: Vec<i64> =
+            sqlx::query_scalar("select count(*) from dag_version group by dag_id")
+                .fetch_all(&pool)
+                .await
+                .expect("versions");
+        assert_eq!(versions, [1, 1]);
+        let serialized: Vec<i64> =
+            sqlx::query_scalar("select count(*) from serialized_dag group by dag_id")
+                .fetch_all(&pool)
+                .await
+                .expect("serialized");
+        assert_eq!(serialized, [1, 1]);
+    }
+
+    #[test]
+    fn an_import_error_text_never_carries_credentials() {
+        assert_eq!(
+            password_free("postgresql://airflow:secret@db:5432/airflow"),
+            "postgresql://airflow@db:5432/airflow"
+        );
+        assert_eq!(
+            password_free("connect failed: password=secret host=db"),
+            "connect failed: password=<redacted> host=db"
+        );
+        let message = write_error_message("a_dag", &Error::Child("boom".to_string()));
+        assert_eq!(message, "Dag a_dag could not be written: parse child: boom");
+    }
+
+    #[test]
+    fn the_retry_wait_grows_and_is_capped() {
+        for attempt in 1..=12 {
+            let wait = retry_wait(attempt).as_secs_f64();
+            let cap = (0.5 * 2f64.powi(attempt as i32 - 1)).min(5.0);
+            assert!(wait <= cap + 1e-9, "attempt {attempt}: {wait} > {cap}");
+        }
+        let mut retries = WriteRetries::default();
+        let key = ("b".to_string(), "f.py".to_string());
+        retries.failed(key.clone(), 3);
+        assert!(retries.pending(&key));
+        retries.succeeded(&key);
+        assert!(!retries.pending(&key));
     }
 }
