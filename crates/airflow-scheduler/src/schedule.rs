@@ -1033,16 +1033,19 @@ impl Scheduler {
         })
         .collect();
 
-        // The map-index math of the trigger rules: the lengths are resolved once for the whole
-        // pass, only when a task can be inside a mapped task group.
-        let mapped_pass = if facts.mapped.values().any(|facts| !facts.groups.is_empty()) {
-            Some(crate::mapped::MappedPass::load(tx, dag_id, run_id, facts).await?)
-        } else {
+        // The map-index math of the trigger rules and the revision of expanded lengths: the
+        // lengths are resolved once for the whole pass, only when a task is mapped.
+        let mapped_pass = if facts.mapped.is_empty() {
             None
+        } else {
+            Some(crate::mapped::MappedPass::load(tx, dag_id, run_id, facts).await?)
         };
 
         // The mapped groups' SkipMixin decisions, grouped once for the whole pass.
         let group_skips = group_skip_decisions(facts, &by_task, &skip);
+        // `revised_expansion_keys`: the removed indexes of every `(task, region)` already
+        // revised in this pass, so a task with many indexes is revised once.
+        let mut revised_regions: HashMap<(String, i32), Vec<i32>> = HashMap::new();
 
         let now = Utc::now();
         for ((task_id, region), (id, old_state, retry_at)) in &ids {
@@ -1190,12 +1193,40 @@ impl Scheduler {
                     match expansion {
                         Some(crate::mapped::Expanded::Happened) => outcome.changed = true,
                         Some(crate::mapped::Expanded::Deferred) => {}
-                        None => outcome.ready.push(ReadyTi {
-                            id: id.clone(),
-                            task_id: task_id.clone(),
-                            old_state: old_state.clone(),
-                            action: ReadyAction::Schedule,
-                        }),
+                        None => {
+                            // `_revise_map_indexes_if_mapped`: once per task and region, the
+                            // expanded length may have changed after a producer re-ran. It can
+                            // mark this very instance removed, so check before scheduling it.
+                            if facts.mapped.contains_key(task_id) {
+                                let key = (task_id.clone(), *region);
+                                if !revised_regions.contains_key(&key) {
+                                    let mapped_pass =
+                                        mapped_pass.as_ref().expect("loaded when a task is mapped");
+                                    let revised = crate::mapped::revise_map_indexes(
+                                        tx,
+                                        dag_id,
+                                        run_id,
+                                        task_id,
+                                        id,
+                                        mapped_pass,
+                                    )
+                                    .await?;
+                                    outcome.changed |= revised.changed;
+                                    revised_regions.insert(key.clone(), revised.removed);
+                                }
+                                if revised_regions[&key].contains(region) {
+                                    // The reference re-checks the state after the revision:
+                                    // this instance is REMOVED and must not be scheduled.
+                                    continue;
+                                }
+                            }
+                            outcome.ready.push(ReadyTi {
+                                id: id.clone(),
+                                task_id: task_id.clone(),
+                                old_state: old_state.clone(),
+                                action: ReadyAction::Schedule,
+                            });
+                        }
                     }
                 }
                 airflow_readiness::Ready::UpstreamFailed if scheduleable => {

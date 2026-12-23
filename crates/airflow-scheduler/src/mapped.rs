@@ -682,26 +682,67 @@ pub async fn expand_placeholder(
     .fetch_one(&mut **tx)
     .await?;
 
+    let new_indexes: Vec<i32> = (current_max + 1..total as i32).collect();
+    let tries: Vec<i32> = new_indexes
+        .iter()
+        .map(|index| last.get(index).map(|last| last + 1).unwrap_or(0))
+        .collect();
+    insert_map_instances(
+        tx,
+        dag_id,
+        run_id,
+        &template_id,
+        &new_indexes,
+        &tries,
+        max_tries,
+        &state,
+    )
+    .await?;
+
+    // Indexes past the new length are not applicable, in this region only.
+    sqlx::query(
+        "update task_instance set state = 'removed', updated_at = now() \
+         where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+           and region_index >= $5 and working_set",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(&region_id)
+    .bind(total as i32)
+    .execute(&mut **tx)
+    .await?;
+    Ok(Expanded::Happened)
+}
+
+/// The map instances `indexes` of a task, created from the settings of `template_id` with the
+/// reference's per-index try numbers (`max_tries` of the template plus each index's try).
+#[allow(clippy::too_many_arguments)]
+async fn insert_map_instances(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    template_id: &str,
+    indexes: &[i32],
+    tries: &[i32],
+    max_tries: i32,
+    state: &Option<String>,
+) -> Result<(), sqlx::Error> {
     let run_carrier: Option<Value> =
         sqlx::query_scalar("select context_carrier from dag_run where dag_id = $1 and run_id = $2")
             .bind(dag_id)
             .bind(run_id)
             .fetch_one(&mut **tx)
             .await?;
-    let new_indexes: Vec<i32> = (current_max + 1..total as i32).collect();
-    let ids: Vec<String> = new_indexes
+    let ids: Vec<String> = indexes
         .iter()
         .map(|_| uuid::Uuid::now_v7().to_string())
-        .collect();
-    let tries: Vec<i32> = new_indexes
-        .iter()
-        .map(|index| last.get(index).map(|last| last + 1).unwrap_or(0))
         .collect();
     let max_tries_each: Vec<i32> = tries
         .iter()
         .map(|try_number| max_tries + try_number)
         .collect();
-    let carriers: Vec<Value> = new_indexes
+    let carriers: Vec<Value> = indexes
         .iter()
         .map(|_| {
             // Stored as the ExtendedJSON envelope the column expects.
@@ -729,30 +770,113 @@ pub async fn expand_placeholder(
          where old.id = $1::uuid
         "#,
     )
-    .bind(&template_id)
+    .bind(template_id)
     .bind(&ids)
-    .bind(&new_indexes)
-    .bind(&tries)
+    .bind(indexes)
+    .bind(tries)
     .bind(&max_tries_each)
     .bind(&carriers)
-    .bind(&state)
+    .bind(state)
     .execute(&mut **tx)
     .await?;
+    Ok(())
+}
 
-    // Indexes past the new length are not applicable, in this region only.
-    sqlx::query(
-        "update task_instance set state = 'removed', updated_at = now() \
-         where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
-           and region_index >= $5 and working_set",
+/// What [`revise_map_indexes`] did.
+#[derive(Debug, Default)]
+pub struct Revised {
+    /// Indexes past the new length, now removed: the caller must not schedule them.
+    pub removed: Vec<i32>,
+    /// Whether a state changed or an instance was created.
+    pub changed: bool,
+}
+
+/// `_revise_map_indexes_if_mapped` (`dagrun.py:2575-2652`): the length of an already expanded
+/// task changed (a producer re-ran), so the indexes past it are marked removed and the missing
+/// ones are created. A removed index is never restored here (`DR:2243-2246`); that is
+/// `_check_for_removed_or_restored_tasks`.
+pub async fn revise_map_indexes(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    ti_id: &str,
+    mapped_pass: &MappedPass,
+) -> Result<Revised, sqlx::Error> {
+    // NotFullyPopulated: the length is not known yet, so there is nothing to revise.
+    let Some(total) = mapped_pass.ti_count(task_id) else {
+        return Ok(Revised::default());
+    };
+    let (region_id, max_tries): (String, i32) =
+        sqlx::query_as("select region_id::text, max_tries from task_instance where id = $1::uuid")
+            .bind(ti_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    let existing: std::collections::HashSet<i32> = sqlx::query_scalar(
+        "select region_index from task_instance \
+          where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+            and working_set",
     )
     .bind(dag_id)
     .bind(run_id)
     .bind(task_id)
     .bind(&region_id)
-    .bind(total as i32)
-    .execute(&mut **tx)
-    .await?;
-    Ok(Expanded::Happened)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .collect();
+    let mut removed: Vec<i32> = existing
+        .iter()
+        .copied()
+        .filter(|index| *index >= total as i32)
+        .collect();
+    removed.sort_unstable();
+    if !removed.is_empty() {
+        sqlx::query(
+            "update task_instance set state = 'removed', updated_at = now() \
+             where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+               and region_index = any($5) and working_set",
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id)
+        .bind(&region_id)
+        .bind(&removed)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let missing: Vec<i32> = (0..total as i32)
+        .filter(|index| !existing.contains(index))
+        .collect();
+    if !missing.is_empty() {
+        let last: HashMap<i32, i32> = sqlx::query(
+            "select region_index, max(try_number) as last \
+               from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+              group by region_index",
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id)
+        .bind(&region_id)
+        .fetch_all(&mut **tx)
+        .await?
+        .iter()
+        .map(|row| (row.get("region_index"), row.get("last")))
+        .collect();
+        let tries: Vec<i32> = missing
+            .iter()
+            .map(|index| last.get(index).map(|last| last + 1).unwrap_or(0))
+            .collect();
+        insert_map_instances(
+            tx, dag_id, run_id, ti_id, &missing, &tries, max_tries, &None,
+        )
+        .await?;
+    }
+    Ok(Revised {
+        changed: !removed.is_empty() || !missing.is_empty(),
+        removed,
+    })
 }
 
 #[cfg(test)]
@@ -1501,5 +1625,117 @@ mod tests {
         let carrier = carrier.expect("carrier without a run carrier");
         assert_eq!(carrier.get("__type").and_then(Value::as_str), Some("dict"));
         assert_eq!(carrier.get("__var"), Some(&json!({})));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn revise_trims_extends_and_keeps_removed_instances() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // The current instance: revise reads its region and max_tries (2 from the test helper).
+        ti(
+            pool,
+            PLACEHOLDER,
+            DB_REGION,
+            1,
+            Some("up_for_retry"),
+            1,
+            Some(true),
+        )
+        .await;
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000002",
+            DB_REGION,
+            0,
+            Some("success"),
+            0,
+            Some(true),
+        )
+        .await;
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000003",
+            DB_REGION,
+            2,
+            Some("success"),
+            0,
+            Some(true),
+        )
+        .await;
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000004",
+            DB_REGION,
+            3,
+            Some("removed"),
+            0,
+            Some(true),
+        )
+        .await;
+        // An archived attempt past the current length: its try number still counts.
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000005",
+            DB_REGION,
+            4,
+            Some("failed"),
+            2,
+            None,
+        )
+        .await;
+
+        let mut tx = pool.begin().await.expect("transaction");
+        let pass = |count: usize| {
+            MappedPass::with_counts(
+                HashMap::new(),
+                HashMap::from([("m".to_string(), Some(count))]),
+            )
+        };
+
+        // Trim: indexes past the length are removed, the others are untouched.
+        let revised = revise_map_indexes(&mut tx, DB_DAG, DB_RUN, "m", PLACEHOLDER, &pass(2))
+            .await
+            .expect("trim");
+        assert_eq!(revised.removed, vec![2, 3]);
+        assert!(revised.changed);
+
+        // Extend back: a removed index stays removed, it is not recreated.
+        let revised = revise_map_indexes(&mut tx, DB_DAG, DB_RUN, "m", PLACEHOLDER, &pass(4))
+            .await
+            .expect("extend back");
+        assert!(revised.removed.is_empty());
+        assert!(!revised.changed);
+
+        // Grow past the existing indexes: the missing ones are created, try numbers continue.
+        let revised = revise_map_indexes(&mut tx, DB_DAG, DB_RUN, "m", PLACEHOLDER, &pass(6))
+            .await
+            .expect("grow");
+        assert!(revised.removed.is_empty());
+        assert!(revised.changed);
+
+        let rows: Vec<(i32, Option<String>, i32, i32)> = sqlx::query_as(
+            "select region_index, state, try_number, max_tries from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' and working_set \
+              order by region_index",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("read back");
+        assert_eq!(
+            rows,
+            vec![
+                (0, Some("success".to_string()), 0, 2),
+                (1, Some("up_for_retry".to_string()), 1, 2),
+                (2, Some("removed".to_string()), 0, 2),
+                (3, Some("removed".to_string()), 0, 2),
+                // try_number is the archived attempt's 2 plus one, max_tries adds it.
+                (4, None, 3, 5),
+                (5, None, 0, 2),
+            ]
+        );
     }
 }
