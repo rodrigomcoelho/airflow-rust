@@ -177,7 +177,11 @@ pub(crate) fn dag_run_json(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::E
         "partition_key": row.try_get::<Option<String>, _>("partition_key")?,
         "partition_date": isoformat_utc(row.try_get("partition_date")?),
         "note": row.try_get::<Option<String>, _>("note")?,
-        "team_name": Value::Null,
+        "team_name": if airflow_config::multi_team() {
+            row.try_get::<Option<String>, _>("team_name").ok().flatten()
+        } else {
+            None
+        },
     }))
 }
 
@@ -261,11 +265,14 @@ pub async fn run_task_instance(
         select ti.state, ti.dag_id, ti.run_id, ti.task_id, ti.region_id, ti.region_index,
                ti.try_number, ti.max_tries, ti.start_date as ti_start_date, ti.next_method, ti.next_kwargs,
                ti.hostname, ti.unixname, ti.pid, ti.dag_version_id, ti.is_stub,
-               dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
+               dr.id as dag_run_id, dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
                dr.start_date as dr_start_date, dr.end_date as dr_end_date,
                dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
                dr.triggering_user_name, dr.partition_key, dr.partition_date,
                (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
+               (select bt.team_name from dag d2
+                  left join dag_bundle_team bt on bt.dag_bundle_name = d2.bundle_name
+                 where d2.dag_id = ti.dag_id) as team_name,
                d.owners
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -396,7 +403,14 @@ pub async fn run_task_instance(
             .fetch_one(&mut *tx)
             .await?;
 
-    let dag_run = dag_run_json(&row)?;
+    let mut dag_run = dag_run_json(&row)?;
+    if let Some(object) = dag_run.as_object_mut() {
+        object.insert(
+            "consumed_asset_events".to_string(),
+            crate::asset_changes::consumed_asset_events(&mut tx, row.try_get("dag_run_id")?)
+                .await?,
+        );
+    }
     // Region/loop context and stub arg bindings: only a regional or stub task pays for the
     // pinned Dag load (`routes/task_instances.py:378-421`).
     let extras = crate::mapped::run_extras(
@@ -610,7 +624,7 @@ pub async fn update_state(
         select ti.state, ti.working_set, ti.dag_id, ti.run_id, ti.task_id,
                ti.region_index, ti.try_number, ti.max_tries, ti.hostname, ti.start_date,
                ti.next_method, ti.next_kwargs, ti.dag_version_id, ti.context_carrier,
-               dr.logical_date, d.owners
+               dr.logical_date, d.owners, dr.partition_key, dr.partition_date
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
         join dag d on d.dag_id = ti.dag_id
@@ -647,6 +661,26 @@ pub async fn update_state(
             "message": "TI was not in the running state so it cannot be updated",
             "previous_state": previous_state,
         })));
+    }
+
+    let task_outlets: &[Value] = body
+        .get("task_outlets")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let outlet_events: &[Value] = body
+        .get("outlet_events")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    // Validated before any write, and before the catch-all that would mark the TI failed.
+    if state == "success" {
+        crate::asset_changes::validate_partition_keys(outlet_events).map_err(|message| {
+            ExecutionError::InvalidPayload(json!({
+                "reason": "invalid_partition_key",
+                "message": message,
+            }))
+        })?;
     }
 
     let end_date = terminal_end_date.or_else(|| {
@@ -695,6 +729,22 @@ pub async fn update_state(
             .execute(&mut *tx)
             .await?;
 
+            if state == "success" {
+                let dag_id: String = row.try_get("dag_id")?;
+                let task_id: String = row.try_get("task_id")?;
+                let run_id: String = row.try_get("run_id")?;
+                let partition_key: Option<String> = row.try_get("partition_key")?;
+                let task = crate::asset_changes::TaskRef {
+                    id: ti_id,
+                    dag_id: &dag_id,
+                    task_id: &task_id,
+                    run_id: &run_id,
+                    map_index: row.try_get("region_index")?,
+                    partition_key: partition_key.as_deref(),
+                    partition_date: row.try_get("partition_date")?,
+                };
+                crate::asset_changes::register(&mut tx, &task, task_outlets, outlet_events).await?;
+            }
             if state == "up_for_retry" {
                 successor(&mut tx, ti_id).await?;
             }

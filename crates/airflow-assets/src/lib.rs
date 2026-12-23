@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod events;
 pub mod port;
 
 pub use port::{

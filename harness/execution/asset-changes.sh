@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+# A/B of the asset writes on a successful `PATCH /state` (EX-01) against 3.4.1: asset events,
+# alias events, run-queue rows, partition rows and the task partition-key validation.
+#
+# The same request runs once through the reference Execution API and once through the native
+# one, on the same database, with the asset rows seeded by SQL. After each call the asset
+# tables are dumped with ids resolved to names, then the fixture is reset for the next call.
+set -euo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/../.."
+
+BASE="${1:-http://localhost:8080}"
+NATIVE="${2:-http://localhost:18093}"
+REST="${3:-$(cat .dev-token)}"
+SECRET="${AIRFLOW__API_AUTH__JWT_SECRET:-rust-airflow-dev-jwt-secret-1f4b8c2e}"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
+RUN=harness_asset_changes
+PARTITIONED_DAG=aggregate_regional_sales
+
+if [ -f .env ]; then set -a; . ./.env; set +a; fi
+
+psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
+mint() {
+  local sub="$1" now exp header payload sig
+  now=$(date +%s)
+  exp=$((now + 3600))
+  header=$(printf '{"alg":"HS512","kid":"not-used","typ":"JWT"}' | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  payload=$(printf '{"sub":"%s","scope":"execution","jti":"%s","iss":"airflow","aud":"urn:airflow.apache.org:task","nbf":%s,"exp":%s,"iat":%s}' \
+    "$sub" "$(uuidgen | tr -d '-')" "$now" "$exp" "$now" | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha512 -hmac "$SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+  printf '%s.%s.%s' "$header" "$payload" "$sig"
+}
+
+sh scripts/db-reset.sh >/dev/null
+pkill -f "airflow-execution" 2>/dev/null || true
+(sh scripts/run-rust-execution.sh > /tmp/asset-changes-execution.log 2>&1 &)
+for _ in $(seq 1 30); do
+  curl -s -o /dev/null -m 1 "$NATIVE/execution/health" && break
+  sleep 1
+done
+cleanup() {
+  pkill -f "airflow-execution" 2>/dev/null || true
+  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
+  -d "{\"dag_run_id\":\"$RUN\",\"logical_date\":\"2026-11-19T00:00:00Z\"}" \
+  "$BASE/api/v2/dags/canary/dagRuns"
+for _ in $(seq 1 60); do
+  [ "$(psql_q "select count(*) from task_instance where dag_id='canary' and run_id='$RUN' and working_set")" -ge 5 ] && break
+  sleep 1
+done
+$COMPOSE stop airflow-scheduler airflow-worker >/dev/null
+TI=$(psql_q "select id from task_instance where dag_id='canary' and run_id='$RUN' and task_id='bash' and working_set" | tr -d '\r\n')
+[ -n "$TI" ] || { echo "fixture task instance not found" >&2; exit 1; }
+TOKEN=$(mint "$TI")
+
+# Asset fixture: two active assets, one alias linked to the first, a name and a URI reference
+# consumer, and the seeded partitioned Dag turned into an IdentityMapper consumer of the first
+# asset.
+seed() {
+  psql_q "insert into asset (id, name, uri, \"group\", extra, created_at, updated_at) values
+            (990001, 'harness_shared', 's3://harness/shared', 'harness', '{\"k\":\"v\"}', now(), now()),
+            (990002, 'harness_second', 's3://harness/second', 'asset', '{}', now(), now()),
+            (990004, 'harness_by_name', 's3://harness/by-name', 'asset', '{}', now(), now()),
+            (990005, 'harness_by_uri', 's3://harness/by-uri', 'asset', '{}', now(), now());
+          insert into asset_alias (id, name, \"group\") values (990003, 'harness_alias', 'asset');
+          insert into asset_active (name, uri) values
+            ('harness_shared', 's3://harness/shared'), ('harness_second', 's3://harness/second'),
+            ('harness_by_name', 's3://harness/by-name'), ('harness_by_uri', 's3://harness/by-uri');
+          insert into dag_schedule_asset_reference
+            (asset_id, dag_id, allow_producer_teams, allow_global_producers, created_at, updated_at)
+            values (990001, 'canary', '[]', true, now(), now()),
+                   (990001, '$PARTITIONED_DAG', '[]', true, now(), now());
+          insert into dag_schedule_asset_alias_reference (alias_id, dag_id, created_at, updated_at)
+            values (990003, 'canary', now(), now());
+          insert into dag_schedule_asset_name_reference (name, dag_id, created_at)
+            values ('harness_by_name', 'canary', now());
+          insert into dag_schedule_asset_uri_reference (uri, dag_id, created_at)
+            values ('s3://harness/by-uri', 'canary', now());
+          insert into task_outlet_asset_reference
+            (asset_id, dag_id, task_id, allow_consumer_teams, allow_global_consumers, created_at, updated_at)
+            values (990001, 'canary', 'bash', null, true, now(), now());
+          update serialized_dag
+             set data = jsonb_set(data::jsonb,
+                   '{dag,timetable,__var,default_partition_mapper}',
+                   '{\"__type\":\"airflow.partition_mappers.identity.IdentityMapper\",\"__var\":{}}'::jsonb)::json
+           where dag_id = '$PARTITIONED_DAG';
+          update dag set timetable_partitioned = true, is_paused = false where dag_id = '$PARTITIONED_DAG';" >/dev/null
+}
+
+reset_fixture() {
+  psql_q "delete from partitioned_asset_key_log;
+          delete from asset_partition_dag_run;
+          delete from asset_dag_run_queue;
+          delete from dagrun_asset_event;
+          delete from asset_alias_asset_event;
+          delete from asset_event;
+          delete from asset_alias_asset where alias_id = 990003;
+          delete from asset where (name like 'harness%' or uri like 's3://harness/%')
+            and id not in (990001, 990002, 990004, 990005);
+          delete from log where event in ('missing partition key', 'failed to map partition_key', 'partition fan-out exceeded');
+          update dag_run set partition_key = null, partition_date = null where dag_id = 'canary' and run_id = '$RUN';
+          update task_instance
+             set state = 'running', end_date = null, duration = null, next_method = null,
+                 next_kwargs = null, retry_reason = null, retry_delay_override = null,
+                 rendered_map_index = null, working_set = true, hostname = 'harness',
+                 unixname = 'harness', pid = 4242, start_date = '2026-11-19T00:00:00Z'
+           where id = '$TI'" >/dev/null
+}
+
+dump() {
+  psql_q "select 'event', a.name || '|' || a.uri, e.extra::text, coalesce(e.source_task_id, '-'),
+                 coalesce(e.source_dag_id, '-'), coalesce(e.source_run_id, '-'),
+                 coalesce(e.source_map_index::text, '-'), (e.source_task_instance_id is not null)::text,
+                 coalesce(e.partition_key, '-')
+            from asset_event e join asset a on a.id = e.asset_id
+          union all
+          select 'alias_event', al.name, '', '', '', '', '', '', ''
+            from asset_alias_asset_event ae join asset_alias al on al.id = ae.alias_id
+          union all
+          select 'queue', q.target_dag_id, a.name || '|' || a.uri, '', '', '', '', '', ''
+            from asset_dag_run_queue q join asset a on a.id = q.asset_id
+          union all
+          select 'apdr', p.target_dag_id, p.partition_key, coalesce(p.pending_partition_key, '-'),
+                 coalesce(p.partition_date::text, '-'), coalesce(p.created_dag_run_id::text, '-'),
+                 p.rollup_fingerprint::jsonb::text, '', ''
+            from asset_partition_dag_run p
+          union all
+          select 'key_log', k.target_dag_id, k.target_partition_key, k.source_partition_key,
+                 a.name || '|' || a.uri, '', '', '', ''
+            from partitioned_asset_key_log k join asset a on a.id = k.asset_id
+          union all
+          select 'log', event, '', '', '', '', '', '', ''
+            from log where event in ('missing partition key', 'failed to map partition_key', 'partition fan-out exceeded')
+          order by 1, 2, 3, 4, 5, 6, 7, 8, 9" | sed 's/|/ | /g'
+}
+
+consumed() {
+  .venv/bin/python -c 'import json,sys; data=json.load(sys.stdin); events=data["dag_run"]["consumed_asset_events"]; [e.__setitem__("timestamp","<v>") for e in events]; print(json.dumps(events, sort_keys=True))'
+}
+read_consumed() {
+  local label="$1" raw="$2" out
+  if ! out=$(printf '%s' "$raw" | consumed); then
+    echo "cannot read consumed asset events from $label: $raw" >&2
+    exit 1
+  fi
+  printf '%s' "$out"
+}
+
+set_partition() {
+  local key="$1" date="$2" date_sql=null
+  [ -n "$key" ] || return 0
+  [ -n "$date" ] && date_sql="'$date'"
+  psql_q "update dag_run set partition_key = '$key', partition_date = $date_sql where dag_id = 'canary' and run_id = '$RUN'" >/dev/null
+}
+
+patch() {
+  local base="$1" body="$2"
+  curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "$body" -w '\n<<%{http_code}>>\n' "$base/execution/task-instances/$TI/state"
+}
+
+fail=0
+scenario() {
+  local label="$1" body="$2" partition_key="${3:-}" partition_date="${4:-}"
+  reset_fixture
+  set_partition "$partition_key" "$partition_date"
+  local reference native
+  reference=$(patch "$BASE" "$body")
+  local reference_rows
+  reference_rows=$(dump)
+  reset_fixture
+  set_partition "$partition_key" "$partition_date"
+  native=$(patch "$NATIVE" "$body")
+  local native_rows
+  native_rows=$(dump)
+  if [ "$reference" != "$native" ]; then
+    echo "MISMATCH $label response:" >&2
+    echo "  reference $reference" >&2
+    echo "  native    $native" >&2
+    fail=1
+  fi
+  if [ "$reference_rows" != "$native_rows" ]; then
+    echo "MISMATCH $label rows:" >&2
+    diff <(printf '%s\n' "$reference_rows") <(printf '%s\n' "$native_rows") >&2 || true
+    fail=1
+  fi
+}
+
+seed
+END='"end_date":"2026-11-19T12:00:00Z"'
+OUTLET='{"name":"harness_shared","uri":"s3://harness/shared","type":"Asset"}'
+KEY='{"name":"harness_shared","uri":"s3://harness/shared"}'
+
+scenario "plain outlet" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}"
+scenario "outlet event extra" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{\"n\":1}}]}"
+scenario "name and uri refs" "{\"state\":\"success\",$END,\"task_outlets\":[{\"name\":\"harness_by_name\",\"type\":\"AssetNameRef\"},{\"uri\":\"s3://harness/by-uri\",\"type\":\"AssetUriRef\"}],\"outlet_events\":[]}"
+scenario "alias outlet" "{\"state\":\"success\",$END,\"task_outlets\":[{\"name\":\"harness_alias\",\"type\":\"AssetAlias\"}],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{\"a\":1},\"source_alias_name\":\"harness_alias\"}]}"
+scenario "partition key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{},\"partition_key\":\"2026-01-02\"}]}" "2026-01-02" "2026-01-02T00:00:00Z"
+scenario "other emission key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{},\"partition_key\":\"2026-01-05\"}]}" "2026-01-02" "2026-01-02T00:00:00Z"
+scenario "partitioned without key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}"
+scenario "empty partition key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{},\"partition_key\":\" \"}]}"
+scenario "long partition key" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{},\"partition_key\":\"$(printf 'a%.0s' $(seq 1 251))\"}]}"
+
+# Duplicate success: the state is already success, so both answer 200 and write no event.
+reset_fixture
+psql_q "update task_instance set state = 'success' where id = '$TI'" >/dev/null
+dup_reference=$(patch "$BASE" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}")
+dup_reference_rows=$(dump)
+reset_fixture
+psql_q "update task_instance set state = 'success' where id = '$TI'" >/dev/null
+dup_native=$(patch "$NATIVE" "{\"state\":\"success\",$END,\"task_outlets\":[$OUTLET],\"outlet_events\":[]}")
+dup_native_rows=$(dump)
+if [ "$dup_reference" != "$dup_native" ] || [ "$dup_reference_rows" != "$dup_native_rows" ]; then
+  echo "MISMATCH duplicate success: reference [$dup_reference] native [$dup_native]" >&2
+  fail=1
+fi
+
+# Consumed asset events in the run context: link the alias event to the run, then read /run.
+reset_fixture
+patch "$BASE" "{\"state\":\"success\",$END,\"task_outlets\":[{\"name\":\"harness_alias\",\"type\":\"AssetAlias\"}],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{\"c\":2},\"source_alias_name\":\"harness_alias\"}]}" >/dev/null
+psql_q "insert into dagrun_asset_event (dag_run_id, event_id)
+        select dr.id, e.id from dag_run dr, asset_event e
+         where dr.dag_id = 'canary' and dr.run_id = '$RUN'" >/dev/null
+psql_q "update task_instance set state = 'queued', hostname = null, pid = null where id = '$TI'" >/dev/null
+consumed_reference=$(read_consumed reference "$(curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"state":"running","hostname":"harness","unixname":"harness","pid":4242,"start_date":"2026-11-19T00:00:00Z"}' \
+  "$BASE/execution/task-instances/$TI/run")")
+reset_fixture
+patch "$NATIVE" "{\"state\":\"success\",$END,\"task_outlets\":[{\"name\":\"harness_alias\",\"type\":\"AssetAlias\"}],\"outlet_events\":[{\"dest_asset_key\":$KEY,\"extra\":{\"c\":2},\"source_alias_name\":\"harness_alias\"}]}" >/dev/null
+psql_q "insert into dagrun_asset_event (dag_run_id, event_id)
+        select dr.id, e.id from dag_run dr, asset_event e
+         where dr.dag_id = 'canary' and dr.run_id = '$RUN'" >/dev/null
+psql_q "update task_instance set state = 'queued', hostname = null, pid = null where id = '$TI'" >/dev/null
+consumed_native=$(read_consumed native "$(curl -sS -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"state":"running","hostname":"harness","unixname":"harness","pid":4242,"start_date":"2026-11-19T00:00:00Z"}' \
+  "$NATIVE/execution/task-instances/$TI/run")")
+if [ "$consumed_reference" != "$consumed_native" ]; then
+  echo "MISMATCH consumed asset events:" >&2
+  echo "  reference $consumed_reference" >&2
+  echo "  native    $consumed_native" >&2
+  fail=1
+fi
+
+[ "$fail" = "0" ] && echo "ASSET CHANGES MATCH"
+exit "$fail"
