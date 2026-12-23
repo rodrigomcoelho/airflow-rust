@@ -5,7 +5,7 @@
 //! container's dags folder, logs volume and network; the Rust process owns the queue and slot.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 use airflow_worker::bridge::{Bridge, BridgeConfig};
@@ -36,6 +36,22 @@ fn redact(url: &str) -> String {
 
 fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
     redis::Client::open(url)?.get_connection()
+}
+
+/// Celery's signal table (`celery/apps/worker.py`): the first SIGTERM/SIGINT is a warm shutdown
+/// (finish running tasks); a second one, or SIGQUIT, is the cold shutdown that kills them.
+#[derive(Debug, PartialEq, Eq)]
+enum ShutdownAction {
+    Warm,
+    Cold,
+}
+
+fn shutdown_action(first: bool, signal: i32) -> ShutdownAction {
+    if first && matches!(signal, libc::SIGTERM | libc::SIGINT) {
+        ShutdownAction::Warm
+    } else {
+        ShutdownAction::Cold
+    }
 }
 
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
@@ -241,22 +257,31 @@ fn main() {
         None => println!("airflow-worker: native Rust task supervisor selected"),
     }
     let shutdown_signal = Arc::new(AtomicI32::new(0));
-    let shutdown_done = Arc::new(AtomicBool::new(false));
     if let Some(pipe) = signal_pipe {
         let runtime = Arc::clone(&runtime);
         let shutdown_signal = Arc::clone(&shutdown_signal);
-        let shutdown_done = Arc::clone(&shutdown_done);
         std::thread::spawn(move || {
             use std::io::Read as _;
             let mut file = std::fs::File::from(pipe);
             let mut byte = [0u8; 1];
-            if file.read_exact(&mut byte).is_ok() {
+            while file.read_exact(&mut byte).is_ok() {
                 let signal = i32::from(byte[0]);
-                shutdown_signal.store(signal, Ordering::Release);
-                eprintln!("airflow-worker: received signal {signal}; shutting down");
-                runtime.shutdown();
-                shutdown_done.store(true, Ordering::Release);
-                std::process::exit(128 + signal);
+                let first = shutdown_signal
+                    .compare_exchange(0, signal, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok();
+                match shutdown_action(first, signal) {
+                    ShutdownAction::Warm => {
+                        eprintln!(
+                            "airflow-worker: received signal {signal}; warm shutdown, waiting for running tasks (send it again or SIGQUIT to stop them)"
+                        );
+                        runtime.begin_shutdown();
+                    }
+                    ShutdownAction::Cold => {
+                        eprintln!("airflow-worker: received signal {signal}; cold shutdown");
+                        runtime.shutdown();
+                        std::process::exit(128 + signal);
+                    }
+                }
             }
         });
     }
@@ -273,18 +298,24 @@ fn main() {
     for slot in slots {
         let _ = slot.join();
     }
-    if runtime.is_shutting_down() {
-        while !shutdown_done.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let signal = shutdown_signal.load(Ordering::Acquire);
-        std::process::exit(128 + signal);
-    }
+    // Only a shutdown signal makes every slot return. A warm shutdown has drained them, so the
+    // idle zygotes can stop now and the worker leaves like Celery (EX_OK).
+    runtime.shutdown();
 }
 
 #[cfg(test)]
 mod tests {
     use super::{connection, redact, rotate_to_end};
+
+    #[test]
+    fn shutdown_signals_follow_celerys_warm_then_cold_table() {
+        use super::{ShutdownAction, shutdown_action};
+        assert_eq!(shutdown_action(true, libc::SIGTERM), ShutdownAction::Warm);
+        assert_eq!(shutdown_action(true, libc::SIGINT), ShutdownAction::Warm);
+        assert_eq!(shutdown_action(true, libc::SIGQUIT), ShutdownAction::Cold);
+        assert_eq!(shutdown_action(false, libc::SIGTERM), ShutdownAction::Cold);
+        assert_eq!(shutdown_action(false, libc::SIGQUIT), ShutdownAction::Cold);
+    }
 
     /// The queue just served goes to the end so a busy queue cannot starve the others.
     #[test]

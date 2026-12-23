@@ -403,7 +403,8 @@ extern "C" fn shutdown_signal_handler(signal: libc::c_int) {
     }
 }
 
-/// Install SIGTERM/SIGINT handlers that write to a CLOEXEC self-pipe; returns its read end.
+/// Install SIGTERM/SIGINT/SIGQUIT handlers that write to a CLOEXEC self-pipe; returns its read
+/// end. SIGQUIT is Celery's cold shutdown, SIGTERM/SIGINT start the warm one.
 pub fn install_shutdown_signal_pipe() -> io::Result<OwnedFd> {
     let mut fds = [0 as libc::c_int; 2];
     let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
@@ -425,7 +426,7 @@ pub fn install_shutdown_signal_pipe() -> io::Result<OwnedFd> {
         action.sa_sigaction = shutdown_signal_handler as *const () as libc::sighandler_t;
         libc::sigemptyset(&mut action.sa_mask);
         action.sa_flags = libc::SA_RESTART;
-        for signal in [libc::SIGTERM, libc::SIGINT] {
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT] {
             if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
                 return Err(io::Error::last_os_error());
             }
