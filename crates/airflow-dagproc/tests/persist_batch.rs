@@ -67,20 +67,33 @@ async fn one_file_writes_its_tags_errors_and_warnings_in_one_transaction() {
     )
     .await
     .expect("tags");
+    // The same filename twice keeps one row, the last traceback.
     import_errors(
         &mut tx,
         "b",
         &["f1.py".to_string(), "f2.py".to_string()],
-        &[("f2.py".to_string(), "new trace".to_string())],
+        &[
+            ("f2.py".to_string(), "new trace".to_string()),
+            ("f2.py".to_string(), "last trace".to_string()),
+        ],
     )
     .await
     .expect("import errors");
+    // (dag_id, warning_type) twice in one file: the last message wins instead of the upsert
+    // failing with "cannot affect row a second time".
     replace_warnings(
         &mut tx,
         &[
             (
                 "first".to_string(),
-                vec![("duplicate dag id".to_string(), "fresh".to_string())],
+                vec![
+                    ("duplicate dag id".to_string(), "fresh".to_string()),
+                    ("duplicate dag id".to_string(), "fresh2".to_string()),
+                ],
+            ),
+            (
+                "first".to_string(),
+                vec![("duplicate dag id".to_string(), "fresh3".to_string())],
             ),
             (
                 "second".to_string(),
@@ -109,7 +122,7 @@ async fn one_file_writes_its_tags_errors_and_warnings_in_one_transaction() {
             .fetch_all(&pool)
             .await
             .expect("errors");
-    assert_eq!(errors, [("f2.py".to_string(), "new trace".to_string())]);
+    assert_eq!(errors, [("f2.py".to_string(), "last trace".to_string())]);
     let stale: Vec<String> =
         sqlx::query_scalar("select dag_id from dag where is_stale order by dag_id")
             .fetch_all(&pool)
@@ -133,7 +146,7 @@ async fn one_file_writes_its_tags_errors_and_warnings_in_one_transaction() {
             (
                 "first".to_string(),
                 "duplicate dag id".to_string(),
-                "fresh".to_string()
+                "fresh3".to_string()
             ),
             (
                 "second".to_string(),
@@ -142,4 +155,38 @@ async fn one_file_writes_its_tags_errors_and_warnings_in_one_transaction() {
             ),
         ]
     );
+
+    // All or nothing: a failure after the tags rolls back the tags of that file too.
+    let mut tx = pool.begin().await.expect("transaction");
+    sync_tags_many(
+        &mut tx,
+        &[("first".to_string(), vec!["rollback".to_string()])],
+    )
+    .await
+    .expect("tags");
+    sqlx::query("drop table dag_warning")
+        .execute(&mut *tx)
+        .await
+        .expect("drop");
+    replace_warnings(
+        &mut tx,
+        &[(
+            "first".to_string(),
+            vec![("duplicate dag id".to_string(), "x".to_string())],
+        )],
+    )
+    .await
+    .expect_err("the warning write cannot succeed");
+    tx.rollback().await.expect("rollback");
+    let tags: Vec<String> =
+        sqlx::query_scalar("select name from dag_tag where dag_id = 'first' order by 1")
+            .fetch_all(&pool)
+            .await
+            .expect("tags after rollback");
+    assert_eq!(tags, ["keep", "new"]);
+    let warnings: i64 = sqlx::query_scalar("select count(*) from dag_warning")
+        .fetch_one(&pool)
+        .await
+        .expect("warnings after rollback");
+    assert_eq!(warnings, 3);
 }

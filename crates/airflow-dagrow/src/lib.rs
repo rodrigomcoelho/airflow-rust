@@ -65,4 +65,4 @@ pub mod port;
 pub mod write;
 
 pub use port::{DagRow, Gaps, PartitionMapperInfo, ProjectError, project, to_json};
-pub use write::{Facts, NextRun, WriteError, sync_tags, sync_tags_many, upsert_dag};
+pub use write::{Facts, NextRun, WriteError, sync_tags_many, upsert_dag};

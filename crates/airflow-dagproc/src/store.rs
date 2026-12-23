@@ -123,14 +123,13 @@ pub async fn import_errors(
     if errors.is_empty() {
         return Ok(());
     }
-    let filenames: Vec<&str> = errors
-        .iter()
-        .map(|(filename, _)| filename.as_str())
-        .collect();
-    let stacktraces: Vec<&str> = errors
-        .iter()
-        .map(|(_, stacktrace)| stacktrace.as_str())
-        .collect();
+    // A filename can only have one row: keep the last traceback, like the reference dict.
+    let mut last: HashMap<&str, &str> = HashMap::new();
+    for (filename, stacktrace) in errors {
+        last.insert(filename.as_str(), stacktrace.as_str());
+    }
+    let filenames: Vec<&str> = last.keys().copied().collect();
+    let stacktraces: Vec<&str> = last.values().copied().collect();
     sqlx::query(
         r#"
         insert into import_error (timestamp, filename, source_reference, bundle_name, stacktrace)
@@ -310,17 +309,26 @@ pub async fn replace_warnings(
         return Ok(());
     }
     let dag_ids: Vec<&str> = rows.iter().map(|(dag_id, _)| dag_id.as_str()).collect();
-    // The warnings that stay are exactly the ones written below: keep them out of the delete.
-    let mut kept_dags: Vec<&str> = Vec::new();
-    let mut kept_types: Vec<&str> = Vec::new();
-    let mut messages: Vec<&str> = Vec::new();
+    // (dag_id, warning_type) is the primary key: the same pair can come twice (two warnings of
+    // one type for a Dag, or the same dag_id twice in one file), and the upsert would fail with
+    // "cannot affect row a second time". The last message wins, like `session.merge`.
+    let mut kept: Vec<(&str, &str, &str)> = Vec::new();
+    let mut position: HashMap<(&str, &str), usize> = HashMap::new();
     for (dag_id, warnings) in rows {
         for (kind, message) in warnings {
-            kept_dags.push(dag_id);
-            kept_types.push(kind);
-            messages.push(message);
+            let key = (dag_id.as_str(), kind.as_str());
+            match position.get(&key) {
+                Some(index) => kept[*index] = (dag_id, kind, message),
+                None => {
+                    position.insert(key, kept.len());
+                    kept.push((dag_id, kind, message));
+                }
+            }
         }
     }
+    let kept_dags: Vec<&str> = kept.iter().map(|(dag_id, _, _)| *dag_id).collect();
+    let kept_types: Vec<&str> = kept.iter().map(|(_, kind, _)| *kind).collect();
+    let messages: Vec<&str> = kept.iter().map(|(_, _, message)| *message).collect();
     sqlx::query(
         r#"
         delete from dag_warning w

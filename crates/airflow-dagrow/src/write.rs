@@ -194,28 +194,8 @@ pub async fn upsert_dag(
     Ok(())
 }
 
-/// `_update_dag_tags` (`collection.py:210-222`): add what is missing, drop what is gone.
-pub async fn sync_tags(
-    tx: &mut Transaction<'_, Postgres>,
-    dag_id: &str,
-    tags: &[String],
-) -> Result<(), WriteError> {
-    sqlx::query("delete from dag_tag where dag_id = $1 and not (name = any($2))")
-        .bind(dag_id)
-        .bind(tags)
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query(
-        "insert into dag_tag (name, dag_id) select unnest($2::varchar[]), $1 on conflict do nothing",
-    )
-    .bind(dag_id)
-    .bind(tags)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
-/// `sync_tags` for every Dag of one file: two statements instead of two per Dag.
+/// `_update_dag_tags` (`collection.py:210-222`): add what is missing, drop what is gone, for
+/// every Dag of one file: two statements instead of two per Dag.
 pub async fn sync_tags_many(
     tx: &mut Transaction<'_, Postgres>,
     rows: &[(String, Vec<String>)],
