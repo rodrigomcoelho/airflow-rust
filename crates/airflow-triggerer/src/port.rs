@@ -1328,6 +1328,8 @@ struct EventTi {
     dag_version_id: Option<String>,
     run_dag_version_id: Option<String>,
     region_index: i32,
+    /// `public_map_index_expression`: the client-visible index of this attempt.
+    map_index: i32,
     region_id: Option<String>,
     hostname: Option<String>,
     context_carrier: Option<Value>,
@@ -1349,7 +1351,7 @@ impl EventTi {
             "try_number": self.try_number,
             "dag_version_id": self.dag_version_id,
             // `get_public_region`: a row outside a dynamic region reports no region.
-            "map_index": if regional { -1 } else { self.region_index },
+            "map_index": self.map_index,
             "region_id": if regional { json!(self.region_id) } else { Value::Null },
             "region_index": if regional { json!(self.region_index) } else { Value::Null },
             "hostname": self.hostname,
@@ -1362,14 +1364,21 @@ impl EventTi {
 /// A task instance outside any dynamic region (`models/dynamic_region.py:55`).
 const NO_REGION: &str = "00000000-0000-0000-0000-000000000000";
 
-const TI_COLUMNS: &str = "ti.id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number, ti.max_tries, \
-     ti.dag_version_id::text as dag_version_id, \
-     (case when dr.bundle_version is not null and dr.created_dag_version_id is not null \
-           then dr.created_dag_version_id \
-           else coalesce((select dv.id from dag_version dv where dv.dag_id = dr.dag_id \
-                           order by dv.version_number desc limit 1), \
-                         dr.created_dag_version_id) end)::text as run_dag_version_id, \
-     ti.region_index, ti.region_id::text as region_id, ti.hostname, ti.context_carrier, ti.queue";
+fn ti_columns() -> String {
+    format!(
+        "ti.id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number, ti.max_tries, \
+         ti.dag_version_id::text as dag_version_id, \
+         (case when dr.bundle_version is not null and dr.created_dag_version_id is not null \
+               then dr.created_dag_version_id \
+               else coalesce((select dv.id from dag_version dv where dv.dag_id = dr.dag_id \
+                               order by dv.version_number desc limit 1), \
+                             dr.created_dag_version_id) end)::text as run_dag_version_id, \
+         {} as public_map_index, \
+         ti.region_index, ti.region_id::text as region_id, ti.hostname, ti.context_carrier, \
+         ti.queue",
+        airflow_execution::mapped::PUBLIC_MAP_INDEX
+    )
+}
 
 fn event_ti(row: &sqlx::postgres::PgRow) -> Result<EventTi, sqlx::Error> {
     Ok(EventTi {
@@ -1382,6 +1391,7 @@ fn event_ti(row: &sqlx::postgres::PgRow) -> Result<EventTi, sqlx::Error> {
         dag_version_id: row.try_get("dag_version_id")?,
         run_dag_version_id: row.try_get("run_dag_version_id")?,
         region_index: row.try_get("region_index")?,
+        map_index: row.try_get("public_map_index")?,
         region_id: row.try_get("region_id")?,
         hostname: row.try_get("hostname")?,
         context_carrier: row.try_get("context_carrier")?,
@@ -1912,10 +1922,11 @@ async fn end_task(
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "select {TI_COLUMNS} from task_instance ti
+        "select {} from task_instance ti
            left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
           where ti.id = $1 and ti.state = 'deferred' and ti.working_set
-          for update of ti"
+          for update of ti",
+        ti_columns()
     )))
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -2493,9 +2504,10 @@ mod tests {
         .expect("version task instances");
         async fn run_version(pool: &sqlx::PgPool, id: &str) -> Option<String> {
             let sql = format!(
-                "select {TI_COLUMNS} from task_instance ti
+                "select {} from task_instance ti
                    left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-                  where ti.id = $1::uuid"
+                  where ti.id = $1::uuid",
+                ti_columns()
             );
             let row = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(id)
@@ -2514,6 +2526,53 @@ mod tests {
             Some(old_version),
             "a pinned run keeps its created Dag version"
         );
+
+        // `public_map_index_expression`: a mapped task's own top-level expansion keeps its
+        // index, a task inside another mapped group collapses to -1.
+        let mapped_ti = "00000000-0000-0000-0000-000000000013";
+        let group_ti = "00000000-0000-0000-0000-000000000014";
+        let mapped_region = "00000000-0000-0000-0000-0000000000a1";
+        let group_region = "00000000-0000-0000-0000-0000000000a2";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path,
+                                        created_at)
+                 values ('{mapped_region}'::uuid, 'task_end_settings', 'r1', 'with_callback',
+                         '{mapped_region}'::uuid, '\x00'::bytea, now()),
+                        ('{group_region}'::uuid, 'task_end_settings', 'r1', 'group',
+                         '{group_region}'::uuid, '\x00'::bytea, now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, dag_version_id, state, working_set,
+                                       region_id, region_index)
+                 values ('{mapped_ti}'::uuid, 'with_callback', 'task_end_settings', 'r1', 1, 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', true,
+                         '{mapped_region}'::uuid, 3),
+                        ('{group_ti}'::uuid, 'group.inner', 'task_end_settings', 'r1', 1, 1,
+                         'default', 1, 'default', '{old_version}'::uuid, 'deferred', true,
+                         '{group_region}'::uuid, 5);
+            "#
+        )))
+        .execute(pool)
+        .await
+        .expect("regions");
+        async fn public_index(pool: &sqlx::PgPool, id: &str) -> i64 {
+            let sql = format!(
+                "select {} from task_instance ti
+                   left join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+                  where ti.id = $1::uuid",
+                ti_columns()
+            );
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .expect("columns");
+            event_ti(&row).expect("ti").dto()["map_index"]
+                .as_i64()
+                .expect("map index")
+        }
+        assert_eq!(public_index(pool, mapped_ti).await, 3);
+        assert_eq!(public_index(pool, group_ti).await, -1);
         sqlx::raw_sql("delete from task_instance")
             .execute(pool)
             .await
