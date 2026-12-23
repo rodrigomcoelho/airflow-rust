@@ -516,8 +516,9 @@ impl Triggerer {
         let rows = assigned_rows(self.pool, self.job_id).await?;
         let keys = fernet_keys();
         // One parse per Dag version for the whole batch, shared: the document is copied only
-        // for a task that actually starts from its trigger.
-        let mut dag_cache: HashMap<String, Option<Arc<Value>>> = HashMap::new();
+        // for a task that actually starts from its trigger, and a normal trigger is one set
+        // lookup.
+        let mut dag_cache: HashMap<String, Option<CachedDag>> = HashMap::new();
         let mut assigned = Vec::with_capacity(rows.len());
         for row in &rows {
             let id: i32 = row.get("id");
@@ -581,22 +582,26 @@ impl Triggerer {
                                     cached.clone()
                                 } else {
                                     let loaded =
-                                        serialized_dag(self.pool, &version).await?.map(Arc::new);
+                                        serialized_dag(self.pool, &version).await?.map(|data| {
+                                            let starts = start_from_trigger_tasks(&data);
+                                            (Arc::new(data), starts)
+                                        });
                                     dag_cache.insert(version, loaded.clone());
                                     loaded
                                 }
                             }
                             None => None,
                         };
-                        let starts = data
-                            .as_deref()
-                            .is_some_and(|data| task_starts_from_trigger(data, task_id));
+                        let starts = data.as_ref().is_some_and(|(_, ids)| ids.contains(task_id));
                         match (starts, dag_id.as_deref(), run_id.as_deref()) {
                             (true, Some(dag_id), Some(run_id)) => {
                                 match airflow_execution::dag_run(self.pool, dag_id, run_id).await {
-                                    Ok(run) => {
-                                        (true, data.map(|data| (*data).clone()), Some(run), None)
-                                    }
+                                    Ok(run) => (
+                                        true,
+                                        data.map(|(data, _)| (*data).clone()),
+                                        Some(run),
+                                        None,
+                                    ),
                                     // One bad row fails only its trigger, never the batch.
                                     Err(err) => (
                                         true,
@@ -609,7 +614,9 @@ impl Triggerer {
                                     ),
                                 }
                             }
-                            (true, _, _) => (true, data.map(|data| (*data).clone()), None, None),
+                            (true, _, _) => {
+                                (true, data.map(|(data, _)| (*data).clone()), None, None)
+                            }
                             _ => (false, None, None, None),
                         }
                     }
@@ -910,16 +917,25 @@ async fn serialized_dag(pool: &PgPool, version: &str) -> Result<Option<Value>, s
     }
 }
 
-/// Whether the effective task has `start_from_trigger` set. The serialized task is wrapped as
-/// `{"__var": ..., "__type": "operator"}`, so read it through [`DagTasks`], the same fold the
-/// scheduler uses (wrapper removed, client defaults and mapped partial kwargs applied).
-fn task_starts_from_trigger(data: &Value, task_id: &str) -> bool {
+/// Task ids whose effective settings start from their trigger. The serialized task is wrapped
+/// as `{"__var": ..., "__type": "operator"}`, so read it through [`DagTasks`], the same fold the
+/// scheduler uses (wrapper removed, client defaults and mapped partial kwargs applied). Computed
+/// once per Dag version: folding every task per trigger would be quadratic.
+fn start_from_trigger_tasks(data: &Value) -> HashSet<String> {
     DagTasks::from_data(data)
-        .effective(task_id)
-        .and_then(|task| task.get("start_from_trigger"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .tasks()
+        .iter()
+        .filter(|(_, task)| {
+            task.get("start_from_trigger")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .map(|(task_id, _)| task_id.clone())
+        .collect()
 }
+
+/// The one parsed Dag document of a version and the task ids that start from their trigger.
+type CachedDag = (Arc<Value>, HashSet<String>);
 
 /// The trigger rows this job owns, with their first deferred task instance (`ids_for_triggerer`).
 async fn assigned_rows(
@@ -1696,7 +1712,7 @@ mod tests {
             .expect("read")
             .expect("data");
         assert_eq!(data["dag"]["dag_id"], json!("trigger_semantics"));
-        assert!(!task_starts_from_trigger(&data, "multi"));
+        assert!(!start_from_trigger_tasks(&data).contains("multi"));
 
         scratch.drop().await;
     }
@@ -1706,11 +1722,11 @@ mod tests {
         let data: Value = serde_json::from_str(TRIGGER_START).expect("fixture");
         // Stored tasks are wrapped: no task_id at the top level.
         assert!(data["dag"]["tasks"][0].get("task_id").is_none());
-        assert!(task_starts_from_trigger(&data, "template"));
+        assert!(start_from_trigger_tasks(&data).contains("template"));
         let plain: Value = serde_json::from_str(TRIGGER_SEMANTICS).expect("fixture");
-        assert!(!task_starts_from_trigger(&plain, "multi"));
-        assert!(!task_starts_from_trigger(&data, "missing"));
-        assert!(!task_starts_from_trigger(&json!({}), "template"));
+        assert!(!start_from_trigger_tasks(&plain).contains("multi"));
+        assert!(!start_from_trigger_tasks(&data).contains("missing"));
+        assert!(!start_from_trigger_tasks(&json!({})).contains("template"));
     }
 
     #[test]
@@ -1721,7 +1737,7 @@ mod tests {
         // the outer payload (here queue: partial-q wins over the task's default).
         let task = tasks.effective("mapped").expect("mapped task");
         assert_eq!(task.get("queue").and_then(Value::as_str), Some("partial-q"));
-        assert!(!task_starts_from_trigger(&data, "mapped"));
+        assert!(!start_from_trigger_tasks(&data).contains("mapped"));
     }
 
     #[test]
