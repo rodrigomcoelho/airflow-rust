@@ -34,8 +34,32 @@ ZERO_DAG="mapped_zero_probe"
 ZERO_RUN="mapped_zero_manual_1"
 RUNTIME_DAG="mapped_runtime_probe"
 RUNTIME_RUN="mapped_runtime_manual_1"
-DAGS="('$SUCCESS_DAG', '$FAIL_DAG', '$ZERO_DAG', '$RUNTIME_DAG')"
-RUNS="(('$SUCCESS_DAG', '$SUCCESS_RUN'), ('$FAIL_DAG', '$FAIL_RUN'), ('$ZERO_DAG', '$ZERO_RUN'), ('$RUNTIME_DAG', '$RUNTIME_RUN'))"
+# Per-index dependency probes: <dag>:<run>.
+INDEX_PROBES=(
+  mapped_index_fail_probe:mapped_index_fail_manual_1
+  mapped_index_skip_probe:mapped_index_skip_manual_1
+  mapped_nested_probe:mapped_nested_manual_1
+  mapped_all_done_probe:mapped_all_done_manual_1
+  mapped_one_failed_probe:mapped_one_failed_manual_1
+  mapped_setup_probe:mapped_setup_manual_1
+  mapped_summary_probe:mapped_summary_manual_1
+  mapped_index_runtime_probe:mapped_index_runtime_manual_1
+  mapped_setup_runtime_probe:mapped_setup_runtime_manual_1
+  mapped_nested_runtime_probe:mapped_nested_runtime_manual_1
+  mapped_summary_runtime_probe:mapped_summary_runtime_manual_1
+)
+DAGS="('$SUCCESS_DAG', '$FAIL_DAG', '$ZERO_DAG', '$RUNTIME_DAG',
+  'mapped_index_fail_probe', 'mapped_index_skip_probe', 'mapped_nested_probe',
+  'mapped_all_done_probe', 'mapped_one_failed_probe', 'mapped_setup_probe',
+  'mapped_summary_probe', 'mapped_index_runtime_probe', 'mapped_setup_runtime_probe',
+  'mapped_nested_runtime_probe', 'mapped_summary_runtime_probe')"
+RUNS="(('$SUCCESS_DAG', '$SUCCESS_RUN'), ('$FAIL_DAG', '$FAIL_RUN'), ('$ZERO_DAG', '$ZERO_RUN'), ('$RUNTIME_DAG', '$RUNTIME_RUN'),
+  ('mapped_index_fail_probe', 'mapped_index_fail_manual_1'), ('mapped_index_skip_probe', 'mapped_index_skip_manual_1'),
+  ('mapped_nested_probe', 'mapped_nested_manual_1'), ('mapped_all_done_probe', 'mapped_all_done_manual_1'),
+  ('mapped_one_failed_probe', 'mapped_one_failed_manual_1'), ('mapped_setup_probe', 'mapped_setup_manual_1'),
+  ('mapped_summary_probe', 'mapped_summary_manual_1'), ('mapped_index_runtime_probe', 'mapped_index_runtime_manual_1'),
+  ('mapped_setup_runtime_probe', 'mapped_setup_runtime_manual_1'), ('mapped_nested_runtime_probe', 'mapped_nested_runtime_manual_1'),
+  ('mapped_summary_runtime_probe', 'mapped_summary_runtime_manual_1'))"
 BASE="http://localhost:8080"
 TOKEN="$(cat .dev-token)"
 SCHED=""
@@ -53,10 +77,10 @@ rm -f "dags/$PROBE_FILE.py"
 cp "harness/scheduler/fixtures/$PROBE_FILE.py" "dags/$PROBE_FILE.py"
 $COMPOSE restart airflow-dag-processor >/dev/null
 for _ in $(seq 1 90); do
-  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "4" ] && break
+  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "15" ] && break
   sleep 2
 done
-[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "4" ] || {
+[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "15" ] || {
   echo "$PROBE_FILE was not parsed" >&2
   P "select filename || '|' || coalesce(stacktrace, '') from import_error" >&2 || true
   exit 1
@@ -115,6 +139,9 @@ trigger "$SUCCESS_DAG" "$SUCCESS_RUN"
 trigger "$FAIL_DAG" "$FAIL_RUN"
 trigger "$ZERO_DAG" "$ZERO_RUN"
 trigger "$RUNTIME_DAG" "$RUNTIME_RUN"
+for probe in "${INDEX_PROBES[@]}"; do
+  trigger "${probe%%:*}" "${probe##*:}"
+done
 
 if [ "$MODE" = "--rust" ]; then
   sh scripts/run-rust-scheduler.sh > /tmp/rust-scheduler.log 2>&1 &
@@ -189,3 +216,6 @@ dump "$SUCCESS_DAG" "$SUCCESS_RUN"
 dump "$FAIL_DAG" "$FAIL_RUN"
 dump "$ZERO_DAG" "$ZERO_RUN"
 dump "$RUNTIME_DAG" "$RUNTIME_RUN"
+for probe in "${INDEX_PROBES[@]}"; do
+  dump "${probe%%:*}" "${probe##*:}"
+done
