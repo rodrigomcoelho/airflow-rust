@@ -37,7 +37,7 @@ cleanup() {
   for pid in ${RUST_PIDS[@]+"${RUST_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   kill_own "target/debug/airflow-scheduler"
   rm -f dags/asset_runs.py
-  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-worker airflow-dag-processor >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -219,6 +219,8 @@ run_side() {
   $COMPOSE stop airflow-scheduler airflow-worker >/dev/null 2>&1 || true
   wait_parsed
   pause_others
+  # Nothing may rewrite the dag rows (slots, asset expression) once the phases script them.
+  $COMPOSE stop airflow-dag-processor >/dev/null 2>&1 || true
   fixed_slots
   psql_q "insert into asset_alias_asset (alias_id, asset_id)
           select al.id, a.id from asset_alias al, asset a
