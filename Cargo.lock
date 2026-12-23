@@ -411,11 +411,15 @@ name = "airflow-triggerer"
 version = "0.2.0"
 dependencies = [
  "airflow-config",
+ "airflow-dags",
  "airflow-db",
+ "airflow-execution",
  "airflow-fernet",
+ "flate2",
  "serde_json",
  "sqlx",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -7197,6 +7201,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

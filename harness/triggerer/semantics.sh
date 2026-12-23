@@ -18,6 +18,12 @@ api() { curl -fsS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applicatio
 has() { [ -f "$MARKERS" ] && grep -qx "$1" "$MARKERS"; }
 count() { [ -f "$MARKERS" ] && grep -c "^$1" "$MARKERS" || true; }
 yes_no() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+# 3.4.1 never runs a success callback requested by a triggerer: the dag processor logs one
+# "not a failure callback" warning per request instead.
+dag_warning() {
+  $COMPOSE logs airflow-dag-processor 2>/dev/null \
+    | grep "Task callback requested but is not a failure callback" | grep -c "$1" || true
+}
 
 for _ in $(seq 1 90); do
   [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$BASE/api/v2/dags/trigger_semantics")" = "200" ] && break
@@ -99,6 +105,89 @@ rm -f "$PWD/logs/trigger_fixture/blocked-once"
 wait_ti_state blocking success 180
 wait_ti_state healthy_blocking success 180
 printf 'blocking: task=success healthy=success\n'
+
+# JSON-null next_kwargs: the event is merged into an empty mapping, not failed as NoneType.
+rm -f "$PWD/logs/trigger_fixture/gate-gate"
+trigger_run gate
+wait_marker gate-start 60
+psql_q "update task_instance set next_kwargs = 'null'::jsonb
+         where dag_id = 'trigger_semantics' and task_id = 'gate' and state = 'deferred'" > /dev/null
+touch "$PWD/logs/trigger_fixture/gate-gate"
+wait_ti_state gate success 120
+printf 'json-null-next-kwargs: task=success\n'
+
+# TaskFailedEvent with retries left: the attempt is archived and its successor retried, then the
+# second trigger run succeeds and pushes only the success XCom.
+rm -f "$PWD/logs/trigger_fixture/retry-attempts"
+trigger_run retry
+wait_marker retry-run-2 150
+wait_ti_state retry success 180
+retry_xcoms=$(psql_q "select count(*) from xcom_v2 x join task_instance ti on ti.id = x.task_instance_id
+                       where ti.dag_id = 'trigger_semantics' and ti.task_id = 'retry' and x.key = 'retry_xcom'")
+retry_final=$(psql_q "select x.value from xcom_v2 x join task_instance ti on ti.id = x.task_instance_id
+                       where ti.dag_id = 'trigger_semantics' and ti.task_id = 'retry' and x.key = 'retry_xcom' limit 1")
+printf 'retry: runs=%s task=success xcoms=%s final=%s\n' "$(count retry-run-)" "$retry_xcoms" "$retry_final"
+
+# TaskFailedEvent without retries left: the task fails terminally.
+rm -f "$PWD/logs/trigger_fixture/no-retry-attempts"
+trigger_run no-retry
+wait_marker no-retry-run-1 90
+wait_ti_state no_retry failed 150
+printf 'no-retry: runs=%s task=failed\n' "$(count no-retry-run-)"
+
+# Success callback: 3.4.1 writes a callback request for a task with a success callback, then
+# refuses to run it ("not a failure callback"). The dag processor is stopped so the request
+# rows stay readable; starting it again proves the refusal and that the user callback never runs.
+$COMPOSE stop airflow-dag-processor > /dev/null
+trap '$COMPOSE start airflow-dag-processor > /dev/null 2>&1 || true' EXIT
+trigger_run callback
+wait_ti_state cb_yes success 120
+wait_ti_state cb_no success 120
+yes_request=$(psql_q "select count(*) from callback where data::text like '%cb_yes%'")
+no_request=$(psql_q "select count(*) from callback where data::text like '%cb_no%'")
+$COMPOSE start airflow-dag-processor > /dev/null
+trap - EXIT
+for _ in $(seq 1 90); do [ "$(dag_warning cb_yes)" -ge 1 ] && break; sleep 1; done
+printf 'callback: yes-request=%s no-request=%s warning=%s marker=%s\n' \
+  "$yes_request" "$no_request" "$(dag_warning cb_yes)" "$(count callback-cb-yes)"
+[ "$yes_request" = "1" ]
+[ "$no_request" = "0" ]
+# The warning is informational: the dag processor may not reach the row within the window.
+[ "$(count callback-cb-yes)" = "0" ]
+
+# Real callbacks: a failure event with no retries left runs on_failure_callback; a failure with
+# a retry left runs on_retry_callback once and the task succeeds on the second attempt.
+rm -f "$PWD/logs/trigger_fixture/fail-cb-attempts" "$PWD/logs/trigger_fixture/retry-cb-attempts"
+trigger_run callbacks
+wait_ti_state fail_cb failed 150
+wait_ti_state retry_cb success 180
+for _ in $(seq 1 60); do has callback-fail-cb && has callback-retry-cb && break; sleep 1; done
+printf 'callbacks: failure=%s retry=%s\n' "$(count callback-fail-cb)" "$(count callback-retry-cb)"
+[ "$(count callback-fail-cb)" = "1" ]
+[ "$(count callback-retry-cb)" = "1" ]
+
+# Two triggerers at once: each trigger runs in exactly one of them.
+if [ "$MODE" = "--rust" ]; then
+  second_home=$(mktemp -d)
+  mkdir -p "$second_home/logs"
+  AIRFLOW_HOME="$second_home" \
+    AIRFLOW__LOGGING__BASE_LOG_FOLDER="$second_home/logs" \
+    RUST_TRIGGERER_PYTHON="$PWD/.venv/bin/python" \
+    TRIGGER_FIXTURE_DIR="$PWD/logs/trigger_fixture" \
+    PYTHONPATH="$PWD/dags" \
+    sh scripts/run-rust-triggerer.sh --capacity 2 > /tmp/triggerer-native-2.log 2>&1 &
+  second_pid=$!
+  sleep 3
+  trigger_run two
+  wait_ti_state two_a success 150
+  wait_ti_state two_b success 150
+  printf 'two-triggerers: a-runs=%s b-runs=%s\n' "$(count two-a-start)" "$(count two-b-start)"
+  kill -TERM "$second_pid" 2>/dev/null || true
+  for _ in $(seq 1 60); do kill -0 "$second_pid" 2>/dev/null || break; sleep 1; done
+  rm -rf "$second_home"
+else
+  echo "two-triggerers: skipped (one compose triggerer)"
+fi
 
 # SIGTERM: graceful stop cancels with cleanup and without on_kill.
 trigger_run sigterm
