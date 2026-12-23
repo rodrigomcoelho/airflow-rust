@@ -102,3 +102,14 @@ with DAG(dag_id="mapped_runtime_probe", **DEFAULTS) as runtime_dag:
         inside(number)
 
     group.expand(number=source())
+
+    @task_group
+    def group2(number):
+        @task
+        def inside2(number):
+            return number
+
+        inside2(number)
+
+    # A mapped group whose input is a mapped task outside every group: no shared coordinate.
+    group2.expand(number=expanded)

@@ -122,6 +122,18 @@ pub fn mapped_instance_count(rows: &[(Option<String>, Option<i32>)]) -> Option<u
     )
 }
 
+/// `get_task_map_length` of a mapped producer: its XCom row count, unless the producer lives in a
+/// mapped task group too: its relevant indexes then need the coordinates, which are not ported.
+pub fn mapped_producer_length(
+    rows: &[(Option<String>, Option<i32>)],
+    producer_has_group: bool,
+) -> Option<usize> {
+    if producer_has_group {
+        return None;
+    }
+    mapped_instance_count(rows)
+}
+
 /// Every producer task a XCom reference of this task names, through map/zip/concat.
 pub fn referenced_tasks(facts: &MappedFacts) -> Vec<String> {
     fn walk(var: &Value, out: &mut Vec<String>) {
@@ -254,17 +266,16 @@ async fn producer_lengths(
             .collect();
         let mapped = dag.tasks.get(task).is_some_and(|task| task.is_mapped);
         let length = if mapped {
-            if !facts.group_inputs.is_empty() {
-                // shortcut: the producer's relevant indexes need the coordinates of the shared
-                // mapped group; until they are ported the length is unresolved, visibly.
-                lengths.insert(task.clone(), None);
-                continue;
-            }
             let rows: Vec<(Option<String>, Option<i32>)> = task_rows
                 .iter()
                 .map(|row| (row.get("state"), row.get("map_index")))
                 .collect();
-            mapped_instance_count(&rows)
+            mapped_producer_length(
+                &rows,
+                dag.mapped
+                    .get(task)
+                    .is_some_and(|context| !context.group_inputs.is_empty()),
+            )
         } else if dag.mapped.contains_key(task) {
             // A member of a mapped group is not mapped itself: its XCom coordinate is per instance.
             None
@@ -361,6 +372,8 @@ pub async fn expand_placeholder(
         return Ok(Expanded::Deferred);
     };
     let mut region_id: String = placeholder.get("region_id");
+    // The archived attempts stay in the region the placeholder came from.
+    let unmapped_region_id = region_id.clone();
     let state: Option<String> = placeholder.get("state");
     let try_number: i32 = placeholder.get("try_number");
     let max_tries: i32 = placeholder.get("max_tries");
@@ -437,7 +450,7 @@ pub async fn expand_placeholder(
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)
-        .bind(&region_id)
+        .bind(&unmapped_region_id)
         .execute(&mut **tx)
         .await?;
     }
@@ -682,7 +695,7 @@ mod tests {
             mapped_instance_count(&[
                 (success.clone(), Some(0)),
                 (Some("skipped".to_string()), None),
-                (success, None),
+                (success.clone(), None),
             ]),
             Some(1)
         );
@@ -691,6 +704,12 @@ mod tests {
             None
         );
         assert_eq!(mapped_instance_count(&[]), Some(0));
+        // A producer inside a mapped group needs coordinates; one outside resolves its rows.
+        assert_eq!(
+            mapped_producer_length(&[(success.clone(), Some(0))], false),
+            Some(1)
+        );
+        assert_eq!(mapped_producer_length(&[(success, Some(0))], true), None);
     }
 
     fn literal_facts(count: usize) -> MappedFacts {
@@ -721,77 +740,105 @@ mod tests {
         }
     }
 
-    async fn db_fixture(tx: &mut Transaction<'_, Postgres>) {
-        sqlx::raw_sql(
+    use airflow_db::scratch::ScratchDatabase;
+
+    const DB_DAG: &str = "db-mapped";
+    const DB_RUN: &str = "db-run";
+    const DB_VERSION: &str = "00000000-0000-0000-0000-0000000000ff";
+    const DB_REGION: &str = "00000000-0000-0000-0000-0000000000aa";
+    const PLACEHOLDER: &str = "00000000-0000-0000-0000-000000000001";
+
+    async fn scratch() -> ScratchDatabase {
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect(
+            "AIRFLOW_SCHEDULER_DSN (a PostgreSQL server, never the Airflow installation DSN)",
+        );
+        ScratchDatabase::migrated(&dsn).await
+    }
+
+    /// A Dag, a version, a running run and one mapped region: what the real foreign keys need.
+    async fn seed_run(pool: &sqlx::PgPool) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             r#"
-            create temp table task_instance (
-                id uuid primary key,
-                dag_id varchar(250) not null,
-                run_id varchar(250) not null,
-                task_id varchar(250) not null,
-                region_id uuid,
-                region_index integer,
-                state varchar(20),
-                try_number integer not null default 0,
-                max_tries integer not null default 0,
-                working_set boolean,
-                updated_at timestamptz,
-                hostname varchar(1000),
-                unixname varchar(1000),
-                queue varchar(256),
-                pool varchar(256),
-                pool_slots integer,
-                priority_weight integer,
-                executor varchar(1000),
-                executor_config bytea,
-                operator varchar(1000),
-                custom_operator_name varchar(1000),
-                is_stub boolean,
-                task_display_name varchar(1000),
-                dag_version_id uuid,
-                context_carrier jsonb
-            );
-            create temp table dag_run (
-                dag_id varchar(250), run_id varchar(250), context_carrier jsonb
-            );
-            insert into dag_run values ('d', 'r',
-                '{"__type": "dict", "__var": {"traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"}}');
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, fail_fast)
+            values ('{DB_DAG}', false, false, 'dags-folder', '/opt/airflow/dags/mapped.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false, false);
+            insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version,
+                                     created_at, last_updated)
+            values ('{DB_VERSION}'::uuid, 1, '{DB_DAG}', 'dags-folder', 'v1', now(), now());
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date,
+                                 conf, created_dag_version_id, bundle_version)
+            values (nextval('dag_run_id_seq'), '{DB_DAG}', '{DB_RUN}', 'manual', now(),
+                    'running', '2026-12-01T00:00:00Z', '{{}}'::jsonb, '{DB_VERSION}'::uuid, 'v1');
+            insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path,
+                                        resumes_from_index, slot_key, created_at)
+            values ('{DB_REGION}'::uuid, '{DB_DAG}', '{DB_RUN}', 'm', '{DB_REGION}'::uuid,
+                    ''::bytea, 0, '\x00'::bytea, now());
+            "#
+        )))
+        .execute(pool)
+        .await
+        .expect("seed");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn ti(
+        pool: &sqlx::PgPool,
+        id: &str,
+        region: &str,
+        index: i32,
+        state: Option<&str>,
+        try_number: i32,
+        working_set: Option<bool>,
+    ) {
+        sqlx::query(
+            r#"
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, state, working_set, hostname, region_id,
+                                       region_index)
+            values ($1::uuid, 'm', $2, $3, $4, 2, 'default_pool', 1, $5, $6, 'test', $7::uuid, $8)
             "#,
         )
-        .execute(&mut **tx)
+        .bind(id)
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .bind(try_number)
+        .bind(state)
+        .bind(working_set)
+        .bind(region)
+        .bind(index)
+        .execute(pool)
         .await
-        .expect("fixture");
+        .expect("ti");
     }
 
     #[tokio::test]
-    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
     async fn an_existing_index_zero_deletes_the_placeholder() {
-        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
-        let pool = sqlx::PgPool::connect(&dsn).await.expect("connect");
-        let mut tx = pool.begin().await.expect("transaction");
-        db_fixture(&mut tx).await;
-        sqlx::raw_sql(
-            r#"
-            insert into task_instance
-                (id, dag_id, run_id, task_id, region_id, region_index, state, try_number,
-                 max_tries, working_set)
-            values
-                ('00000000-0000-0000-0000-000000000001', 'd', 'r', 'm',
-                 '00000000-0000-0000-0000-0000000000aa', -1, null, 0, 2, true),
-                ('00000000-0000-0000-0000-000000000002', 'd', 'r', 'm',
-                 '00000000-0000-0000-0000-0000000000aa', 0, 'success', 1, 2, true);
-            "#,
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        ti(pool, PLACEHOLDER, DB_REGION, -1, None, 0, Some(true)).await;
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000002",
+            DB_REGION,
+            0,
+            Some("success"),
+            1,
+            Some(true),
         )
-        .execute(&mut *tx)
-        .await
-        .expect("rows");
+        .await;
 
+        let mut tx = pool.begin().await.expect("transaction");
         let expanded = expand_placeholder(
             &mut tx,
-            "d",
-            "r",
+            DB_DAG,
+            DB_RUN,
             "m",
-            "00000000-0000-0000-0000-000000000001",
+            PLACEHOLDER,
             &literal_facts(3),
             &empty_dag(),
         )
@@ -801,8 +848,10 @@ mod tests {
 
         let rows: Vec<(String, i32, i32, Option<String>)> = sqlx::query_as(
             "select id::text, region_index, try_number, state from task_instance \
-              where task_id = 'm' order by region_index",
+              where dag_id = $1 and run_id = $2 and task_id = 'm' order by region_index",
         )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
         .fetch_all(&mut *tx)
         .await
         .expect("read back");
@@ -821,34 +870,33 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
     async fn archived_attempts_of_the_placeholder_are_deleted() {
-        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
-        let pool = sqlx::PgPool::connect(&dsn).await.expect("connect");
-        let mut tx = pool.begin().await.expect("transaction");
-        db_fixture(&mut tx).await;
-        sqlx::raw_sql(
-            r#"
-            insert into task_instance
-                (id, dag_id, run_id, task_id, region_id, region_index, state, try_number,
-                 max_tries, working_set)
-            values
-                ('00000000-0000-0000-0000-000000000001', 'd', 'r', 'm',
-                 '00000000-0000-0000-0000-0000000000aa', -1, null, 2, 2, true),
-                ('00000000-0000-0000-0000-000000000003', 'd', 'r', 'm',
-                 '00000000-0000-0000-0000-0000000000aa', -1, 'failed', 1, 2, null);
-            "#,
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        let sentinel = airflow_dags::task_scope::SENTINEL.to_string();
+        // The placeholder still points at the sentinel region and already ran once before:
+        // its archived attempt lives there, not where the placeholder moves to.
+        ti(pool, PLACEHOLDER, &sentinel, -1, None, 2, Some(true)).await;
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000003",
+            &sentinel,
+            -1,
+            Some("failed"),
+            1,
+            None,
         )
-        .execute(&mut *tx)
-        .await
-        .expect("rows");
+        .await;
 
+        let mut tx = pool.begin().await.expect("transaction");
         let expanded = expand_placeholder(
             &mut tx,
-            "d",
-            "r",
+            DB_DAG,
+            DB_RUN,
             "m",
-            "00000000-0000-0000-0000-000000000001",
+            PLACEHOLDER,
             &literal_facts(2),
             &empty_dag(),
         )
@@ -856,20 +904,26 @@ mod tests {
         .expect("expand");
         assert_eq!(expanded, Expanded::Happened);
 
-        let rows: Vec<(String, i32, i32)> = sqlx::query_as(
-            "select id::text, region_index, try_number from task_instance \
-              where task_id = 'm' order by region_index",
+        let rows: Vec<(String, String, i32, i32)> = sqlx::query_as(
+            "select id::text, region_id::text, region_index, try_number from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' order by region_index",
         )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
         .fetch_all(&mut *tx)
         .await
         .expect("read back");
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].1, 0);
         assert_eq!(
-            rows[0].2, 2,
+            rows[0].1, DB_REGION,
+            "the placeholder moves into the task's region"
+        );
+        assert_eq!(rows[0].2, 0);
+        assert_eq!(
+            rows[0].3, 2,
             "the placeholder is promoted with its try number"
         );
-        assert_eq!(rows[1].1, 1);
+        assert_eq!(rows[1].2, 1);
         assert!(
             !rows
                 .iter()
