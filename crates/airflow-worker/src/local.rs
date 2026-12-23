@@ -46,6 +46,9 @@ pub fn run_local(args: &[String]) -> i32 {
             return 1;
         }
     };
+    if let Err(err) = crate::sys::install_local_sigint() {
+        eprintln!("airflow-worker: cannot install the local executor signal handlers: {err}");
+    }
     eprintln!("airflow-worker: local executor with {slots} slot(s)");
     let result = run(
         Arc::clone(&runtime),
@@ -279,8 +282,10 @@ fn slot<R: Runner, W: Write>(
         if line.trim().is_empty() {
             continue;
         }
-        // A line that was buffered before the EOF must not start a task nobody owns anymore.
-        if closed.load(Ordering::SeqCst) {
+        // A line read before a broken pipe or a bad line must not start a task that nobody
+        // owns anymore. EOF itself arrives only after every buffered line was taken, so
+        // accepted work still runs (like `end()`, whose stop message is queued behind it).
+        if closed.load(Ordering::SeqCst) || crate::sys::local_end_requested() {
             return Ok(());
         }
         let inbound = match Inbound::parse(&line) {

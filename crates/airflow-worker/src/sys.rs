@@ -6,7 +6,7 @@ use std::io;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 
 pub fn effective_uid() -> u32 {
@@ -421,6 +421,40 @@ pub fn unix_peer_pid(stream: &UnixStream) -> io::Result<u32> {
 }
 
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// Set by the first SIGINT of the local executor: stop taking work, let running tasks end.
+static LOCAL_END: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn local_sigint_handler(_signal: libc::c_int) {
+    if LOCAL_END.swap(true, Ordering::SeqCst) {
+        // Second signal: force stop, like `LocalExecutor.terminate`. The task children share
+        // this process group and receive the same signal; this process dies now.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::raise(libc::SIGINT);
+        }
+    }
+}
+
+/// First SIGINT: running tasks finish (`LocalExecutor.end`); second: die (`terminate`).
+/// Installed after the zygote started, so task children keep their own SIGINT handling.
+pub fn install_local_sigint() -> io::Result<()> {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = local_sigint_handler as *const () as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        action.sa_flags = libc::SA_RESTART;
+        if libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Whether the first SIGINT asked the local executor to stop taking work.
+pub fn local_end_requested() -> bool {
+    LOCAL_END.load(Ordering::SeqCst)
+}
 
 extern "C" fn shutdown_signal_handler(signal: libc::c_int) {
     let fd = SIGNAL_WRITE_FD.load(Ordering::Relaxed);
