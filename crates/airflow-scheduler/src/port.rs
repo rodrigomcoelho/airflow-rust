@@ -1907,59 +1907,12 @@ impl Scheduler {
             return Ok(0);
         }
 
-        // `slot_pool FOR UPDATE NOWAIT`: another scheduler refreshing the pools must not block us.
-        let pools = match sqlx::query(
-            "select pool, slots, include_deferred from slot_pool for update nowait",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        {
-            Ok(pools) => pools,
-            Err(err)
-                if err
-                    .as_database_error()
-                    .and_then(|error| error.code())
-                    .as_deref()
-                    == Some("55P03") =>
-            {
-                tx.rollback().await?;
-                return Ok(0);
-            }
-            Err(err) => return Err(err.into()),
+        // `slot_pool FOR UPDATE NOWAIT`: another scheduler refreshing the pools must not block
+        // us. `None` means another transaction holds the rows, so this pass does nothing.
+        let Some(mut capacity) = pool_capacity(&mut tx).await? else {
+            tx.rollback().await?;
+            return Ok(0);
         };
-        let mut capacity: HashMap<String, i64> = pools
-            .iter()
-            .map(|row| (row.get("pool"), row.get::<i32, _>("slots") as i64))
-            .collect();
-        let mut include_deferred: HashMap<String, bool> = pools
-            .iter()
-            .map(|row| (row.get("pool"), row.get("include_deferred")))
-            .collect();
-        let used = sqlx::query(
-            r#"
-            select pool,
-                   count(*) filter (where state in ('queued', 'running')) as queued,
-                   count(*) filter (where state = 'deferred') as deferred
-            from task_instance
-            where state in ('queued', 'running', 'deferred') and working_set
-            group by pool
-            "#,
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        for row in &used {
-            let pool: String = row.get("pool");
-            let queued: i64 = row.get("queued");
-            let deferred: i64 = row.get("deferred");
-            let used = queued
-                + if include_deferred.remove(&pool).unwrap_or(false) {
-                    deferred
-                } else {
-                    0
-                };
-            let slots = capacity.get(&pool).copied().unwrap_or(0);
-            capacity.insert(pool, if slots < 0 { i64::MAX } else { slots - used });
-        }
         // `core.parallelism` caps every queued+running TI, across pools.
         let total_active: i64 = sqlx::query_scalar(
             "select count(*) from task_instance where state in ('queued', 'running') and working_set",
@@ -1968,26 +1921,23 @@ impl Scheduler {
         .await?;
         let mut global_free = (self.config.parallel_slots - total_active).max(0);
 
-        let candidates = sqlx::query(
-            r#"
-            select ti.id::text as id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number,
-                   ti.dag_version_id::text as dag_version_id, ti.region_index, ti.queue,
-                   ti.pool, ti.pool_slots, ti.priority_weight, ti.hostname,
-                   ti.context_carrier, d.relative_fileloc, d.bundle_name, d.bundle_version,
-                   d.max_active_tasks,
-                   dr.context_carrier as run_carrier,
-                   (select count(*) from task_instance t2 where t2.dag_id = ti.dag_id
-                      and t2.state in ('queued', 'running') and t2.working_set) as dag_active
-            from task_instance ti
-            join dag d on d.dag_id = ti.dag_id
-            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-            where ti.state = 'scheduled' and ti.working_set
-            order by -ti.priority_weight, dr.logical_date, ti.region_index
-            limit $1
-            "#,
+        // Pools with open slots, as arrays for the candidate join: 3.4.1 leaves a full pool out
+        // of the next query, and a task that cannot fit its pool never takes a place in the
+        // batch, so it cannot starve the tasks behind it.
+        let (pool_names, pool_free): (Vec<String>, Vec<i64>) = capacity
+            .iter()
+            .filter(|(_, slots)| slots.free > 0)
+            .map(|(pool, slots)| (pool.clone(), slots.free))
+            .unzip();
+        for line in unqueueable_pool_warnings(&mut tx, &capacity).await? {
+            eprintln!("airflow-scheduler: {line}");
+        }
+        let candidates = queue_candidates(
+            &mut tx,
+            self.config.max_tis_per_query.max(1),
+            &pool_names,
+            &pool_free,
         )
-        .bind(self.config.max_tis_per_query.max(1))
-        .fetch_all(&mut *tx)
         .await?;
 
         let mut frames = Vec::new();
@@ -2011,11 +1961,15 @@ impl Scheduler {
             }
             let pool: String = row.get("pool");
             let need = row.get::<Option<i32>, _>("pool_slots").unwrap_or(1).max(1) as i64;
-            let free = capacity.entry(pool.clone()).or_insert(0);
-            if *free <= 0 || global_free <= 0 {
+            // The candidate join already dropped pools that were full or too small for the
+            // request; the snapshot can still be exhausted by an earlier task of this batch.
+            if pool_verdict(need, capacity.get(&pool)) != PoolVerdict::Fits {
                 continue;
             }
-            *free -= need;
+            if global_free <= 0 {
+                continue;
+            }
+            capacity.get_mut(&pool).expect("a fitting pool exists").free -= need;
             global_free -= 1;
             *active += 1;
 
@@ -2050,6 +2004,18 @@ impl Scheduler {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| default_queue.clone());
+            // `ExecuteTask.make` (`executors/workloads/task.py:156-170`): the workload carries the
+            // run's bundle version, never the Dag row's, and the manifest only for a pinned run
+            // whose created version still carries that same bundle version.
+            let run_bundle_version: Option<String> = row.try_get("run_bundle_version")?;
+            let created_bundle_version: Option<String> = row.try_get("created_bundle_version")?;
+            let version_data: Option<sqlx::types::Json<Value>> =
+                row.try_get("created_version_data")?;
+            let version_data = resolved_version_data(
+                run_bundle_version.as_deref(),
+                created_bundle_version.as_deref(),
+                version_data.map(|data| data.0),
+            );
             let ti = TiRef {
                 id: row.get("id"),
                 task_id: task_id.clone(),
@@ -2071,8 +2037,8 @@ impl Scheduler {
                     .unwrap_or_default(),
                 bundle_info: BundleInfo {
                     name: row.get("bundle_name"),
-                    version: row.try_get("bundle_version")?,
-                    version_data: None,
+                    version: run_bundle_version,
+                    version_data,
                 },
                 log_path: Some(format!(
                     "dag_id={dag_id}/run_id={run_id}/task_id={task_id}/attempt={try_number}.log"
@@ -2146,6 +2112,201 @@ impl Scheduler {
     pub fn heartbeat_secs(&self) -> f64 {
         self.config.heartbeat_secs
     }
+}
+
+/// One pool under the scheduler critical section: the total slots (`-1`, unlimited, is stored
+/// as `i64::MAX`) and the open ones, like `PoolStats` (`models/pool.py:185-260`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PoolCapacity {
+    total: i64,
+    free: i64,
+}
+
+/// What `_select_task_instances_to_queue` does with one TI against its pool
+/// (`SJR:855-930`): a missing pool or a full one starves the pool, a request above the total or
+/// above the free slots starves the task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolVerdict {
+    Fits,
+    NoSuchPool,
+    PoolFull,
+    RequestAboveTotal,
+    NotEnoughSlots,
+}
+
+fn pool_verdict(need: i64, capacity: Option<&PoolCapacity>) -> PoolVerdict {
+    let Some(capacity) = capacity else {
+        return PoolVerdict::NoSuchPool;
+    };
+    if capacity.free <= 0 {
+        return PoolVerdict::PoolFull;
+    }
+    if need > capacity.total {
+        return PoolVerdict::RequestAboveTotal;
+    }
+    if need > capacity.free {
+        return PoolVerdict::NotEnoughSlots;
+    }
+    PoolVerdict::Fits
+}
+
+/// `Pool.slots_stats(lock_rows=True)` inside the critical section: the pool rows locked
+/// `NOWAIT` (`None` when another scheduler holds them, SQLSTATE `55P03`) and open slots =
+/// total - running - queued - deferred when the pool includes deferred. Occupancy is
+/// `sum(pool_slots)`, never a count of task instances. A TI whose pool has no row is left out,
+/// like the ORM loop that skips unknown pools.
+async fn pool_capacity(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Option<HashMap<String, PoolCapacity>>, SchedulerError> {
+    let pools =
+        match sqlx::query("select pool, slots, include_deferred from slot_pool for update nowait")
+            .fetch_all(&mut **tx)
+            .await
+        {
+            Ok(pools) => pools,
+            Err(err)
+                if err
+                    .as_database_error()
+                    .and_then(|error| error.code())
+                    .as_deref()
+                    == Some("55P03") =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err.into()),
+        };
+    let mut capacity: HashMap<String, PoolCapacity> = pools
+        .iter()
+        .map(|row| {
+            let slots = row.get::<i32, _>("slots") as i64;
+            let total = if slots < 0 { i64::MAX } else { slots };
+            (row.get("pool"), PoolCapacity { total, free: total })
+        })
+        .collect();
+    let include_deferred: HashMap<String, bool> = pools
+        .iter()
+        .map(|row| (row.get("pool"), row.get("include_deferred")))
+        .collect();
+    let used = sqlx::query(
+        r#"
+        select pool,
+               coalesce(sum(pool_slots) filter (where state in ('queued', 'running')), 0) as active,
+               coalesce(sum(pool_slots) filter (where state = 'deferred'), 0) as deferred
+          from task_instance
+         where state in ('queued', 'running', 'deferred') and working_set
+         group by pool
+        "#,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for row in &used {
+        let pool: String = row.get("pool");
+        let Some(slots) = capacity.get_mut(&pool) else {
+            continue;
+        };
+        let deferred: i64 = row.get("deferred");
+        slots.free -= row.get::<i64, _>("active")
+            + if include_deferred.get(&pool).copied().unwrap_or(false) {
+                deferred
+            } else {
+                0
+            };
+    }
+    Ok(Some(capacity))
+}
+
+/// `_resolve_version_data` (`models/dag_version.py:414-429`): the bundle manifest only for a
+/// pinned run whose created Dag version still carries the same bundle version. An unpinned run
+/// follows the latest bundle and gets none.
+fn resolved_version_data(
+    run_bundle_version: Option<&str>,
+    created_bundle_version: Option<&str>,
+    version_data: Option<Value>,
+) -> Option<Value> {
+    match (run_bundle_version, created_bundle_version, version_data) {
+        (Some(run), Some(created), Some(data)) if run == created => Some(data),
+        _ => None,
+    }
+}
+
+/// One line per pool that can never run its scheduled tasks this pass, instead of 3.4.1's line
+/// per task per second (`SJR:855-930`): an unknown pool, or a request above the pool total.
+async fn unqueueable_pool_warnings(
+    tx: &mut Transaction<'_, Postgres>,
+    capacity: &HashMap<String, PoolCapacity>,
+) -> Result<Vec<String>, SchedulerError> {
+    let rows = sqlx::query(
+        r#"
+        select ti.pool,
+               count(*) as tasks,
+               max(greatest(coalesce(ti.pool_slots, 1), 1))::bigint as requested
+          from task_instance ti
+         where ti.state = 'scheduled' and ti.working_set
+         group by ti.pool
+        "#,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut lines = Vec::new();
+    for row in &rows {
+        let pool: String = row.get("pool");
+        let tasks: i64 = row.get("tasks");
+        let requested: i64 = row.get("requested");
+        match capacity.get(&pool) {
+            None => lines.push(format!(
+                "{tasks} task(s) using non-existent pool {pool} will not be scheduled"
+            )),
+            Some(slots) if requested > slots.total => lines.push(format!(
+                "{tasks} task(s) in pool {pool} request {requested} slots, more than the pool total {}; they will not be scheduled",
+                slots.total
+            )),
+            Some(_) => {}
+        }
+    }
+    Ok(lines)
+}
+
+/// One batch of schedulable TIs in priority order, locked so no other scheduler takes the same
+/// row. `pools`/`free` are the pools with open slots: a task whose pool is full, unknown, or
+/// cannot fit its request never takes a place. The bundle metadata comes from the run: its
+/// `bundle_version` and the `version_data` of the version it was created at
+/// (`ExecuteTask.make`, `executors/workloads/task.py:156-170`).
+async fn queue_candidates(
+    tx: &mut Transaction<'_, Postgres>,
+    limit: i64,
+    pools: &[String],
+    free: &[i64],
+) -> Result<Vec<sqlx::postgres::PgRow>, SchedulerError> {
+    let rows = sqlx::query(
+        r#"
+        select ti.id::text as id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number,
+               ti.dag_version_id::text as dag_version_id, ti.region_index, ti.queue,
+               ti.pool, ti.pool_slots, ti.priority_weight, ti.hostname,
+               ti.context_carrier, d.relative_fileloc, d.bundle_name,
+               d.max_active_tasks,
+               dr.context_carrier as run_carrier,
+               dr.bundle_version as run_bundle_version,
+               dv.version_data as created_version_data,
+               dv.bundle_version as created_bundle_version,
+               (select count(*) from task_instance t2 where t2.dag_id = ti.dag_id
+                  and t2.state in ('queued', 'running') and t2.working_set) as dag_active
+        from task_instance ti
+        join dag d on d.dag_id = ti.dag_id
+        join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+        join unnest($2::text[], $3::bigint[]) as p(pool, free) on p.pool = ti.pool
+        left join dag_version dv on dv.id = dr.created_dag_version_id
+        where ti.state = 'scheduled' and ti.working_set
+          and greatest(coalesce(ti.pool_slots, 1), 1) <= p.free
+        order by -ti.priority_weight, dr.logical_date, ti.region_index
+        limit $1
+        "#,
+    )
+    .bind(limit)
+    .bind(pools)
+    .bind(free)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows)
 }
 
 /// `[celery] operation_timeout` bounds one publish and `task_publish_max_retries` retries it
@@ -2390,6 +2551,224 @@ mod tests {
                 .expect("callbacks");
         assert_eq!(callbacks, 1);
         scheduler.complete().await.expect("job complete");
+    }
+
+    #[test]
+    fn a_task_never_overfills_its_pool() {
+        let pool = |total, free| super::PoolCapacity { total, free };
+        assert_eq!(
+            super::pool_verdict(2, Some(&pool(3, 2))),
+            super::PoolVerdict::Fits
+        );
+        // More slots than the pool has at all: starved, whatever is free.
+        assert_eq!(
+            super::pool_verdict(2, Some(&pool(1, 1))),
+            super::PoolVerdict::RequestAboveTotal
+        );
+        // Two slots needed, one free: the pool must not go over its limit.
+        assert_eq!(
+            super::pool_verdict(2, Some(&pool(3, 1))),
+            super::PoolVerdict::NotEnoughSlots
+        );
+        assert_eq!(
+            super::pool_verdict(1, Some(&pool(3, 0))),
+            super::PoolVerdict::PoolFull
+        );
+        assert_eq!(super::pool_verdict(1, None), super::PoolVerdict::NoSuchPool);
+        // An unlimited pool (`slots = -1`) fits any finite request.
+        assert_eq!(
+            super::pool_verdict(4, Some(&pool(i64::MAX, i64::MAX))),
+            super::PoolVerdict::Fits
+        );
+    }
+
+    #[test]
+    fn version_data_only_for_a_pinned_run_on_the_same_bundle_version() {
+        let data = json!({"files": ["d.py"]});
+        assert_eq!(
+            super::resolved_version_data(Some("v"), Some("v"), Some(data.clone())),
+            Some(data.clone())
+        );
+        // A code-only re-parse can move the version's bundle on; the run stays pinned.
+        assert_eq!(
+            super::resolved_version_data(Some("v"), Some("other"), Some(data.clone())),
+            None
+        );
+        // An unpinned run follows the latest bundle and ships no manifest.
+        assert_eq!(
+            super::resolved_version_data(None, Some("v"), Some(data.clone())),
+            None
+        );
+        assert_eq!(
+            super::resolved_version_data(Some("v"), Some("v"), None),
+            None
+        );
+    }
+
+    /// The pool capacity is `sum(pool_slots)`, not a count of task instances, and a candidate
+    /// carries the run's bundle version and manifest, never the Dag row's.
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn pool_capacity_sums_slots_and_candidates_carry_the_run_bundle() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect(
+            "AIRFLOW_SCHEDULER_DSN (a PostgreSQL server, never the Airflow installation DSN)",
+        );
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        let pool = scratch.pool();
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name, active, template_params) values ('dags-folder', true, '{}');
+            insert into slot_pool (pool, slots, description, include_deferred, team_name)
+            values ('default_pool', 8, '', false, null),
+                   ('deferred_pool', 4, '', true, null),
+                   ('plain_pool', 4, '', false, null),
+                   ('tiny_pool', 1, '', false, null);
+            insert into dag (dag_id, is_paused, is_draining, is_stale, exceeds_max_non_backfill,
+                             bundle_name, fileloc, timetable_type, partition_mapper_info,
+                             max_active_tasks, max_active_runs, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, has_import_errors, fail_fast,
+                             timetable_asset_gated)
+            values ('d', false, false, false, false, 'dags-folder', '/dags/d.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 16, 0, false, false,
+                    false, false);
+            insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version,
+                                     version_data, created_at, last_updated)
+            values ('00000000-0000-4000-8000-000000000001'::uuid, 1, 'd', 'dags-folder', 'bundle-v',
+                    '{"files": ["d.py"]}'::json, now(), now());
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date,
+                                 bundle_version, created_dag_version_id)
+            values (nextval('dag_run_id_seq'), 'd', 'pinned', 'manual', now(), 'running',
+                    '2026-01-01', 'bundle-v', '00000000-0000-4000-8000-000000000001'::uuid),
+                   (nextval('dag_run_id_seq'), 'd', 'unpinned', 'manual', now(), 'running',
+                    '2026-01-02', null, '00000000-0000-4000-8000-000000000001'::uuid);
+            insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
+                                       try_number, max_tries, pool, pool_slots, queue, state,
+                                       working_set, priority_weight)
+            values
+              ('00000000-0000-4000-8000-000000000011'::uuid, 'two_slots', 'd', 'pinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'default_pool', 2,
+               'default', 'running', true, 1),
+              ('00000000-0000-4000-8000-000000000012'::uuid, 'one_slot', 'd', 'pinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'default_pool', 1,
+               'default', 'queued', true, 1),
+              ('00000000-0000-4000-8000-000000000013'::uuid, 'parked', 'd', 'pinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'deferred_pool', 3,
+               'default', 'deferred', true, 1),
+              ('00000000-0000-4000-8000-000000000014'::uuid, 'parked', 'd', 'pinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, 1, 1, 0, 'plain_pool', 3,
+               'default', 'deferred', true, 1),
+              ('00000000-0000-4000-8000-000000000015'::uuid, 'waiting', 'd', 'pinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'default_pool', 1,
+               'default', 'scheduled', true, 1),
+              ('00000000-0000-4000-8000-000000000016'::uuid, 'waiting', 'd', 'unpinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'default_pool', 1,
+               'default', 'scheduled', true, 1);
+            -- Twenty high-priority tasks that can never fit their pool, one normal task: the
+            -- normal one must still be selected, and the two pools reported once.
+            insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
+                                       try_number, max_tries, pool, pool_slots, queue, state,
+                                       working_set, priority_weight)
+            select gen_random_uuid(), 'over_' || i, 'd', 'pinned',
+                   '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'tiny_pool', 2,
+                   'default', 'scheduled', true, 100
+            from generate_series(1, 20) i;
+            insert into task_instance (id, task_id, dag_id, run_id, region_id, region_index,
+                                       try_number, max_tries, pool, pool_slots, queue, state,
+                                       working_set, priority_weight)
+            values
+              ('00000000-0000-4000-8000-000000000021'::uuid, 'normal', 'd', 'pinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'default_pool', 1,
+               'default', 'scheduled', true, 1),
+              ('00000000-0000-4000-8000-000000000022'::uuid, 'ghost', 'd', 'pinned',
+               '00000000-0000-0000-0000-000000000000'::uuid, -1, 1, 0, 'ghost_pool', 1,
+               'default', 'scheduled', true, 1);
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+
+        // A hung lock must fail the test, not wait for the suite's timeout.
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            let mut tx = pool.begin().await.expect("transaction");
+            let capacity = super::pool_capacity(&mut tx)
+                .await
+                .expect("capacity")
+                .expect("pool rows are free");
+            // 8 - (2 + 1): a two-slot instance uses two slots, deferred is not counted here.
+            assert_eq!(
+                capacity["default_pool"],
+                super::PoolCapacity { total: 8, free: 5 }
+            );
+            // `include_deferred`: 4 - 3.
+            assert_eq!(
+                capacity["deferred_pool"],
+                super::PoolCapacity { total: 4, free: 1 }
+            );
+            assert_eq!(
+                capacity["plain_pool"],
+                super::PoolCapacity { total: 4, free: 4 }
+            );
+
+            let (pool_names, pool_free): (Vec<String>, Vec<i64>) = capacity
+                .iter()
+                .filter(|(_, slots)| slots.free > 0)
+                .map(|(pool, slots)| (pool.clone(), slots.free))
+                .unzip();
+            let rows = super::queue_candidates(&mut tx, 10, &pool_names, &pool_free)
+                .await
+                .expect("candidates");
+            let task_ids: Vec<String> = rows.iter().map(|row| row.get("task_id")).collect();
+            // The twenty tasks that cannot fit their pool never take a place: the normal one
+            // is still in the batch.
+            assert!(task_ids.iter().any(|task| task == "normal"), "{task_ids:?}");
+            assert!(
+                !task_ids.iter().any(|task| task.starts_with("over_")),
+                "{task_ids:?}"
+            );
+            assert!(!task_ids.iter().any(|task| task == "ghost"), "{task_ids:?}");
+            let warnings = super::unqueueable_pool_warnings(&mut tx, &capacity)
+                .await
+                .expect("warnings");
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains("non-existent pool ghost_pool")),
+                "{warnings:?}"
+            );
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains("pool tiny_pool") && line.contains("total 1")),
+                "{warnings:?}"
+            );
+            for row in &rows {
+                let run: String = row.get("run_id");
+                let run_bundle: Option<String> = row.try_get("run_bundle_version").unwrap();
+                let created_bundle: Option<String> = row.try_get("created_bundle_version").unwrap();
+                let version_data: Option<sqlx::types::Json<Value>> =
+                    row.try_get("created_version_data").unwrap();
+                let resolved = super::resolved_version_data(
+                    run_bundle.as_deref(),
+                    created_bundle.as_deref(),
+                    version_data.map(|data| data.0),
+                );
+                match run.as_str() {
+                    "pinned" => {
+                        assert_eq!(run_bundle.as_deref(), Some("bundle-v"));
+                        assert_eq!(resolved, Some(json!({"files": ["d.py"]})));
+                    }
+                    "unpinned" => {
+                        assert_eq!(run_bundle, None, "the Dag row's version is not used");
+                        assert_eq!(resolved, None);
+                    }
+                    other => panic!("unexpected run {other}"),
+                }
+            }
+            tx.rollback().await.expect("rollback");
+        })
+        .await
+        .expect("the database test timed out");
     }
 
     #[test]
