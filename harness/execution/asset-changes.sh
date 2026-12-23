@@ -308,5 +308,35 @@ if [ "$consumed_reference" != "$consumed_native" ]; then
   fail=1
 fi
 
+# DagRun reads answer [] even with consumed events in the database: 3.4.1's
+# `safe_extract_from_orm` never lazy-loads the association (`routes/dag_runs.py:67-83`,
+# `datamodels/taskinstance.py:420-447`).
+read_run() {
+  local base="$1"
+  curl -sS -H "Authorization: Bearer $TOKEN" "$base/execution/dag-runs/canary/$RUN" \
+    | .venv/bin/python -c 'import json,sys; d=json.load(sys.stdin); [e.__setitem__("timestamp","<v>") for e in d["consumed_asset_events"]]; print(json.dumps(d, sort_keys=True))'
+}
+compare_runs() {
+  local label="$1" reference native
+  reference=$(read_run "$BASE")
+  native=$(read_run "$NATIVE")
+  if [ "$reference" != "$native" ]; then
+    echo "MISMATCH $label dag run:" >&2
+    echo "  reference $reference" >&2
+    echo "  native    $native" >&2
+    fail=1
+  fi
+}
+reset_fixture
+psql_q "insert into asset_event (asset_id, extra, \"timestamp\")
+        select id, '{}'::json, now() from asset where name = 'harness_shared'" >/dev/null
+psql_q "insert into dagrun_asset_event (dag_run_id, event_id)
+        select dr.id, e.id from dag_run dr, asset_event e
+         where dr.dag_id = 'canary' and dr.run_id = '$RUN'" >/dev/null
+compare_runs "with consumed events"
+# No event row: the empty list comes from the row, without a second query.
+psql_q "delete from dagrun_asset_event" >/dev/null
+compare_runs "without consumed events"
+
 [ "$fail" = "0" ] && echo "ASSET CHANGES MATCH"
 exit "$fail"
