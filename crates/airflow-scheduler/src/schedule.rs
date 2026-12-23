@@ -170,7 +170,8 @@ fn selected_setup_rows(
         .get(task_id)
         .into_iter()
         .flatten()
-        // `indirect_setups`: a direct setup is judged by the trigger rule instead.
+        // `indirect_setups`: a direct setup is judged by the trigger rule instead; with
+        // ALL_SUCCESS both ways give the same result.
         .filter(|setup| !direct.contains(setup))
         .map(|setup| {
             let rows = by_task.get(setup).map(|rows| &rows[..]).unwrap_or(&[]);

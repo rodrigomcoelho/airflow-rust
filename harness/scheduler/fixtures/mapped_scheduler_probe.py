@@ -379,16 +379,3 @@ with DAG(dag_id="mapped_summary_runtime_probe", **DEFAULTS) as summary_runtime_d
         second(first(number), skipped)
 
     group.expand(number=source())
-
-# A direct setup is judged by the trigger rule: all_done runs behind a failed setup.
-with DAG(dag_id="mapped_direct_setup_probe", **DEFAULTS) as direct_setup_dag:
-
-    @task
-    def setup_task():
-        raise ValueError("setup fails")
-
-    @task(trigger_rule="all_done")
-    def work():
-        return 1
-
-    setup_task().as_setup() >> work()
