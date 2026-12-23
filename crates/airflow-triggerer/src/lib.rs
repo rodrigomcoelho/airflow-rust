@@ -5,4 +5,4 @@
 pub mod event;
 pub mod port;
 
-pub use port::{Triggerer, TriggererConfig, TriggererError};
+pub use port::{TRIGGERER_USAGE, Triggerer, TriggererConfig, TriggererError};

@@ -11,7 +11,12 @@ const BASE_TASK_END_EVENT: &str = "airflow.triggers.base.BaseTaskEndEvent";
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventPayload {
     Payload(Value),
-    TaskEnd { state: String },
+    TaskEnd {
+        state: String,
+        xcoms: Value,
+        /// The XComs could not be encoded to JSON: end the task, drop them, log this.
+        xcoms_error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +33,10 @@ pub enum RunnerFrame {
     Event {
         id: i32,
         payload: EventPayload,
+        /// The same payload in the pre-serde `BaseSerialization` form, for a stored
+        /// `next_kwargs` that still uses it; `legacy_error` says it could not be encoded.
+        legacy: Option<Value>,
+        legacy_error: Option<String>,
     },
     Callback {
         id: i32,
@@ -39,6 +48,13 @@ pub enum RunnerFrame {
     },
     Finished {
         id: i32,
+    },
+    /// The runner could not encode the event payload: the parent fails the task through
+    /// `__fail__` with `reason` and `error`.
+    EventError {
+        id: i32,
+        reason: String,
+        error: String,
     },
 }
 
@@ -84,11 +100,24 @@ pub fn parse_runner_frame(line: &str) -> Option<RunnerFrame> {
                         .and_then(Value::as_str)
                         .unwrap_or("failed")
                         .to_string(),
+                    xcoms: value.get("xcoms").cloned().unwrap_or(Value::Null),
+                    xcoms_error: value
+                        .get("xcoms_error")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                 }
             } else {
                 EventPayload::Payload(value.get("payload").cloned().unwrap_or(Value::Null))
             };
-            Some(RunnerFrame::Event { id: id()?, payload })
+            Some(RunnerFrame::Event {
+                id: id()?,
+                payload,
+                legacy: value.get("legacy_payload").cloned(),
+                legacy_error: value
+                    .get("legacy_error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
         }
         "callback" => {
             let result = if value.get("ok").and_then(Value::as_bool)? {
@@ -106,6 +135,19 @@ pub fn parse_runner_frame(line: &str) -> Option<RunnerFrame> {
                 .map(str::to_string),
         }),
         "finished" => Some(RunnerFrame::Finished { id: id()? }),
+        "event_error" => Some(RunnerFrame::EventError {
+            id: id()?,
+            reason: value
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("Could not resume the task")
+                .to_string(),
+            error: value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error")
+                .to_string(),
+        }),
         _ => None,
     }
 }
@@ -209,7 +251,9 @@ mod tests {
             parse_runner_frame(&line),
             Some(RunnerFrame::Event {
                 id: 7,
-                payload: EventPayload::Payload(payload)
+                payload: EventPayload::Payload(payload),
+                legacy: None,
+                legacy_error: None,
             })
         );
     }
@@ -240,8 +284,12 @@ mod tests {
                 Some(RunnerFrame::Event {
                     id: 1,
                     payload: EventPayload::TaskEnd {
-                        state: state.to_string()
-                    }
+                        state: state.to_string(),
+                        xcoms: Value::Null,
+                        xcoms_error: None,
+                    },
+                    legacy: None,
+                    legacy_error: None,
                 })
             );
         }
@@ -256,7 +304,89 @@ mod tests {
             parse_runner_frame(&line),
             Some(RunnerFrame::Event {
                 id: 1,
-                payload: EventPayload::Payload(json!({"task_instance_state": "success"}))
+                payload: EventPayload::Payload(json!({"task_instance_state": "success"})),
+                legacy: None,
+                legacy_error: None,
+            })
+        );
+    }
+
+    #[test]
+    fn task_end_events_carry_their_xcoms() {
+        let line = json!({
+            "type": "event",
+            "id": 3,
+            "mro": [
+                "airflow.triggers.base.TaskSuccessEvent",
+                "airflow.triggers.base.BaseTaskEndEvent",
+            ],
+            "payload": "success",
+            "state": "success",
+            "xcoms": {"return_value": {"n": 1}},
+        })
+        .to_string();
+        assert_eq!(
+            parse_runner_frame(&line),
+            Some(RunnerFrame::Event {
+                id: 3,
+                payload: EventPayload::TaskEnd {
+                    state: "success".to_string(),
+                    xcoms: json!({"return_value": {"n": 1}}),
+                    xcoms_error: None,
+                },
+                legacy: None,
+                legacy_error: None,
+            })
+        );
+    }
+
+    #[test]
+    fn unencodable_xcoms_keep_the_task_end_and_carry_the_error() {
+        let line = json!({
+            "type": "event",
+            "id": 3,
+            "mro": [
+                "airflow.triggers.base.TaskSuccessEvent",
+                "airflow.triggers.base.BaseTaskEndEvent",
+            ],
+            "payload": "success",
+            "state": "success",
+            "xcoms_error": "TypeError: Object of type set is not JSON serializable",
+        })
+        .to_string();
+        assert_eq!(
+            parse_runner_frame(&line),
+            Some(RunnerFrame::Event {
+                id: 3,
+                payload: EventPayload::TaskEnd {
+                    state: "success".to_string(),
+                    xcoms: Value::Null,
+                    xcoms_error: Some(
+                        "TypeError: Object of type set is not JSON serializable".to_string()
+                    ),
+                },
+                legacy: None,
+                legacy_error: None,
+            })
+        );
+    }
+
+    #[test]
+    fn event_encoding_errors_become_an_event_error_frame() {
+        let line = json!({
+            "type": "event_error",
+            "id": 5,
+            "reason": "Could not resume the task: the event payload could not be serialized",
+            "error": "TypeError: boom",
+        })
+        .to_string();
+        assert_eq!(
+            parse_runner_frame(&line),
+            Some(RunnerFrame::EventError {
+                id: 5,
+                reason: "Could not resume the task: the event payload could not be serialized"
+                    .to_string(),
+                error: "TypeError: boom".to_string(),
             })
         );
     }
