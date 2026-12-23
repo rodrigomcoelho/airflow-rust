@@ -2034,6 +2034,8 @@ mod tests {
     /// keyed by `(dag_id, run_id, task_id)` would also reset the healthy sibling.
     #[tokio::test]
     #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    // The test points the process at its scratch database, like the scheduler integration tests.
+    #[allow(unsafe_code)]
     async fn a_stale_mapped_attempt_does_not_touch_its_sibling() {
         let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect(
             "AIRFLOW_SCHEDULER_DSN (a PostgreSQL server, never the Airflow installation DSN)",
