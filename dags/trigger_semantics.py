@@ -172,6 +172,14 @@ with DAG(
         trigger_kwargs={"name": "no-retry"},
         retries=0,
     )
+    shared_a = DeferOperator(
+        task_id="shared_a", scenario="shared", trigger_name="SharedStreamTrigger",
+        trigger_kwargs={"name": "shared-a"},
+    )
+    shared_b = DeferOperator(
+        task_id="shared_b", scenario="shared", trigger_name="SharedStreamTrigger",
+        trigger_kwargs={"name": "shared-b"},
+    )
     bad_import = DeferOperator(
         task_id="bad_import", scenario="bad-import", trigger_name="BadImportTrigger"
     )

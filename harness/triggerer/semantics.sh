@@ -252,6 +252,13 @@ printf 'callbacks: failure=%s retry=%s\n' "$(count callback-fail-cb)" "$(count c
 [ "$(count callback-fail-cb)" = "1" ]
 [ "$(count callback-retry-cb)" = "1" ]
 
+# Shared event streams: two tasks on one key open the underlying poll once.
+trigger_run shared
+wait_ti_state shared_a success 150
+wait_ti_state shared_b success 150
+printf 'shared-stream: opens=%s a=%s b=%s\n' \
+  "$(count shared-stream-open)" "$(ti_state shared_a)" "$(ti_state shared_b)"
+
 # Two triggerers at once: each trigger runs in exactly one of them.
 if [ "$MODE" = "--rust" ]; then
   second_home=$(mktemp -d)
