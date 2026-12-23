@@ -6,6 +6,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
 
 MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
@@ -21,7 +22,7 @@ cleanup() {
   psql_q "update task_instance set executor = null
           where dag_id = 'canary' and run_id = 'executors_starved' and executor = 'NoSuchExecutor'" \
     >/dev/null 2>&1 || true
-  pkill -f "airflow-scheduler" 2>/dev/null || true
+  kill_own "airflow-scheduler"
   $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -39,17 +40,23 @@ $COMPOSE stop airflow-worker >/dev/null 2>&1 || true
 
 # With no scheduler running, both runs and the executor override are in place before it looks.
 $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
-pkill -f "airflow-scheduler" 2>/dev/null || true
+kill_own "airflow-scheduler"
+# db-reset leaves every Dag paused, as the reference parses them.
+psql_q "update dag set is_paused = false where dag_id = 'canary'" >/dev/null
 
 create_run() {
-  curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d "{\"dag_run_id\":\"$1\",\"logical_date\":\"2026-11-19T00:00:00Z\"}" \
+  curl -sS -f -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"dag_run_id\":\"$1\",\"logical_date\":\"$2\"}" \
     http://localhost:8080/api/v2/dags/canary/dagRuns
 }
-create_run executors_ok
-create_run executors_starved
-psql_q "update task_instance set executor = 'NoSuchExecutor'
-        where dag_id = 'canary' and run_id = 'executors_starved' and task_id = 'bash'" >/dev/null
+create_run executors_ok 2026-11-19T00:00:00Z
+create_run executors_starved 2026-11-20T00:00:00Z
+UPDATED="$(psql_q "with updated as (
+                    update task_instance set executor = 'NoSuchExecutor'
+                     where dag_id = 'canary' and run_id = 'executors_starved' and task_id = 'bash'
+                    returning 1)
+                  select count(*) from updated")"
+[ "$UPDATED" = "1" ] || { echo "executor override touched $UPDATED rows" >&2; exit 1; }
 
 if [ "$MODE" = "--rust" ]; then
   (sh scripts/run-rust-scheduler.sh > /tmp/scheduler-executors.log 2>&1 &)
@@ -57,8 +64,8 @@ else
   $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
 fi
 
-# Wait for the control task to queue and the starved run to be scheduled at least once; a
-# wrongly queued starved task also ends the wait, so the dump below shows it.
+# Wait for the control task to queue and the starved run to be scheduled; a wrongly queued
+# starved task also ends the wait, so the dump below shows it.
 OK=""
 STARVED=""
 for _ in $(seq 1 60); do
@@ -66,12 +73,15 @@ for _ in $(seq 1 60); do
                 where dag_id = 'canary' and run_id = 'executors_ok' and task_id = 'bash'")"
   STARVED="$(psql_q "select coalesce(state, 'null') from task_instance
                     where dag_id = 'canary' and run_id = 'executors_starved' and task_id = 'bash'")"
-  [ "$OK" = "queued" ] && [ "$STARVED" != "null" ] && break
+  [ "$OK" = "queued" ] && [ "$STARVED" = "scheduled" ] && break
   sleep 1
 done
-[ "$OK" = "queued" ] || { echo "the control task never queued" >&2; exit 1; }
+[ "$OK" = "queued" ] || { echo "the control task never queued (state=$OK)" >&2; exit 1; }
+[ "$STARVED" = "scheduled" ] || { echo "the starved task is $STARVED, not scheduled" >&2; exit 1; }
 # Give a late (wrong) queue of the starved task the same chance as the control one.
 sleep 5
 
-dump > "/tmp/executors-$MODE.txt"
-cat "/tmp/executors-$MODE.txt"
+RESULT="$(dump)"
+printf '%s\n' "$RESULT"
+[ "$RESULT" = "executors_ok|bash|queued|1
+executors_starved|bash|scheduled|1" ] || { echo "unexpected states" >&2; exit 1; }

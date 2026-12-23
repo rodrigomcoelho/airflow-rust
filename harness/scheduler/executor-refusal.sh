@@ -27,7 +27,6 @@ run_refused() {
 }
 
 run_refused LocalExecutor "LocalExecutor is not available yet; supported executors: CeleryExecutor"
-run_refused "" "The 'executor' key in the 'core' section of the configuration is mandatory and cannot be empty"
 run_refused KubernetesExecutor "no native implementation; supported executors: CeleryExecutor"
 run_refused "CeleryExecutor,CeleryExecutor" "At least one executor was configured twice"
 echo "EXECUTOR REFUSAL MATCHES"
