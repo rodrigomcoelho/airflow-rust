@@ -594,7 +594,7 @@ pub async fn update_state(
     };
 
     if state == "server_terminated" {
-        return acknowledge_server_terminated(pool, ti_id, body).await;
+        return acknowledge_server_terminated(pool, ti_id, body, terminal_end_date).await;
     }
 
     let mut tx = pool.begin().await?;
@@ -885,7 +885,7 @@ pub async fn update_state(
 async fn successor(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     old_id: uuid::Uuid,
-) -> Result<(), sqlx::Error> {
+) -> Result<String, sqlx::Error> {
     let old_try: i32 = sqlx::query_scalar("select try_number from task_instance where id = $1")
         .bind(old_id)
         .fetch_one(&mut **tx)
@@ -952,7 +952,7 @@ async fn successor(
     .bind(old_id)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(new_id)
 }
 
 #[derive(Debug)]
@@ -1147,10 +1147,33 @@ async fn acknowledge_server_terminated(
     pool: &PgPool,
     ti_id: uuid::Uuid,
     body: &Value,
+    end_date: Option<DateTime<Utc>>,
 ) -> Result<StateOutcome, ExecutionError> {
     let mut tx = pool.begin().await?;
+    // `task_instances.py:469-480`: the DagRun row is locked before the attempt, the lock order
+    // the other task-instance writers use.
+    sqlx::query(
+        r#"
+        select dr.id from dag_run dr
+         where exists (
+             select 1 from task_instance ti
+              where ti.id = $1 and ti.dag_id = dr.dag_id and ti.run_id = dr.run_id)
+         for update of dr
+        "#,
+    )
+    .bind(ti_id)
+    .fetch_all(&mut *tx)
+    .await?;
     let row = sqlx::query(
-        "select state, working_set, hostname, pid from task_instance where id = $1 for update of task_instance",
+        r#"
+        select ti.state, ti.working_set, ti.hostname, ti.pid, ti.try_number, ti.max_tries,
+               ti.task_id, ti.dag_id, ti.run_id, ti.region_id, ti.region_index,
+               dr.created_dag_version_id, dr.bundle_version
+          from task_instance ti
+          join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+         where ti.id = $1
+         for update of ti
+        "#,
     )
     .bind(ti_id)
     .fetch_optional(&mut *tx)
@@ -1176,22 +1199,196 @@ async fn acknowledge_server_terminated(
         ));
     }
     let state: Option<String> = row.try_get("state")?;
-    if state.as_deref() == Some("restarting") {
-        // shortcut: restarting-attempt successor archival is not ported in this PR; the
-        // supervisor's normal terminal paths are covered. Upgrade when restart tracking is ported.
-        return Err(ExecutionError::NotPorted(
-            "restarting task termination acknowledgement is not ported".to_string(),
-        ));
-    }
-    let terminal = matches!(
-        state.as_deref(),
-        Some("success" | "failed" | "skipped" | "removed" | "upstream_failed")
-    );
-    if !terminal {
-        return Err(ExecutionError::Conflict(json!({"reason": "invalid_state"})));
+    match state.as_deref() {
+        Some("restarting") => {
+            let region_id: uuid::Uuid = row.try_get("region_id")?;
+            if region_id != uuid::Uuid::nil() {
+                return Err(ExecutionError::NotPorted(
+                    "regional restarting attempts are not ported".to_string(),
+                ));
+            }
+            let Some(end_date) = end_date else {
+                return Err(ExecutionError::BadRequest(
+                    "end_date is required".to_string(),
+                ));
+            };
+            // `ti.end_date = payload.end_date; ti.set_duration()` (`taskinstance.py:501-502`,
+            // `:2900-2906`) before the archival below closes the attempt.
+            sqlx::query(
+                r#"
+                update task_instance
+                   set end_date = $2,
+                       duration = case when start_date is not null
+                                       then extract(epoch from ($2::timestamptz - start_date))
+                                       end
+                 where id = $1
+                "#,
+            )
+            .bind(ti_id)
+            .bind(end_date)
+            .execute(&mut *tx)
+            .await?;
+            restart_successor(&mut tx, ti_id, &row).await?;
+        }
+        Some("success" | "failed" | "skipped" | "removed" | "upstream_failed") => {}
+        _ => {
+            return Err(ExecutionError::Conflict(json!({"reason": "invalid_state"})));
+        }
     }
     tx.commit().await?;
     Ok(StateOutcome { duplicate: false })
+}
+
+/// `TaskInstance.complete_restart` (`models/taskinstance.py:1806-1841`): archive the cleared
+/// attempt and leave the successor for the scheduler.
+async fn restart_successor(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    old_id: uuid::Uuid,
+    row: &sqlx::postgres::PgRow,
+) -> Result<(), ExecutionError> {
+    let dag_id: String = row.try_get("dag_id")?;
+    let run_id: String = row.try_get("run_id")?;
+    let task_id: String = row.try_get("task_id")?;
+    // `is_replaced_generated_work` (`models/taskinstance.py:1655-1672`): a mapped attempt whose
+    // expansion was replaced has no successor; the attempt is archived as superseded.
+    let replaced: bool = sqlx::query_scalar(
+        r#"
+        select exists (
+            select 1 from dynamic_region
+             where dag_id = $1 and run_id = $2 and node_id = $3
+               and parent_region_id is null and forked_from_region_id is null)
+        "#,
+    )
+    .bind(&dag_id)
+    .bind(&run_id)
+    .bind(&task_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let region_index: i32 = row.try_get("region_index")?;
+    if restart_is_superseded(region_index, replaced) {
+        // The reference archives the attempt as superseded and then creates the replacement
+        // region's placeholder row (`dag_run.reconcile_legacy_expansions`, `models/dagrun.py:1954`).
+        // Archiving without that row would drop the task from the run silently.
+        return Err(ExecutionError::NotPorted(
+            "restarting a mapped attempt whose generated work was replaced is not ported"
+                .to_string(),
+        ));
+    }
+    let successor_id = successor(tx, old_id).await?;
+    let try_number: i32 = row.try_get("try_number")?;
+    let max_tries: i32 = row.try_get("max_tries")?;
+    let version_id = run_version(tx, row).await?;
+    let retries = task_retries(tx, &dag_id, &task_id, version_id).await?;
+    let max_tries = match retries {
+        Some(retries) => try_number + retries,
+        None => max_tries.max(try_number),
+    };
+    // `successor.state = None`, `clear_next_method_args()` and the max-tries rule; the shared
+    // retry helper already empties the per-attempt columns and carries the note.
+    sqlx::query(
+        r#"
+        update task_instance
+           set state = null, retry_at = null, next_method = null, next_kwargs = null,
+               max_tries = $2, dag_version_id = coalesce($3::uuid, dag_version_id)
+         where id = $1::uuid
+        "#,
+    )
+    .bind(&successor_id)
+    .bind(max_tries)
+    .bind(version_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// A mapped attempt whose task now has a top-level dynamic region was replaced: 3.4.1 archives
+/// it as superseded instead of creating a successor.
+fn restart_is_superseded(region_index: i32, replaced: bool) -> bool {
+    region_index >= 0 && replaced
+}
+
+/// `DBDagBag._version_from_dag_run` (`models/dagbag.py:190-198`): the run's own version, else the
+/// latest one.
+async fn run_version(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: &sqlx::postgres::PgRow,
+) -> Result<Option<uuid::Uuid>, sqlx::Error> {
+    let created: Option<uuid::Uuid> = row.try_get("created_dag_version_id")?;
+    let bundle_version: Option<String> = row.try_get("bundle_version")?;
+    if bundle_version.is_none() || created.is_none() {
+        let dag_id: String = row.try_get("dag_id")?;
+        return sqlx::query_scalar(
+            "select id from dag_version where dag_id = $1 order by version_number desc limit 1",
+        )
+        .bind(dag_id)
+        .fetch_optional(&mut **tx)
+        .await;
+    }
+    Ok(created)
+}
+
+/// The task's `retries` from the serialized Dag the run resolves to (`dag.get_task(ti.task_id)`
+/// in `complete_restart`), or None when the task is missing.
+async fn task_retries(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    dag_id: &str,
+    task_id: &str,
+    version_id: Option<uuid::Uuid>,
+) -> Result<Option<i32>, sqlx::Error> {
+    let row = sqlx::query(
+        r#"
+        select data, data_compressed from serialized_dag
+         where dag_version_id = coalesce(
+                 $1::uuid,
+                 (select id from dag_version where dag_id = $2
+                   order by version_number desc limit 1))
+        "#,
+    )
+    .bind(version_id)
+    .bind(dag_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let data: Option<Value> = row.try_get("data")?;
+    let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
+    let data =
+        serialized_document(data.as_ref(), compressed.as_deref()).map_err(sqlx::Error::Protocol)?;
+    Ok(data
+        .as_ref()
+        .and_then(|data| task_retries_in(data, task_id)))
+}
+
+/// The Dag document stored for a version: `data`, else the zlib payload Airflow leaves in
+/// `data_compressed` when `[core] compress_serialized_dags` is on. An undecodable payload is an
+/// error, never "the task is missing".
+fn serialized_document(
+    data: Option<&Value>,
+    compressed: Option<&[u8]>,
+) -> Result<Option<Value>, String> {
+    let data = data.filter(|value| !value.is_null());
+    match (data, compressed) {
+        (Some(data), _) => Ok(Some(data.clone())),
+        (None, Some(blob)) => airflow_db::decode_compressed_payload(blob).map(Some),
+        (None, None) => Ok(None),
+    }
+}
+
+/// `dag.get_task(task_id).retries` over the effective serialized task settings, or None when the
+/// task is missing.
+fn task_retries_in(data: &Value, task_id: &str) -> Option<i32> {
+    let tasks = airflow_dags::task_settings::DagTasks::from_data(data);
+    let task = tasks.effective(task_id)?;
+    let retries = task
+        .get("retries")
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_f64().map(|float| float as i64))
+        })
+        .unwrap_or(0);
+    Some(retries as i32)
 }
 
 /// `PUT /execution/task-instances/{id}/heartbeat`.
@@ -1698,6 +1895,48 @@ mod tests {
     fn enums_lowercase_except_backfill() {
         assert_eq!(enum_value("MANUAL"), "manual");
         assert_eq!(enum_value("BACKFILL_JOB"), "backfill");
+    }
+
+    #[test]
+    fn a_compressed_serialized_dag_is_decoded_and_an_undecodable_one_errors() {
+        // zlib({"dag": {"tasks": [{"__var": {"task_id": "plain", "retries": 3}}]}})
+        const COMPRESSED: &[u8] = b"x\x9c\xabVJILW\xb2R\xa8V*I,\xce.\x06\xb2\xa2\xab\x95\xe2\xe3\xcb\x12\x8b\xe0\x82\xf1\x99)@\xb6RANbf\x9e\x92\x8e\x82RQjIQf*H\xa9qmmlm-\x00\xd4H\x15\xbc";
+        let data = serialized_document(None, Some(COMPRESSED))
+            .expect("decode")
+            .expect("document");
+        assert_eq!(task_retries_in(&data, "plain"), Some(3));
+        // An undecodable payload is an error, never "the task is missing".
+        assert!(serialized_document(None, Some(b"not zlib")).is_err());
+        assert!(
+            serialized_document(Some(&Value::Null), None)
+                .expect("absent")
+                .is_none()
+        );
+        assert!(
+            serialized_document(Some(&json!({"dag": {}})), None)
+                .expect("plain")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_replaced_generated_work_attempt_is_superseded_without_a_successor() {
+        assert!(restart_is_superseded(0, true));
+        assert!(!restart_is_superseded(-1, true));
+        assert!(!restart_is_superseded(0, false));
+    }
+
+    #[test]
+    fn task_retries_reads_plain_and_mapped_serialized_tasks() {
+        let data = json!({"dag": {"tasks": [
+            {"__var": {"task_id": "plain", "retries": 3}},
+            {"__var": {"task_id": "mapped", "_is_mapped": true, "partial_kwargs": {"retries": 2}}},
+            {"__var": {"task_id": "default"}},
+        ]}});
+        assert_eq!(task_retries_in(&data, "plain"), Some(3));
+        assert_eq!(task_retries_in(&data, "mapped"), Some(2));
+        assert_eq!(task_retries_in(&data, "default"), Some(0));
+        assert_eq!(task_retries_in(&data, "missing"), None);
     }
 
     #[test]
