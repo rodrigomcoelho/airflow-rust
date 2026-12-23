@@ -114,7 +114,8 @@ probe_hash() {
 write_probe "revision 0"
 rm -f "$ADDED"
 sh scripts/db-reset.sh >/dev/null
-for _ in $(seq 1 180); do
+# DAGPROC_REFERENCE_WAIT is in seconds: a loaded machine needs more than the default three minutes.
+for _ in $(seq 1 "${DAGPROC_REFERENCE_WAIT:-180}"); do
   [ "$(psql_q "select count(*) from dag where dag_id = 'incremental_probe' and not is_stale")" = "1" ] && break
   sleep 1
 done

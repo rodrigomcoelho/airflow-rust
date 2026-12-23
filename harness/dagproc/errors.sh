@@ -41,7 +41,9 @@ install_fixtures
 sh scripts/db-reset.sh >/dev/null
 # The seed decides how many Dags a full parse must refresh (the reference image ships the count).
 expected=$(psql_q "select count(*) from dag where not is_stale")
-for _ in $(seq 1 90); do converged && break; sleep 2; done
+# The reference dag-processor re-parses the corpus after the reset: a loaded machine needs more
+# than the default three minutes. DAGPROC_REFERENCE_WAIT is in seconds.
+for _ in $(seq 1 $(( ${DAGPROC_REFERENCE_WAIT:-180} / 2 ))); do converged && break; sleep 2; done
 converged || { echo "the reference did not converge" >&2; exit 1; }
 dump "$WORK/errors-reference"
 remove_fixtures
