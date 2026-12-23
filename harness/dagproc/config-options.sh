@@ -38,7 +38,7 @@ cleanup() {
   if [ -f "$SAVED" ]; then cp "$SAVED" "$CFG"; fi
   if [ -n "$ROOTS" ]; then rm -rf "$ROOTS"; fi
   rm -rf "$EXTRA" "$TMP"
-  rm -f dags/config_options.py dags/config_options_broken.py dags/config_options_stale.py
+  rm -f "$SAVED" dags/config_options.py dags/config_options_broken.py dags/config_options_stale.py
   $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -110,7 +110,9 @@ with DAG(
     EmptyOperator(task_id="probe")
 PY
 cat > dags/config_options_broken.py <<'PY'
-this is not python
+from airflow.sdk import DAG
+
+raise RuntimeError("config-options fixture: this file cannot be imported")
 PY
 write_stale() {
   cat > dags/config_options_stale.py <<'PY'
@@ -129,7 +131,9 @@ with DAG(dag_id="config_options_extra", schedule=None):
     pass
 PY
 cat > "$EXTRA/broken.py" <<'PY'
-this is not python
+from airflow.sdk import DAG
+
+raise RuntimeError("config-options fixture: this file cannot be imported")
 PY
 
 # ---- dumps ----------------------------------------------------------------------------------
@@ -152,7 +156,7 @@ dump_scope() {
 # ---- reference run --------------------------------------------------------------------------
 sh scripts/db-reset.sh >/dev/null
 wait_for "select count(*) from dag where dag_id in ($WANT) and last_parsed_time is not null and not is_stale" 4 "${DAGPROC_REFERENCE_WAIT:-600}"
-wait_for "select count(*) from import_error where filename in ('config_options_broken.py', 'broken')" 2 300
+wait_for "select count(*) from import_error where filename in ('config_options_broken.py', 'broken.py')" 2 300
 
 # One active run reaches the [core] max_active_runs (1): re-parse and the flag is set.
 psql_q "insert into dag_run (dag_id, run_id, state, run_type, logical_date, run_after) \
