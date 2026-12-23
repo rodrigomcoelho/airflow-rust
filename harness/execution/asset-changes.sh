@@ -146,7 +146,7 @@ dump() {
           select 'log', event, '', '', '', '', '', '', ''
             from log where event in ('missing partition key', 'failed to map partition_key', 'partition fan-out exceeded')
           union all
-          select 'ti', state, coalesce(end_date::text, '-'), '', '', '', '', '', ''
+          select 'ti', state, coalesce(to_char(end_date, 'YYYY-MM-DD'), '-'), '', '', '', '', '', ''
             from task_instance where id = '$TI'
           order by 1, 2, 3, 4, 5, 6, 7, 8, 9" | sed 's/|/ | /g'
 }

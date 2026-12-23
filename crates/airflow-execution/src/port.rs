@@ -792,10 +792,22 @@ pub async fn update_state(
                             "airflow-execution: error updating the state of {}/{}/{}: {err:?}; setting the task to failed",
                             task.dag_id, task.run_id, task.task_id
                         );
-                        sqlx::query("update task_instance set state = 'failed' where id = $1")
-                            .bind(ti_id)
-                            .execute(&mut *tx)
-                            .await?;
+                        // `duration_expression_update(timezone.utcnow())`
+                        // (`models/taskinstance.py:3466-3486`): the failure is stamped now, not
+                        // with the payload end date.
+                        sqlx::query(
+                            r#"
+                            update task_instance
+                               set state = 'failed', end_date = clock_timestamp(),
+                                   duration = case when start_date is not null
+                                                   then extract(epoch from (clock_timestamp() - start_date))
+                                                   else duration end
+                             where id = $1
+                            "#,
+                        )
+                        .bind(ti_id)
+                        .execute(&mut *tx)
+                        .await?;
                         state = "failed";
                     }
                 }
