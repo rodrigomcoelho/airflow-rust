@@ -556,40 +556,21 @@ impl Scheduler {
             // teardowns. A skipped setup skips the task; a failed one fails it upstream.
             let (direct_setups, _) = facts.setup_context(task_id);
             if scheduleable && !retry_pending && !task.is_teardown {
-                let mut blocked = None;
-                for setup in facts.setup_ancestors.get(task_id).into_iter().flatten() {
-                    let setup_states: Vec<Option<&str>> = by_task
-                        .get(setup)
-                        .into_iter()
-                        .flatten()
-                        .map(|state| state.as_deref())
-                        .collect();
-                    match state::aggregate_state(setup_states.into_iter()) {
-                        Some("success") => {}
-                        Some("failed" | "upstream_failed") => {
-                            blocked = Some(ReadyAction::UpstreamFailed);
-                            break;
-                        }
-                        Some("skipped") => blocked = blocked.or(Some(ReadyAction::Skipped)),
-                        _ => {
-                            blocked = Some(ReadyAction::Schedule);
-                            break;
-                        }
-                    }
-                }
-                match blocked {
-                    Some(action @ (ReadyAction::UpstreamFailed | ReadyAction::Skipped)) => {
-                        outcome.changed = true;
-                        outcome.ready.push(ReadyTi {
-                            id: id.clone(),
-                            task_id: task_id.clone(),
-                            old_state: old_state.clone(),
-                            action,
-                        });
-                        continue;
-                    }
-                    Some(_) => continue,
-                    None => {}
+                let action = match facts.setup_verdict(task_id, &by_task) {
+                    state::SetupVerdict::UpstreamFailed => Some(ReadyAction::UpstreamFailed),
+                    state::SetupVerdict::Skipped => Some(ReadyAction::Skipped),
+                    state::SetupVerdict::Wait => continue,
+                    state::SetupVerdict::Pass => None,
+                };
+                if let Some(action) = action {
+                    outcome.changed = true;
+                    outcome.ready.push(ReadyTi {
+                        id: id.clone(),
+                        task_id: task_id.clone(),
+                        old_state: old_state.clone(),
+                        action,
+                    });
+                    continue;
                 }
             }
 

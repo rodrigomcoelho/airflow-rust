@@ -193,6 +193,39 @@ impl DagFacts {
         facts
     }
 
+    /// `trigger_rule_dep._evaluate_setup_constraint` for one task: every setup ancestor must
+    /// have finished successfully. A failed one fails the task upstream and a skipped one
+    /// skips it; an unfinished (or absent) one only waits.
+    pub fn setup_verdict(
+        &self,
+        task_id: &str,
+        states: &HashMap<String, Vec<Option<String>>>,
+    ) -> SetupVerdict {
+        let mut skipped = false;
+        let mut unfinished = false;
+        for setup in self.setup_ancestors.get(task_id).into_iter().flatten() {
+            let rows = states.get(setup);
+            if rows.is_none_or(|rows| rows.is_empty()) {
+                unfinished = true;
+            }
+            for state in rows.into_iter().flatten() {
+                match state.as_deref() {
+                    Some("success") => {}
+                    Some("failed" | "upstream_failed") => return SetupVerdict::UpstreamFailed,
+                    Some("skipped") => skipped = true,
+                    _ => unfinished = true,
+                }
+            }
+        }
+        if skipped {
+            SetupVerdict::Skipped
+        } else if unfinished {
+            SetupVerdict::Wait
+        } else {
+            SetupVerdict::Pass
+        }
+    }
+
     pub fn task(&self, task_id: &str) -> Option<&TaskFacts> {
         self.tasks.get(task_id)
     }
@@ -317,6 +350,19 @@ impl DagFacts {
         }
         scope
     }
+}
+
+/// The setup constraint's outcome for one task (`_evaluate_setup_constraint`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupVerdict {
+    /// Every setup finished successfully.
+    Pass,
+    /// A setup has not finished; the task waits.
+    Wait,
+    /// A setup was skipped: the task is skipped.
+    Skipped,
+    /// A setup failed: the task fails upstream.
+    UpstreamFailed,
 }
 
 /// The `timedelta` serde form (seconds) or a plain number.
@@ -498,6 +544,41 @@ mod tests {
         );
         assert_eq!(facts.setup_context("teardown"), (vec![], true));
         assert_eq!(facts.setup_context("other"), (vec![], false));
+    }
+
+    #[test]
+    fn setup_constraint_waits_for_unstarted_setups() {
+        let facts = dag();
+        let states = |state: Option<&str>| {
+            let mut map: HashMap<String, Vec<Option<String>>> = HashMap::new();
+            map.insert("setup".to_string(), vec![state.map(str::to_string)]);
+            map
+        };
+        // A setup with no state yet is unfinished: the downstream waits, never fails early.
+        assert_eq!(
+            facts.setup_verdict("work", &states(None)),
+            SetupVerdict::Wait
+        );
+        assert_eq!(
+            facts.setup_verdict("work", &HashMap::new()),
+            SetupVerdict::Wait
+        );
+        assert_eq!(
+            facts.setup_verdict("work", &states(Some("running"))),
+            SetupVerdict::Wait
+        );
+        assert_eq!(
+            facts.setup_verdict("work", &states(Some("success"))),
+            SetupVerdict::Pass
+        );
+        assert_eq!(
+            facts.setup_verdict("work", &states(Some("failed"))),
+            SetupVerdict::UpstreamFailed
+        );
+        assert_eq!(
+            facts.setup_verdict("work", &states(Some("skipped"))),
+            SetupVerdict::Skipped
+        );
     }
 
     #[test]
