@@ -47,8 +47,8 @@ def temporal(cls, **kwargs):
     return cls(**kwargs)
 
 
-def record(cases, mapper, key):
-    case = {"mapper": serialized(mapper), "key": key}
+def record(cases, mapper, key, downstream_key=None, expect="ok"):
+    case = {"mapper": serialized(mapper), "key": key, "expect": expect}
     try:
         downstream = mapper.to_downstream(key)
         if isinstance(downstream, str):
@@ -56,16 +56,20 @@ def record(cases, mapper, key):
         case["downstream"] = list(downstream)
     except Exception as error:  # noqa: BLE001 - the exact message is the fixture
         case["downstream_error"] = str(error)
+    if downstream_key is None:
+        downstream_key = case.get("downstream", [""])[0] if case.get("downstream") else ""
+    case["downstream_key"] = downstream_key
+    if mapper.is_rollup or type(mapper).__name__ == "FanOutMapper":
+        case["window"] = encode_window(mapper.window)
     if mapper.is_rollup:
         try:
             case["window"] = encode_window(mapper.window)
             case["wait_policy"] = encode_wait_policy(mapper.wait_policy)
-            downstream_key = case.get("downstream", [""])[0] if case.get("downstream") else ""
             case["upstream"] = sorted(mapper.to_upstream(downstream_key))
         except Exception as error:  # noqa: BLE001
             case["upstream_error"] = str(error)
     try:
-        anchor = mapper.to_partition_date(case.get("downstream", [""])[0] if case.get("downstream") else "")
+        anchor = mapper.to_partition_date(downstream_key)
         case["partition_date"] = None if anchor is None else anchor.isoformat()
     except Exception as error:  # noqa: BLE001
         case["partition_date_error"] = str(error)
@@ -115,25 +119,28 @@ def main():
     record(cases, FanOutMapper(upstream_mapper=StartOfWeekMapper(), window=backward), "2024-03-13T10:42:15")
 
     # Rollup: a week of days into one week, a month of days, a year of months.
-    record(cases, RollupMapper(upstream_mapper=StartOfDayMapper(), window=WeekWindow()), "2024-03-11")
-    record(cases, RollupMapper(upstream_mapper=StartOfDayMapper(), window=MonthWindow()), "2024-02-01")
-    record(cases, RollupMapper(upstream_mapper=StartOfMonthMapper(), window=YearWindow()), "2024-01-01")
+    record(cases, RollupMapper(upstream_mapper=StartOfDayMapper(), window=WeekWindow()), "", downstream_key="2024-03-11")
+    record(cases, RollupMapper(upstream_mapper=StartOfDayMapper(), window=MonthWindow()), "", downstream_key="2024-02-01")
+    record(cases, RollupMapper(upstream_mapper=StartOfMonthMapper(), window=YearWindow()), "", downstream_key="2024-01-01")
     record(
         cases,
         RollupMapper(upstream_mapper=StartOfDayMapper(), window=WeekWindow(), wait_policy=MinimumCount(3)),
-        "2024-03-11",
+        "",
+        downstream_key="2024-03-11",
     )
     record(
         cases,
         RollupMapper(upstream_mapper=StartOfDayMapper(), window=QuarterWindow()),
-        "2024-04-01",
+        "",
+        downstream_key="2024-04-01",
     )
 
     # Segment window with a fixed key.
     record(
         cases,
         RollupMapper(upstream_mapper=FixedKeyMapper(downstream_key="all"), window=SegmentWindow(segments=["x", "y", "z"])),
-        "all",
+        "",
+        downstream_key="all",
     )
 
     # DST days through a rollup window: the expected keys must be the real wall hours.
@@ -145,7 +152,8 @@ def main():
         record(
             cases,
             RollupMapper(upstream_mapper=StartOfDayMapper(timezone=zone), window=DayWindow()),
-            day,
+            "",
+            downstream_key=day,
         )
 
     # A categorical fan-out keeps non-date keys.
@@ -161,8 +169,8 @@ def main():
 
     # Keys that used to panic while decoding.
     for key in ("2024-13", "2024-02-30", "2024-01-01T25", "2024-0٣-01"):
-        record(cases, StartOfMonthMapper(), key)
-        record(cases, StartOfHourMapper(), key)
+        record(cases, StartOfMonthMapper(), "", downstream_key=key, expect="error")
+        record(cases, StartOfHourMapper(), "", downstream_key=key, expect="error")
 
     # Wait policies on their own.
     policies = []

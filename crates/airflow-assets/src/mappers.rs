@@ -299,7 +299,7 @@ impl PartitionMapper {
     /// `FanOutMapper._format_with`'s ISO-8601 fallback.
     fn format_member(&self, member: &Decoded) -> MapperResult<String> {
         match (&self.kind, member) {
-            (MapperKind::Temporal(mapper), Decoded::DateTime(value)) => Ok(mapper.format(*value)),
+            (MapperKind::Temporal(mapper), Decoded::DateTime(value)) => mapper.format(*value),
             (_, Decoded::Text(value)) => Ok(value.clone()),
             (_, Decoded::DateTime(value)) => Ok(value.format("%Y-%m-%dT%H:%M:%S").to_string()),
         }
@@ -319,7 +319,7 @@ impl PartitionMapper {
         match (&self.kind, decoded) {
             // `make_aware` runs before `strftime`, so a wall time inside a DST gap moves.
             (MapperKind::Temporal(mapper), Decoded::DateTime(value)) => {
-                Ok(mapper.encode_upstream(*value))
+                mapper.encode_upstream(*value)
             }
             (_, Decoded::Text(value)) => Ok(value.clone()),
             (_, Decoded::DateTime(value)) => Ok(value.format("%Y-%m-%dT%H:%M:%S").to_string()),
@@ -432,7 +432,7 @@ impl TemporalMapper {
             }
         };
         let aware = localize(self.timezone, naive);
-        Ok(self.format(self.normalize(aware.naive_local())))
+        self.format(self.normalize(aware.naive_local()))
     }
 
     /// `normalize`: the canonical start of the partition containing the value.
@@ -470,10 +470,10 @@ impl TemporalMapper {
     }
 
     /// `format`: strftime with the `{quarter}` placeholder.
-    pub fn format(&self, value: NaiveDateTime) -> String {
+    pub fn format(&self, value: NaiveDateTime) -> MapperResult<String> {
         let quarter = (value.month() - 1) / 3 + 1;
-        let rendered = render(value, &self.output_format);
-        rendered.replace("{quarter}", &quarter.to_string())
+        let rendered = render(value, &self.output_format)?;
+        Ok(rendered.replace("{quarter}", &quarter.to_string()))
     }
 
     /// `decode_downstream`: recover the period start from a formatted key.
@@ -532,8 +532,9 @@ impl TemporalMapper {
                 })?;
                 let hour = fields.hour.unwrap_or(0);
                 let minute = fields.minute.unwrap_or(0);
+                let second = fields.second.unwrap_or(0);
                 NaiveDate::from_ymd_opt(year, month, day)
-                    .and_then(|date| date.and_hms_opt(hour, minute, 0))
+                    .and_then(|date| date.and_hms_opt(hour, minute, second))
                     .ok_or_else(|| MapperError(format!("invalid key {downstream_key:?}")))
             }
         }
@@ -549,7 +550,7 @@ impl TemporalMapper {
     ///
     /// `make_aware` runs first (3.4.1), so a naive member that falls in a DST gap or fold is
     /// resolved before `strftime`.
-    pub fn encode_upstream(&self, decoded: NaiveDateTime) -> String {
+    pub fn encode_upstream(&self, decoded: NaiveDateTime) -> MapperResult<String> {
         let aware = localize(self.timezone, decoded);
         render(aware.naive_local(), &self.input_format)
     }
@@ -662,7 +663,10 @@ fn parse_fields(key: &str, format: &str) -> Option<Fields> {
 }
 
 /// A small `strftime`: the directives the built-in formats use.
-fn render(value: NaiveDateTime, format: &str) -> String {
+///
+/// An unsupported directive is an error, not a literal copy: a Dag using one is left out
+/// with a reason instead of producing a wrong key.
+fn render(value: NaiveDateTime, format: &str) -> MapperResult<String> {
     let mut out = String::new();
     let mut chars = format.chars().peekable();
     while let Some(character) = chars.next() {
@@ -678,14 +682,11 @@ fn render(value: NaiveDateTime, format: &str) -> String {
             Some('M') => out.push_str(&format!("{:02}", value.minute())),
             Some('S') => out.push_str(&format!("{:02}", value.second())),
             Some('V') => out.push_str(&format!("{:02}", value.iso_week().week())),
-            Some(other) => {
-                out.push('%');
-                out.push(other);
-            }
-            None => out.push('%'),
+            Some(other) => return error(format!("unsupported strftime directive %{other}")),
+            None => return error("trailing % in the format"),
         }
     }
-    out
+    Ok(out)
 }
 
 /// A rollup / fan-out window (`partition_mappers/window.py`).
@@ -1067,9 +1068,12 @@ mod tests {
                 .expect("fixture");
         let mut failures: Vec<String> = Vec::new();
 
+        let mut expected_ok = 0;
+        let mut ok_seen = 0;
         for case in fixture["cases"].as_array().unwrap() {
             let type_name = case["mapper"]["__type"].as_str().unwrap_or_default();
             let key = case["key"].as_str().unwrap_or_default();
+            let expect_ok = case["expect"].as_str() == Some("ok");
             let mapper = match PartitionMapper::parse(&case["mapper"]) {
                 Ok(mapper) => mapper,
                 Err(err) => {
@@ -1077,12 +1081,17 @@ mod tests {
                     continue;
                 }
             };
-            let downstream_key = case
-                .get("downstream")
-                .and_then(Value::as_array)
-                .and_then(|keys| keys.first())
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let downstream_key = case["downstream_key"].as_str().unwrap_or_default();
+            if case.get("downstream").is_some() {
+                expected_ok += 1;
+            }
+            if case.get("downstream_error").is_some() {
+                if mapper.to_downstream(key).is_ok() {
+                    failures.push(format!(
+                        "{type_name} {key:?}: 3.4.1 errors, the port does not"
+                    ));
+                }
+            }
             match (mapper.to_downstream(key), case.get("downstream")) {
                 (Ok(got), Some(expected)) => {
                     let expected: Vec<String> = expected
@@ -1093,8 +1102,15 @@ mod tests {
                         .collect();
                     let mut got = got;
                     let mut expected = expected;
-                    got.sort();
-                    expected.sort();
+                    // Segment windows come from a Python frozenset: only there the order is
+                    // meaningless. Every other list is the order the runs are created in.
+                    let segment = case["window"]["__type"]
+                        .as_str()
+                        .is_some_and(|name| name.ends_with("SegmentWindow"));
+                    if segment {
+                        got.sort();
+                        expected.sort();
+                    }
                     if got != expected {
                         failures.push(format!(
                             "{type_name} {key:?}: downstream {got:?} != {expected:?}"
@@ -1109,6 +1125,24 @@ mod tests {
                 (got, expected) => failures.push(format!(
                     "{type_name} {key:?}: downstream {got:?} != {expected:?}"
                 )),
+            }
+            if case.get("upstream").is_some() {
+                expected_ok += 1;
+            }
+            if case.get("upstream_error").is_some() && mapper.to_upstream(downstream_key).is_ok() {
+                failures.push(format!(
+                    "{type_name} {downstream_key:?}: 3.4.1 errors on upstream, the port does not"
+                ));
+            }
+            if case.get("partition_date").is_some() {
+                expected_ok += 1;
+            }
+            if case.get("partition_date_error").is_some()
+                && mapper.to_partition_date(downstream_key).is_ok()
+            {
+                failures.push(format!(
+                    "{type_name} {downstream_key:?}: 3.4.1 errors on partition_date, the port does not"
+                ));
             }
             if let Some(expected) = case.get("upstream") {
                 let expected: BTreeSet<String> = expected
@@ -1165,6 +1199,10 @@ mod tests {
             }
         }
 
+        assert!(
+            expected_ok > 20,
+            "the fixture has success fields: {expected_ok}"
+        );
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
