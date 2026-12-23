@@ -41,11 +41,13 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 | `_verify_integrity_if_dag_changed` (move unfinished TIs to the latest version, restore a `removed` TI whose task came back) | `SJR` after `DR:791` | not ported: the scheduler reads the latest serialized Dag, moves no `dag_version_id` and does not restore removed TIs | listed difference |
 | run pinned to its own Dag version (`bundle_version`/`created_dag_version_id`) | `SJR:3300-3420` | not ported: the latest serialized Dag is always used, so a run keeps executing the newest code and may see a task set that is not the run's | listed difference |
 | `_set_exceeds_max_active_runs` on timeout/limit | `SJR:3345-3350` | out of v1 for timeouts; the run-creation call is ported (SC4) | named diff |
-| asset-triggered runs: readiness of the queued events, `_create_dag_runs_asset_triggered`, consumed `dagrun_asset_event`, backlog requeue | `models/dag.py:720-863`, `SJR:3012-3158` | ported (SC4); partitioned asset Dags wait for the partitioned path (a later PR) | `harness/scheduler/asset-runs.sh` |
+| asset-triggered runs: readiness of the queued events, `_create_dag_runs_asset_triggered`, consumed `dagrun_asset_event`, backlog requeue | `models/dag.py:720-863`, `SJR:3012-3158` | ported (SC4) | `harness/scheduler/asset-runs.sh` |
+| partitioned asset runs: pending APDRs, stale rollup fingerprints, wait policy/rollup status, partition date, `created_dag_run_id` | `SJR:2284-2435,2437-2690` | ported (SC4b) | `harness/scheduler/asset-runs.sh`, `crates/airflow-scheduler/tests/asset_partitioning.rs` |
+| `AssetPartitionWaitMonitor` (`[scheduler] pending_partitioned_dag_run_timeout` advisory `asset partition pending` warnings) | `jobs/asset_partition_warnings.py`, `SJR:2043` | not ported: the config defaults to empty, so the reference monitor is a no-op by default | listed difference |
 | asset-gated scheduled runs (`AssetAndTimeSchedule`): re-evaluation under the queued-row locks, consumed events | `SJR:2819-2871,2887-3010` | ported (SC4) | `harness/scheduler/asset-runs.sh` |
 | `_update_asset_orphanage` (`asset_active`, name/URI conflicts, `dag_warning`, state-store cleanup) | `SJR:4284-4430` | ported (SC4) | `harness/scheduler/asset-runs.sh` |
 | statsd metrics (`dagrun.*`, `scheduler.*`) | `SJR:1955-2015` | out of v1 | named diff |
-| backfill, partitions, deadlines, HITL, multi-team | various | partial / out of v1 | docs/MAP.md |
+| backfill, partitions UI, deadlines, HITL, multi-team | various | partial / out of v1 | docs/MAP.md |
 
 Asset run creation keeps 3.4.1's single transaction per scheduler pass (the `dag` rows stay
 locked until it commits), but wraps each Dag in a savepoint: a Dag that fails is logged with its
