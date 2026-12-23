@@ -1,6 +1,6 @@
 name: Assemble the image
 description: >-
-  Wait for the UI bundle and the server binaries built earlier in this run, then build the runtime
+  Download the UI bundle and the server binaries built earlier in this run, then build the runtime
   image from them (the named contexts replace the Dockerfile's `ui` and `build` stages) and load it
   as `rust-airflow:ci`.
 
@@ -18,7 +18,8 @@ inputs:
 runs:
   using: composite
   steps:
-    # The caller starts before the build jobs finish, so its own setup overlaps them.
+    # The caller needs the build jobs, so their artifacts are normally listed already; a short
+    # wait covers the moment between the upload and its listing.
     - name: Wait for and download the build outputs
       shell: bash
       env:
@@ -41,18 +42,15 @@ runs:
         # shellcheck source=artifacts.sh
         source "$GITHUB_ACTION_PATH/artifacts.sh"
 
-        # The download endpoint serves a just-uploaded artifact only a moment after it is listed.
+        # The artifact list and the download endpoint can lag a just-finished upload by a moment;
+        # the download retries below cover the rest of that delay.
         missing=1
-        for _ in $(seq 1 270); do
+        for _ in $(seq 1 30); do
           artifacts=$(gh api "$api/artifacts?per_page=100" -q \
             '.artifacts[] | select(.expired == false) | "\(.id)|\(.created_at)|\(.name)"')
           missing=$(missing $need)
           [ -n "$missing" ] || break
-          failed=$(gh api "$api/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-            -q '.jobs[] | select(.name | startswith("Build the"))
-              | select(.conclusion == "failure" or .conclusion == "cancelled") | .name')
-          [ -z "$failed" ] || { echo "::error::a build job did not finish: $failed"; exit 1; }
-          sleep 10
+          sleep 5
         done
         [ -z "$missing" ] || { echo "::error::timed out waiting for${missing}"; exit 1; }
 
