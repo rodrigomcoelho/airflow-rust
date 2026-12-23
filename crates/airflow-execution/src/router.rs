@@ -1067,6 +1067,9 @@ async fn get_variable(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VariableBody {
+    /// `VariablePostBody.value` has alias `val`, and `populate_by_name` accepts both
+    /// (`datamodels/variable.py:36-40`, `core_api/base.py:37-49`).
+    #[serde(default, alias = "value")]
     val: Option<String>,
     #[serde(default)]
     description: Option<String>,
@@ -1144,8 +1147,8 @@ async fn create_hitl(
     if let Err(response) = authenticate(&headers, Some(&id)) {
         return response;
     }
-    let body: HitlCreateBody = match serde_json::from_slice(&body) {
-        Ok(body) => body,
+    let raw: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(raw) => raw,
         Err(err) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -1154,6 +1157,10 @@ async fn create_hitl(
             )
                 .into_response();
         }
+    };
+    let body = match HitlCreateBody::parse(&raw) {
+        Ok(body) => body,
+        Err(err) => return execution_error(err),
     };
     match crate::human::create(app.pool, &id, &body).await {
         Ok(value) => (

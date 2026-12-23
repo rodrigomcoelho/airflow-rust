@@ -366,6 +366,7 @@ step "dagproc/serialized" sh harness/dagproc/serialized.sh
 step "dags/manual-interval" sh harness/dags/manual-interval.sh
 step "canary" canary_diff
 step "execution/canary" execution_canary
+step "execution/small-differences" sh harness/execution/small-differences.sh
 step "execution/secrets" sh harness/execution/secrets.sh
 step "execution/version-kwargs" sh harness/execution/version-kwargs.sh
 step "execution/resume" sh harness/execution/resume.sh
