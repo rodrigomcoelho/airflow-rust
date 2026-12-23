@@ -177,7 +177,11 @@ pub(crate) fn dag_run_json(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::E
         "partition_key": row.try_get::<Option<String>, _>("partition_key")?,
         "partition_date": isoformat_utc(row.try_get("partition_date")?),
         "note": row.try_get::<Option<String>, _>("note")?,
-        "team_name": Value::Null,
+        "team_name": if airflow_config::multi_team() {
+            row.try_get::<Option<String>, _>("team_name")?
+        } else {
+            None
+        },
     }))
 }
 
@@ -261,11 +265,14 @@ pub async fn run_task_instance(
         select ti.state, ti.dag_id, ti.run_id, ti.task_id, ti.region_id, ti.region_index,
                ti.try_number, ti.max_tries, ti.start_date as ti_start_date, ti.next_method, ti.next_kwargs,
                ti.hostname, ti.unixname, ti.pid, ti.dag_version_id, ti.is_stub,
-               dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
+               dr.id as dag_run_id, dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
                dr.start_date as dr_start_date, dr.end_date as dr_end_date,
                dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
                dr.triggering_user_name, dr.partition_key, dr.partition_date,
                (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
+               (select bt.team_name from dag d2
+                  left join dag_bundle_team bt on bt.dag_bundle_name = d2.bundle_name
+                 where d2.dag_id = ti.dag_id) as team_name,
                d.owners
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -396,7 +403,14 @@ pub async fn run_task_instance(
             .fetch_one(&mut *tx)
             .await?;
 
-    let dag_run = dag_run_json(&row)?;
+    let mut dag_run = dag_run_json(&row)?;
+    if let Some(object) = dag_run.as_object_mut() {
+        object.insert(
+            "consumed_asset_events".to_string(),
+            crate::asset_changes::consumed_asset_events(&mut tx, row.try_get("dag_run_id")?)
+                .await?,
+        );
+    }
     // Region/loop context and stub arg bindings: only a regional or stub task pays for the
     // pinned Dag load (`routes/task_instances.py:378-421`).
     let extras = crate::mapped::run_extras(
@@ -560,6 +574,19 @@ fn encode_deferred_trigger_kwargs(
 /// `models/taskinstance.py:1773-1812`, the duplicate/invalid guards at `:605-631`,
 /// `execution_api/versions/v2026_12_01.py:28-49` (string kwargs rejected for older versions) and
 /// `models/trigger.py:162-167` (Fernet-encrypted JSON kwargs).
+/// `is_deadlock_error` (`utils/sqlalchemy.py:776-789`): a deadlock is transient, so the route
+/// answers 5xx and the Task SDK retries instead of failing the task.
+fn is_deadlock(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database) if database.code().as_deref() == Some("40P01"))
+}
+
+/// A `DataError` (SQLSTATE class 22) is a client error: 3.4.1 lets it reach the 422 handler
+/// instead of marking the task failed (`api_fastapi/common/exceptions.py:139-152`).
+fn is_data_error(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database)
+        if database.code().is_some_and(|code| code.starts_with("22")))
+}
+
 pub async fn update_state(
     pool: &PgPool,
     id: &str,
@@ -605,19 +632,21 @@ pub async fn update_state(
     }
 
     let mut tx = pool.begin().await?;
-    let row = sqlx::query(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select ti.state, ti.working_set, ti.dag_id, ti.run_id, ti.task_id,
+               {PUBLIC_MAP_INDEX} as public_map_index,
                ti.region_index, ti.try_number, ti.max_tries, ti.hostname, ti.start_date,
                ti.next_method, ti.next_kwargs, ti.dag_version_id, ti.context_carrier,
-               dr.logical_date, d.owners
+               dr.logical_date, d.owners, dr.partition_key, dr.partition_date
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
         join dag d on d.dag_id = ti.dag_id
         where ti.id = $1
         for update of ti
         "#,
-    )
+        PUBLIC_MAP_INDEX = crate::mapped::PUBLIC_MAP_INDEX,
+    )))
     .bind(ti_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -649,6 +678,26 @@ pub async fn update_state(
         })));
     }
 
+    let task_outlets: &[Value] = body
+        .get("task_outlets")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let outlet_events: &[Value] = body
+        .get("outlet_events")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    // Validated before any write, and before the catch-all that would mark the TI failed.
+    if state == "success" {
+        crate::asset_changes::validate_partition_keys(outlet_events).map_err(|message| {
+            ExecutionError::InvalidPayload(json!({
+                "reason": "invalid_partition_key",
+                "message": message,
+            }))
+        })?;
+    }
+
     let end_date = terminal_end_date.or_else(|| {
         body.get("end_date")
             .and_then(|value| serde_json::from_value::<DateTime<Utc>>(value.clone()).ok())
@@ -660,6 +709,9 @@ pub async fn update_state(
         .map(|reason| reason.chars().take(500).collect::<String>());
     let hostname: Option<String> = row.try_get("hostname")?;
 
+    // A failed asset registration rewrites the state to `failed` below, and the log row must
+    // record what was actually written.
+    let mut state = state;
     match state {
         "success" | "failed" | "up_for_retry" | "skipped" | "removed" | "upstream_failed" => {
             let Some(end_date) = end_date else {
@@ -695,6 +747,71 @@ pub async fn update_state(
             .execute(&mut *tx)
             .await?;
 
+            if state == "success" {
+                let dag_id: String = row.try_get("dag_id")?;
+                let task_id: String = row.try_get("task_id")?;
+                let run_id: String = row.try_get("run_id")?;
+                let partition_key: Option<String> = row.try_get("partition_key")?;
+                let task = crate::asset_changes::TaskRef {
+                    id: ti_id,
+                    dag_id: &dag_id,
+                    task_id: &task_id,
+                    run_id: &run_id,
+                    map_index: row.try_get("public_map_index")?,
+                    partition_key: partition_key.as_deref(),
+                    partition_date: row.try_get("partition_date")?,
+                };
+                // A failed asset registration must not leave the TI running: 3.4.1 rolls the
+                // session back and re-applies the update with state FAILED, except for a
+                // deadlock, which answers 5xx so the Task SDK retries
+                // (`execution_api/routes/task_instances.py:692-710`).
+                let mut registration = sqlx::Acquire::begin(&mut *tx).await?;
+                match crate::asset_changes::register(
+                    &mut registration,
+                    &task,
+                    task_outlets,
+                    outlet_events,
+                )
+                .await
+                {
+                    Ok(()) => registration.commit().await?,
+                    Err(err) => {
+                        registration.rollback().await?;
+                        if matches!(&err, ExecutionError::Database(error) if is_deadlock(error)) {
+                            return Err(err);
+                        }
+                        if matches!(&err, ExecutionError::Database(error) if is_data_error(error)) {
+                            return Err(ExecutionError::InvalidPayload(json!({
+                                "reason": "Value rejected by database",
+                                "statement": Value::Null,
+                                "orig_error": Value::Null,
+                                "message": "Serious error when handling your request. Check logs for more details",
+                            })));
+                        }
+                        eprintln!(
+                            "airflow-execution: error updating the state of {}/{}/{}: {err:?}; setting the task to failed",
+                            task.dag_id, task.run_id, task.task_id
+                        );
+                        // `duration_expression_update(timezone.utcnow())`
+                        // (`models/taskinstance.py:3466-3486`): the failure is stamped now, not
+                        // with the payload end date.
+                        sqlx::query(
+                            r#"
+                            update task_instance
+                               set state = 'failed', end_date = clock_timestamp(),
+                                   duration = case when start_date is not null
+                                                   then extract(epoch from (clock_timestamp() - start_date))
+                                                   else duration end
+                             where id = $1
+                            "#,
+                        )
+                        .bind(ti_id)
+                        .execute(&mut *tx)
+                        .await?;
+                        state = "failed";
+                    }
+                }
+            }
             if state == "up_for_retry" {
                 successor(&mut tx, ti_id).await?;
             }
@@ -1273,13 +1390,18 @@ async fn restart_successor(
     .await?;
     let region_index: i32 = row.try_get("region_index")?;
     if restart_is_superseded(region_index, replaced) {
-        // The reference archives the attempt as superseded and then creates the replacement
-        // region's placeholder row (`dag_run.reconcile_legacy_expansions`, `models/dagrun.py:1954`).
-        // Archiving without that row would drop the task from the run silently.
-        return Err(ExecutionError::NotPorted(
-            "restarting a mapped attempt whose generated work was replaced is not ported"
-                .to_string(),
-        ));
+        // The attempt is archived as superseded, then the replacement region's placeholder is
+        // recreated (`dag_run.reconcile_legacy_expansions`, `models/dagrun.py:1954`); the
+        // scheduler expands it again.
+        airflow_dags::supersede_restarting_attempt(
+            tx,
+            &old_id.to_string(),
+            &dag_id,
+            &run_id,
+            Utc::now(),
+        )
+        .await?;
+        return Ok(());
     }
     let successor_id = successor(tx, old_id).await?;
     let try_number: i32 = row.try_get("try_number")?;
@@ -1781,5 +1903,61 @@ mod tests {
             .claims;
         assert_eq!(claims["scope"], "execution");
         assert_eq!(claims["sub"], "id");
+    }
+
+    /// A `DatabaseError` carrying only a SQLSTATE code, for the deadlock classification.
+    #[derive(Debug)]
+    struct FakeDatabaseError(&'static str);
+
+    impl std::fmt::Display for FakeDatabaseError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "fake database error {}", self.0)
+        }
+    }
+
+    impl std::error::Error for FakeDatabaseError {}
+
+    impl sqlx::error::DatabaseError for FakeDatabaseError {
+        fn message(&self) -> &str {
+            "fake database error"
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn only_a_deadlock_is_retried() {
+        let deadlock = sqlx::Error::Database(Box::new(FakeDatabaseError("40P01")));
+        assert!(is_deadlock(&deadlock));
+        let unique_violation = sqlx::Error::Database(Box::new(FakeDatabaseError("23505")));
+        assert!(!is_deadlock(&unique_violation));
+        assert!(!is_deadlock(&sqlx::Error::RowNotFound));
+    }
+
+    #[test]
+    fn only_a_class_22_sqlstate_is_a_client_error() {
+        let too_long = sqlx::Error::Database(Box::new(FakeDatabaseError("22001")));
+        assert!(is_data_error(&too_long));
+        let deadlock = sqlx::Error::Database(Box::new(FakeDatabaseError("40P01")));
+        assert!(!is_data_error(&deadlock));
+        assert!(!is_data_error(&sqlx::Error::RowNotFound));
     }
 }

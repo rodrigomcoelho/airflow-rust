@@ -509,10 +509,12 @@ impl From<UnsupportedExecutorConfig> for CreateTaskInstancesError {
     }
 }
 
-/// `TI.insert_mapping` (`taskinstance.py:1394-1417`) into `task_instance`, plus `verify_integrity`'s
-/// task filter. `data` is the full `serialized_dag.data` root (`dag` and `client_defaults`).
-/// Also used by the scheduler when it creates a scheduled run. Every task gets one placeholder row
-/// (`region_index` -1) with its effective settings; mapped expansion is row SC2.
+/// `TI.insert_mapping` (`taskinstance.py:1354-1409`) into `task_instance`, plus
+/// `DagRun.verify_integrity` (`models/dagrun.py:2044-2112`): a mapped task gets its
+/// `dynamic_region` row and either a placeholder (`region_index` -1) or its literal slots, and a
+/// zero-length literal root task is skipped at once. `data` is the full `serialized_dag.data`
+/// root (`dag` and `client_defaults`). Also used by the scheduler when it creates a run or adds a
+/// task to one, and by backfills and operator-triggered runs.
 pub async fn create_task_instances(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
@@ -534,7 +536,14 @@ pub async fn create_task_instances(
     }
     let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
 
-    let mut clock = UuidClock::default();
+    // `verify_integrity` reconciles a legacy expansion before creating the missing rows.
+    if tasks.has_dynamic_nodes() {
+        crate::clear_api::reconcile_legacy_expansions(tx, dag_id, run_id, Some(dag_version_id))
+            .await?;
+    }
+
+    // `_check_for_removed_or_restored_tasks` + `task_filter`: the tasks this run creates.
+    let mut selected = Vec::new();
     for (task_id, _task) in tasks.tasks() {
         let Some((start_date, end_date)) = tasks.date_range(task_id) else {
             continue;
@@ -548,42 +557,244 @@ pub async fn create_task_instances(
         let Some(settings) = tasks.settings(task_id) else {
             continue;
         };
-        let settings = settings?;
+        selected.push((
+            task_id.as_str(),
+            settings?,
+            tasks.literal_expansion_count(task_id),
+        ));
+    }
+
+    // `_create_tasks` (`dagrun.py:2484-2520`): one region per task that expands. A task inside
+    // a loop keeps today's sentinel placeholder; loop regions are SC5.
+    let expanding: Vec<&str> = selected
+        .iter()
+        .filter(|(task_id, _, _)| {
+            tasks.needs_expansion(task_id) && !tasks.mapped_context(task_id).in_loop
+        })
+        .map(|(task_id, _, _)| *task_id)
+        .collect();
+    let regions = ensure_original_regions(tx, dag_id, run_id, &expanding).await?;
+
+    let mut clock = UuidClock::default();
+    for (task_id, settings, count) in &selected {
+        // `expand_literals=True`: a fully literal expansion is created whole; a zero-length or
+        // run-time one keeps its placeholder and is decided by the scheduling pass.
+        let (region_id, indexes) = match regions.get(*task_id) {
+            Some(region_id) => match count {
+                Some(count) if *count > 0 => (
+                    region_id.clone(),
+                    (0..*count).map(|index| index as i32).collect(),
+                ),
+                _ => (region_id.clone(), vec![-1]),
+            },
+            None => (crate::task_scope::SENTINEL.to_string(), vec![-1]),
+        };
+        insert_task_instances(
+            tx,
+            dag_id,
+            run_id,
+            dag_version_id,
+            settings,
+            &region_id,
+            &indexes,
+            carrier,
+            &unixname,
+            &mut clock,
+        )
+        .await?;
+    }
+
+    // The empty literal expansions `verify_integrity` skips right away: a root task with no
+    // past dependency has nothing to wait for, so its placeholder is skipped instead of
+    // waiting for an expansion that can never produce an instance.
+    let empty: Vec<String> = selected
+        .iter()
+        .filter(|(_, _, count)| *count == Some(0))
+        .filter(|(task_id, _, _)| {
+            tasks.effective(task_id).is_some_and(|task| {
+                task.get("upstream_task_ids")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+                    && task.get("depends_on_past").and_then(Value::as_bool) != Some(true)
+                    && task.get("wait_for_downstream").and_then(Value::as_bool) != Some(true)
+            })
+        })
+        .map(|(task_id, _, _)| task_id.to_string())
+        .collect();
+    if !empty.is_empty() {
         sqlx::query(
             r#"
-                insert into task_instance (
-                    id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool,
-                    pool_slots, priority_weight, max_tries, executor, executor_config, operator,
-                    custom_operator_name, is_stub, region_index, region_id, task_display_name,
-                    dag_version_id, context_carrier
-                ) values (
-                    $1::uuid, $2, $3, $4, 0, '', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                    $15, $16, '00000000-0000-0000-0000-000000000000'::uuid, $17, $18::uuid, $19
-                )
-                "#,
+            update task_instance set state = 'skipped'
+             where dag_id = $1 and run_id = $2 and task_id = any($3)
+               and region_index = -1 and working_set
+            "#,
         )
-        .bind(clock.next().to_string())
-        .bind(&settings.task_id)
         .bind(dag_id)
         .bind(run_id)
-        .bind(&unixname)
-        .bind(&settings.queue)
-        .bind(&settings.pool)
-        .bind(settings.pool_slots)
-        .bind(settings.priority_weight)
-        .bind(settings.max_tries)
-        .bind(settings.executor.as_deref())
-        .bind(settings.executor_config.as_deref())
-        .bind(&settings.operator)
-        .bind(settings.custom_operator_name.as_deref())
-        .bind(settings.is_stub)
-        .bind(-1_i32)
-        .bind(&settings.task_display_name)
-        .bind(dag_version_id)
-        .bind(json!({ "__var": carrier, "__type": "dict" }))
+        .bind(&empty)
         .execute(&mut **tx)
         .await?;
     }
+    Ok(())
+}
+
+/// `DynamicRegion.slot_key` (`models/dynamic_region.py:92-108`) of a top-level slot.
+fn slot_key(dag_id: &str, run_id: &str, node_id: &str) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for part in [dag_id, run_id, node_id] {
+        let bytes = part.as_bytes();
+        digest.update((bytes.len() as u32).to_be_bytes());
+        digest.update(bytes);
+    }
+    digest.update([0_u8; 16]);
+    digest.update((-1_i32).to_be_bytes());
+    digest.finalize().to_vec()
+}
+
+/// `DynamicRegion.get_or_create_many` (`models/dynamic_region.py:317-363`): the original region
+/// of each task's top-level slot, created in one statement when missing. The `slot_key` unique
+/// constraint makes two writers of one slot converge on the first region.
+pub(crate) async fn ensure_original_regions(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    node_ids: &[&str],
+) -> Result<HashMap<String, String>, sqlx::Error> {
+    if node_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut found = load_original_regions(tx, dag_id, run_id, node_ids).await?;
+    let missing: Vec<&str> = node_ids
+        .iter()
+        .copied()
+        .filter(|node| !found.contains_key(*node))
+        .collect();
+    if missing.is_empty() {
+        return Ok(found);
+    }
+    let ids: Vec<String> = missing
+        .iter()
+        .map(|_| uuid::Uuid::now_v7().to_string())
+        .collect();
+    let nodes: Vec<String> = missing.iter().map(|node| node.to_string()).collect();
+    let keys: Vec<Vec<u8>> = missing
+        .iter()
+        .map(|node| slot_key(dag_id, run_id, node))
+        .collect();
+    sqlx::query(
+        r#"
+        insert into dynamic_region (
+            id, dag_id, run_id, node_id, parent_region_id, parent_region_index,
+            forked_from_region_id, family_root_id, path, resumes_from_index, slot_key, created_at
+        )
+        select slot.id::uuid, $1, $2, slot.node_id, null, null, null, slot.id::uuid,
+               ''::bytea, 0, slot.slot_key, $3
+          from unnest($4::text[], $5::text[], $6::bytea[]) as slot(id, node_id, slot_key)
+        on conflict (slot_key) do nothing
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(Utc::now())
+    .bind(&ids)
+    .bind(&nodes)
+    .bind(&keys)
+    .execute(&mut **tx)
+    .await?;
+    // A conflicting insert kept the winner's row; read the final ids back.
+    found = load_original_regions(tx, dag_id, run_id, node_ids).await?;
+    Ok(found)
+}
+
+async fn load_original_regions(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    node_ids: &[&str],
+) -> Result<HashMap<String, String>, sqlx::Error> {
+    let wanted: Vec<String> = node_ids.iter().map(|node| node.to_string()).collect();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        r#"
+        select id::text as id, node_id from dynamic_region
+         where dag_id = $1 and run_id = $2
+           and parent_region_id is null and forked_from_region_id is null
+           and node_id = any($3)
+        "#,
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(&wanted)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.into_iter().map(|(id, node)| (node, id)).collect())
+}
+
+/// Single-slot form of [`ensure_original_regions`], for a caller that already holds the run row
+/// lock (clear, or a run being created).
+pub(crate) async fn ensure_original_region(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    node_id: &str,
+) -> Result<String, sqlx::Error> {
+    ensure_original_regions(tx, dag_id, run_id, &[node_id])
+        .await?
+        .remove(node_id)
+        .ok_or(sqlx::Error::RowNotFound)
+}
+
+/// One `task_instance` row per index, in one statement: a placeholder passes `&[-1]`, a literal
+/// expansion passes `0..count` (5000 indexes stay one insert).
+#[allow(clippy::too_many_arguments)]
+async fn insert_task_instances(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    dag_version_id: &str,
+    settings: &crate::task_settings::TaskInstanceSettings,
+    region_id: &str,
+    indexes: &[i32],
+    carrier: &Value,
+    unixname: &str,
+    clock: &mut UuidClock,
+) -> Result<(), sqlx::Error> {
+    let ids: Vec<String> = indexes.iter().map(|_| clock.next().to_string()).collect();
+    sqlx::query(
+        r#"
+        insert into task_instance (
+            id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool,
+            pool_slots, priority_weight, max_tries, executor, executor_config, operator,
+            custom_operator_name, is_stub, region_index, region_id, task_display_name,
+            dag_version_id, context_carrier
+        )
+        select slot.id::uuid, $3, $4, $5, 0, '', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+               $16, slot.region_index, $17::uuid, $18, $19::uuid, $20
+          from unnest($1::text[], $2::int[]) as slot(id, region_index)
+        "#,
+    )
+    .bind(&ids)
+    .bind(indexes)
+    .bind(&settings.task_id)
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(unixname)
+    .bind(&settings.queue)
+    .bind(&settings.pool)
+    .bind(settings.pool_slots)
+    .bind(settings.priority_weight)
+    .bind(settings.max_tries)
+    .bind(settings.executor.as_deref())
+    .bind(settings.executor_config.as_deref())
+    .bind(&settings.operator)
+    .bind(settings.custom_operator_name.as_deref())
+    .bind(settings.is_stub)
+    .bind(region_id)
+    .bind(&settings.task_display_name)
+    .bind(dag_version_id)
+    .bind(json!({ "__var": carrier, "__type": "dict" }))
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
