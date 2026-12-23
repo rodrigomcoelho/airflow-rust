@@ -1612,10 +1612,12 @@ def fork_parse_one_raw(entry: dict, timeout: float | None = None) -> str:
         _child_lifeline(parent)
         try:
             payload = parse(file, bundle_path, bundle_name, serializer)
-        except BaseException:
-            payload = {"fileloc": file, "error": traceback.format_exc()}
-        try:
             data = json.dumps(payload).encode()
+        except BaseException:
+            # A payload that cannot be encoded must still reach the manager as a real error,
+            # not as an empty result with status 0.
+            data = json.dumps({"fileloc": file, "error": traceback.format_exc()}).encode()
+        try:
             with os.fdopen(write_fd, "wb") as handle:
                 handle.write(data)
         finally:
@@ -1793,6 +1795,10 @@ def run_pool() -> int:
     signal.signal(signal.SIGTERM, _terminate)
     signal.signal(signal.SIGINT, _terminate)
     _preload_pool()
+    # One ready line tells the Rust manager this worker can parse. A worker that ends before
+    # it (broken environment, no memory) could not start at all: that is not a file failure.
+    protocol.write(json.dumps({"ok": True, "ready": True}) + "\n")
+    protocol.flush()
     for line in sys.stdin:
         line = line.strip()
         if not line:

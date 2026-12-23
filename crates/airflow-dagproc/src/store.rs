@@ -226,16 +226,25 @@ pub async fn upsert_next_runs(pool: &PgPool, rows: &[(String, NextRun)]) -> sqlx
             .map(|next| next.partition_date)
             .collect::<Vec<_>>(),
     )
-    .execute(pool)
+    // Same connection as the locks above: a second connection would wait on them forever.
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
-/// `_RunInfo.calculate` (`collection.py:130-206`) for one dag: the latest automated run, as the
-/// native/child timetable computation expects it. Partitioned timetables pick the latest
+/// `_RunInfo.calculate` (`collection.py:130-206`) for the given Dags: the latest automated run, as
+/// the native/child timetable computation expects it. Partitioned timetables pick the latest
 /// `partition_key is not null` run ordered by `partition_date`/`run_after`; non-schedulable
-/// Null timetables have no reference run.
-pub async fn next_run_rows(pool: &PgPool) -> sqlx::Result<Vec<(String, Option<Value>)>> {
+/// Null timetables have no reference run. Read per file, when it is written, so a run the
+/// scheduler created meanwhile is never missed.
+pub async fn next_run_rows(
+    pool: &PgPool,
+    dag_ids: &[String],
+) -> sqlx::Result<Vec<(String, Option<Value>)>> {
+    if dag_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows = sqlx::query(
         r#"
         select d.dag_id,
@@ -266,9 +275,11 @@ pub async fn next_run_rows(pool: &PgPool) -> sqlx::Result<Vec<(String, Option<Va
                     limit 1)
                end as reference_run
           from dag d
+         where d.dag_id = any($1)
          order by d.dag_id
         "#,
     )
+    .bind(dag_ids)
     .fetch_all(pool)
     .await?;
     use sqlx::Row;

@@ -6,6 +6,7 @@ pub mod next_run;
 pub mod port;
 pub mod store;
 
+pub use airflow_dagrow::NextRun;
 pub use port::{Config, DagProcessor, run};
 pub use store::{
     CallbackRow, claim_callbacks, claim_priority_files, duplicate_warnings, import_errors,
