@@ -86,7 +86,13 @@ async fn main() {
                     exit(2);
                 }
             };
-            let config = airflow_scheduler::SchedulerConfig::from_config();
+            let config = match airflow_scheduler::SchedulerConfig::from_config() {
+                Ok(config) => config,
+                Err(err) => {
+                    eprintln!("airflow scheduler: {err}");
+                    exit(2);
+                }
+            };
             let resolved = match airflow_scheduler::resolve_run_options(&config, options) {
                 Ok(resolved) => resolved,
                 Err(err) => {

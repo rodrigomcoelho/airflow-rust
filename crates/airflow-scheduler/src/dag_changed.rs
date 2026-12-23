@@ -174,7 +174,7 @@ mod tests {
         .await
         .expect("seed");
 
-        let mut config = SchedulerConfig::from_config();
+        let mut config = SchedulerConfig::from_config().unwrap();
         config.redis_url = String::new();
         let scheduler = Scheduler {
             pool,
