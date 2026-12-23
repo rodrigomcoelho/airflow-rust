@@ -57,7 +57,10 @@ execution_canary() {
 triggerer_ab() {
   sh harness/triggerer/run.sh original > /tmp/suite-triggerer-original.txt &&
     sh harness/triggerer/run.sh --rust > /tmp/suite-triggerer-rust.txt &&
-    diff -q /tmp/suite-triggerer-original.txt /tmp/suite-triggerer-rust.txt
+    # The compose stack has one original triggerer, so this case has only a native result.
+    grep -qx 'two-triggerers: a-runs=1 b-runs=1' /tmp/suite-triggerer-rust.txt &&
+    diff <(grep -v '^two-triggerers: ' /tmp/suite-triggerer-original.txt) \
+      <(grep -v '^two-triggerers: ' /tmp/suite-triggerer-rust.txt)
 }
 scheduler_canary() {
   sh harness/scheduler/run.sh http://localhost:8080 > /tmp/suite-scheduler-canary.txt &&

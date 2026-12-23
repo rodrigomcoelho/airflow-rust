@@ -41,4 +41,13 @@ for _ in $(seq 1 60); do
 done
 [ "$current" -gt 0 ] && [ "$current" = "$previous" ] || { echo "the first parse did not settle ($current Dags)" >&2; exit 1; }
 echo "seed: $current Dags"
+# The recorded corpora and harness/execution/secrets.sh expect this variable in the seed.
+$COMPOSE exec -T airflow-apiserver airflow variables set canary_encrypted canary-secret-value >/dev/null
 bash scripts/make-seed.sh
+
+# The committed report holds a file_token signed with another machine's key: record it again from
+# this original stack, so that the canary steps compare with it.
+bash harness/canary/run.sh > /tmp/canary-expected.txt
+grep -qx 'run_state=success' /tmp/canary-expected.txt || { cat /tmp/canary-expected.txt >&2; exit 1; }
+cp /tmp/canary-expected.txt harness/canary/expected.txt
+git diff --stat -- harness/canary/expected.txt
