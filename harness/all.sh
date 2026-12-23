@@ -376,6 +376,7 @@ step "execution/state-store" sh harness/execution/state-store.sh
 step "execution/asset-state-store" sh harness/execution/asset-state-store.sh
 step "execution/assets" sh harness/execution/assets.sh
 step "execution/asset-events" sh harness/execution/asset-events.sh
+step "execution/asset-changes" sh harness/execution/asset-changes.sh
 step "execution/dag-runs" sh harness/execution/dag-runs.sh
 step "execution/reschedules" sh harness/execution/reschedules.sh
 step "execution/supervisor-states" sh harness/execution/supervisor-states.sh

@@ -954,6 +954,8 @@ single-team, metadata/extra-links env set, `RUST_ORIGINAL_COMMAND` set):
 | Init seed / healthcheck | None | Config seed file generation (`config list`); worker pidbox healthcheck (moved to Rust in C3) |
 | `airflow` CLI fallback | Commands that execute/import user code (`dags test`, `tasks test`, `dags reserialize`, `plugins/providers` listing) | All admin/service commands, argument parsing/help/errors, CLI fallback script wiring (and the packaged-image 127 bug) |
 
+**Partition mapper subclasses (U).** A Dag's custom `PartitionMapper` class is user code and stays Python. The native event path runs every built-in mapper (`crates/airflow-assets/src/mappers.rs`); a custom class, or a `strftime`/`strptime` directive it does not implement, is never guessed: the asset event is recorded, the other consumers are queued, and that Dag gets one `unsupported partition mapper` log row (`crates/airflow-assets/src/events.rs`; gap row EX-27 in `docs/FUNCTIONAL_GAPS.md`).
+
 ---
 
 ## 4. Prioritized porting plan
