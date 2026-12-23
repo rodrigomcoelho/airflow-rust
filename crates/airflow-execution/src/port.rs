@@ -1236,19 +1236,13 @@ async fn restart_successor(
     .await?;
     let region_index: i32 = row.try_get("region_index")?;
     if restart_is_superseded(region_index, replaced) {
-        // `archive(reason="superseded")`, no successor.
-        sqlx::query(
-            r#"
-            update task_instance
-               set state = 'failed', working_set = null, archived_reason = 'superseded',
-                   trigger_id = null
-             where id = $1 and working_set
-            "#,
-        )
-        .bind(old_id)
-        .execute(&mut **tx)
-        .await?;
-        return Ok(());
+        // The reference archives the attempt as superseded and then creates the replacement
+        // region's placeholder row (`dag_run.reconcile_legacy_expansions`, `models/dagrun.py:1954`).
+        // Archiving without that row would drop the task from the run silently.
+        return Err(ExecutionError::NotPorted(
+            "restarting a mapped attempt whose generated work was replaced is not ported"
+                .to_string(),
+        ));
     }
     let successor_id = successor(tx, old_id).await?;
     let try_number: i32 = row.try_get("try_number")?;
