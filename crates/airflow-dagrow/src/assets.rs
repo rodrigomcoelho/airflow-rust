@@ -1012,10 +1012,12 @@ async fn bundle_team(
     Ok(team)
 }
 
+/// The stored watchers of one asset, or `None` when one of their kwargs cannot be read: the
+/// asset is then left untouched instead of being compared against a partial set and rewritten.
 async fn stored_watchers(
     tx: &mut Transaction<'_, Postgres>,
     asset_id: i32,
-) -> Result<Vec<StoredWatcher>, WriteError> {
+) -> Result<Option<Vec<StoredWatcher>>, WriteError> {
     let rows = sqlx::query(
         "select aw.trigger_id, aw.name, t.classpath, t.kwargs
            from asset_watcher aw join trigger t on t.id = aw.trigger_id
@@ -1036,13 +1038,15 @@ async fn stored_watchers(
                 classpath: row.try_get("classpath")?,
                 kwargs,
             }),
-            Err(err) => eprintln!(
-                "airflow-dagrow: asset {asset_id}: cannot read the kwargs of trigger \
-                 {trigger_id}: {err}"
-            ),
+            Err(err) => {
+                eprintln!(
+                    "airflow-dagrow: asset {asset_id}: cannot read the kwargs of trigger {trigger_id}, leaving its watchers alone: {err}"
+                );
+                return Ok(None);
+            }
         }
     }
-    Ok(watchers)
+    Ok(Some(watchers))
 }
 
 /// The reference's hash-set comparison: one stored row per declared watcher, same names.
@@ -1223,7 +1227,9 @@ async fn add_asset_trigger_references(
 
     let mut to_write: Vec<(i32, Vec<WatcherDef>)> = Vec::new();
     for (asset_id, desired) in desired_by_asset {
-        let stored = stored_watchers(tx, asset_id).await?;
+        let Some(stored) = stored_watchers(tx, asset_id).await? else {
+            continue;
+        };
         if !unchanged(&desired, &stored) {
             to_write.push((asset_id, desired));
         }
@@ -1241,7 +1247,9 @@ async fn add_asset_trigger_references(
             .bind(asset_id)
             .execute(&mut **tx)
             .await?;
-        let stored = stored_watchers(tx, asset_id).await?;
+        let Some(stored) = stored_watchers(tx, asset_id).await? else {
+            continue;
+        };
         if unchanged(&desired, &stored) {
             continue;
         }
