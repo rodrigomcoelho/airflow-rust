@@ -56,14 +56,14 @@ async fn load_ti_rows(
     .await?)
 }
 
-/// Group a run's TI rows by task (for the upstream aggregation) and by `(task_id, region)`.
-fn grouped_rows(
-    rows: &[sqlx::postgres::PgRow],
-    facts: &crate::state::DagFacts,
-) -> (
+/// Per-task attempt states and the same rows keyed by `(task_id, region)`.
+type GroupedTis = (
     HashMap<String, Vec<Option<String>>>,
     HashMap<(String, i32), TiRow>,
-) {
+);
+
+/// Group a run's TI rows by task (for the upstream aggregation) and by `(task_id, region)`.
+fn grouped_rows(rows: &[sqlx::postgres::PgRow], facts: &crate::state::DagFacts) -> GroupedTis {
     let mut by_task: HashMap<String, Vec<Option<String>>> = HashMap::new();
     let mut ids: HashMap<(String, i32), TiRow> = HashMap::new();
     for row in rows {
@@ -1321,7 +1321,84 @@ mod tests {
             states.get("present").unwrap(),
             &[Some("success".to_string())]
         );
-        assert!(states.get("absent").is_none());
+        assert!(!states.contains_key("absent"));
+        tx.rollback().await.expect("rollback");
+    }
+
+    /// A cache hit must not transfer the document again: with the same version and hash but an
+    /// unreadable `data`, only a metadata-first read can still answer.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_cache_hit_does_not_read_the_dag_document() {
+        use crate::port::SchedulerConfig;
+        use std::sync::Mutex;
+
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&dsn)
+            .await
+            .expect("connect");
+        let pool: &'static sqlx::PgPool = Box::leak(Box::new(pool));
+        let mut tx = pool.begin().await.expect("transaction");
+        sqlx::raw_sql(
+            r#"
+            create temp table serialized_dag (
+                dag_id varchar(250),
+                dag_version_id uuid,
+                dag_hash varchar(64),
+                data jsonb,
+                data_compressed bytea
+            );
+            insert into serialized_dag values
+                ('d', '00000000-0000-0000-0000-000000000001', 'hash',
+                 '{"dag": {"tasks": [{"__var": {"task_id": "t"}}]}}', null);
+            "#,
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("fixture");
+
+        let scheduler = Scheduler {
+            pool,
+            job_id: 0,
+            config: SchedulerConfig {
+                redis_url: String::new(),
+                heartbeat_secs: 1.0,
+                idle_sleep_secs: 0.1,
+                parallel_slots: 1,
+                max_dagruns_per_loop: 1,
+                max_dagruns_per_loop_to_schedule: 1,
+                max_tis_per_query: 1,
+                orphaned_check_interval_secs: 300.0,
+                task_queued_timeout_secs: 600.0,
+                stuck_retries: 2,
+                num_runs: 1,
+                only_idle: false,
+            },
+            last_adoption: Mutex::new(None),
+            last_drain: Mutex::new(None),
+            last_heartbeat_check: Mutex::new(None),
+            dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
+            run_failures: Mutex::new(HashMap::new()),
+            effective: Mutex::new(HashMap::new()),
+        };
+        let first = scheduler
+            .dag_facts(&mut tx, "d")
+            .await
+            .expect("first read")
+            .expect("facts");
+        // Same version and hash, unreadable document: a hit answers from the cache.
+        sqlx::query("update serialized_dag set data = null")
+            .execute(&mut *tx)
+            .await
+            .expect("update");
+        let second = scheduler
+            .dag_facts(&mut tx, "d")
+            .await
+            .expect("second read")
+            .expect("cached facts");
+        assert_eq!(first.order, second.order);
         tx.rollback().await.expect("rollback");
     }
 }
