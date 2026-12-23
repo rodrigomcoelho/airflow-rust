@@ -62,6 +62,13 @@ def qualname(cls):
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
+def is_asset_watcher(trigger):
+    """`isinstance(trigger_instance, BaseEventTrigger)`: only event triggers watch assets."""
+    from airflow.triggers.base import BaseEventTrigger
+
+    return isinstance(trigger, BaseEventTrigger)
+
+
 def emit(record):
     text = json.dumps(record, separators=(",", ":")) + "\n"
     with _protocol_lock:
@@ -521,6 +528,19 @@ class Runner:
                     trigger.triggerer_job_id = self.job_id
                     timeout_after = parse_timeout(command.get("timeout_after"))
                     trigger.timeout_after = timeout_after
+                    watched_assets = command.get("watched_assets")
+                    if watched_assets and is_asset_watcher(trigger):
+                        # `triggerer_job_runner.py:1538-1541`: a watcher gets the state store
+                        # accessors of the assets it watches, through the SDK requests.
+                        from airflow.sdk.definitions.asset import Asset
+                        from airflow.sdk.execution_time.context import AssetStateStoreAccessors
+
+                        trigger.asset_state_store = AssetStateStoreAccessors(
+                            inlets=[
+                                Asset(name=asset["name"], uri=asset["uri"])
+                                for asset in watched_assets
+                            ]
+                        )
                     task = asyncio.create_task(
                         self.run_trigger(trigger_id, trigger, timeout_after, context)
                     )
