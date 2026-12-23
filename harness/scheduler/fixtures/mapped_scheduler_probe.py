@@ -477,8 +477,8 @@ with DAG(dag_id="mapped_stale_branch_probe", **DEFAULTS) as stale_branch_dag:
 
     group.expand(number=[1])
 
-# A branch in an inner mapped group: the outer index must not decide for another
-# outer index (2 x 2, the flat index is the mixed radix).
+# A branch in an inner mapped group (2 x 2): each expand input resolves its own field from
+# the flat index (index % length), so neighbours in one outer group decide differently.
 with DAG(dag_id="mapped_nested_branch_probe", **DEFAULTS) as nested_branch_dag:
 
     @task_group

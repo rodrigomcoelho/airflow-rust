@@ -208,12 +208,14 @@ expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 0 succ
 expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 0 skipped
 expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 1 success
 expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 1 skipped
-# mapped_nested_branch_probe: only the outer index decides; 0,1 follow right, 2,3 follow left.
-for index in 0 1; do
+# mapped_nested_branch_probe: each expand input resolves its own field from the flat index
+# (index % length), so n is 1 at indexes 1 and 3: neighbours in one outer group decide
+# differently, right at 0 and 2, left at 1 and 3.
+for index in 0 2; do
   expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.right "$index" success
   expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.left "$index" skipped
 done
-for index in 2 3; do
+for index in 1 3; do
   expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.left "$index" success
   expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.right "$index" skipped
 done
