@@ -46,6 +46,7 @@ fn broker_url_precedence_and_the_redis_check() {
     let _secret = Env::unset("AIRFLOW__CELERY__BROKER_URL_SECRET");
     let _override = Env::unset("RUST_TEST_BROKER");
     let _ssl = Env::unset("AIRFLOW__CELERY__SSL_ACTIVE");
+    let _cert = Env::unset("AIRFLOW__CELERY__SSL_CERT");
     let _prefix = Env::unset("AIRFLOW__CELERY_BROKER_TRANSPORT_OPTIONS__GLOBAL_KEYPREFIX");
 
     assert_eq!(
@@ -110,6 +111,14 @@ fn broker_url_precedence_and_the_redis_check() {
         airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").unwrap_err();
     assert!(err.contains("ssl_active"), "{err}");
     drop(ssl);
+
+    // A leftover certificate with ssl_active off must not stop a plain Redis start.
+    let cert = Env::set("AIRFLOW__CELERY__SSL_CERT", "/tmp/leftover.pem");
+    assert_eq!(
+        airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").unwrap(),
+        "redis://file-host:6380/3"
+    );
+    drop(cert);
 
     let prefix = Env::set(
         "AIRFLOW__CELERY_BROKER_TRANSPORT_OPTIONS__GLOBAL_KEYPREFIX",

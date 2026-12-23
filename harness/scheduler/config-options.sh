@@ -40,8 +40,12 @@ cp harness/scheduler/fixtures/config_options.py dags/config_options.py
 # The run's pinned log_template is seeded from airflow.cfg, and the reader uses the pinned
 # row: change the file so the seed and both schedulers see one template.
 cp config/airflow.cfg "$WORK/airflow.cfg"
-sed -i.orig "s|^log_filename_template = .*|log_filename_template = $LOG_TEMPLATE|" config/airflow.cfg
+sed -i.orig -e "s|^log_filename_template = .*|log_filename_template = $LOG_TEMPLATE|" \
+  -e "s|^default_queue = .*|default_queue = $QUEUE|" config/airflow.cfg
 rm -f config/airflow.cfg.orig
+# The operator reads its queue while the Dag file is parsed, so the dag processor must see the
+# new default before the parse below.
+$COMPOSE restart airflow-dag-processor >/dev/null
 sh scripts/db-reset.sh >/dev/null
 for _ in $(seq 1 90); do
   [ "$(psql_q "select count(*) from dag where dag_id = 'config_options'")" = "1" ] && break
@@ -103,7 +107,6 @@ $COMPOSE stop airflow-scheduler >/dev/null
 docker rm -f "$ONE_OFF" >/dev/null 2>&1 || true
 $COMPOSE run --rm -d --no-deps --name "$ONE_OFF" \
   -e AIRFLOW__SCHEDULER__TASK_QUEUED_TIMEOUT=123 \
-  -e "AIRFLOW__OPERATORS__DEFAULT_QUEUE=$QUEUE" \
   airflow-scheduler >/dev/null
 submit cfg_run_original
 capture cfg_run_original /dev/null > "$WORK/original.txt"
@@ -111,7 +114,6 @@ docker rm -f "$ONE_OFF" >/dev/null
 
 # 2. The native scheduler with the same environment.
 AIRFLOW__SCHEDULER__TASK_QUEUED_TIMEOUT=123 \
-AIRFLOW__OPERATORS__DEFAULT_QUEUE="$QUEUE" \
   sh scripts/run-rust-scheduler.sh > /tmp/config-options-scheduler.log 2>&1 &
 RUST_PIDS+=("$!")
 sleep 2

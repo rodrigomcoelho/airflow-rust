@@ -432,7 +432,8 @@ fn shlex_split(command: &str) -> Result<Vec<String>, String> {
                     match chars.next() {
                         Some('"') => break,
                         Some('\\') => match chars.next() {
-                            Some(c @ ('"' | '\\' | '$' | '`')) => word.push(c),
+                            // Python's shlex escapes only the quote and the backslash here.
+                            Some(c @ ('"' | '\\')) => word.push(c),
                             Some(c) => {
                                 word.push('\\');
                                 word.push(c);
@@ -492,16 +493,15 @@ pub fn validate_redis_broker(url: &str) -> Result<(), String> {
             ));
         }
     }
+    // `ssl_cert`/`ssl_key`/`ssl_cacert` only matter when `ssl_active` is true
+    // (`default_celery.py:230-275`); a leftover certificate must not stop a plain Redis start.
     let ssl = get("celery", "ssl_active")
         .and_then(|value| parse_bool(&value))
-        .unwrap_or(false)
-        || get("celery", "ssl_cert").is_some_and(|value| !value.trim().is_empty())
-        || get("celery", "ssl_key").is_some_and(|value| !value.trim().is_empty())
-        || get("celery", "ssl_cacert").is_some_and(|value| !value.trim().is_empty());
+        .unwrap_or(false);
     if ssl {
         return Err(
-            "[celery] ssl_active/ssl_cert/ssl_key/ssl_cacert request TLS, which this build does \
-             not support for Redis; use a plain redis:// broker"
+            "[celery] ssl_active = true requests TLS, which this build does not support for \
+             Redis; use a plain redis:// broker"
                 .to_string(),
         );
     }
@@ -639,6 +639,19 @@ mod tests {
     #[test]
     fn unknown_option_is_none() {
         assert_eq!(get("core", "does_not_exist"), None);
+    }
+
+    #[test]
+    fn shlex_splits_like_python() {
+        assert_eq!(shlex_split("printf 'a b'").unwrap(), ["printf", "a b"]);
+        // Inside double quotes only the quote and the backslash are escapes.
+        assert_eq!(
+            shlex_split(r#"cmd "a\$b" c\ d"#).unwrap(),
+            ["cmd", r"a\$b", "c d"]
+        );
+        assert_eq!(shlex_split("a\\ b").unwrap(), ["a b"]);
+        assert!(shlex_split("'open").is_err());
+        assert!(shlex_split("\\").is_err());
     }
 
     #[test]
