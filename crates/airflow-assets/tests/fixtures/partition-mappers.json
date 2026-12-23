@@ -937,6 +937,257 @@
         "z"
       ],
       "partition_date": null
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.base.RollupMapper",
+        "__var": {
+          "upstream_mapper": {
+            "__type": "airflow.partition_mappers.temporal.StartOfDayMapper",
+            "__var": {
+              "timezone": "America/New_York",
+              "input_format": "%Y-%m-%dT%H:%M:%S",
+              "output_format": "%Y-%m-%d"
+            }
+          },
+          "window": {
+            "__type": "airflow.partition_mappers.window.DayWindow",
+            "__var": {
+              "direction": "forward"
+            }
+          },
+          "wait_policy": {
+            "__type": "airflow.partition_mappers.wait_policy.WaitForAll",
+            "__var": {}
+          }
+        }
+      },
+      "key": "2024-03-10",
+      "downstream_error": "time data '2024-03-10' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "window": {
+        "__type": "airflow.partition_mappers.window.DayWindow",
+        "__var": {
+          "direction": "forward"
+        }
+      },
+      "wait_policy": {
+        "__type": "airflow.partition_mappers.wait_policy.WaitForAll",
+        "__var": {}
+      },
+      "upstream_error": "time data '' does not match format '%Y-%m-%d'",
+      "partition_date_error": "time data '' does not match format '%Y-%m-%d'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.base.RollupMapper",
+        "__var": {
+          "upstream_mapper": {
+            "__type": "airflow.partition_mappers.temporal.StartOfDayMapper",
+            "__var": {
+              "timezone": "America/New_York",
+              "input_format": "%Y-%m-%dT%H:%M:%S",
+              "output_format": "%Y-%m-%d"
+            }
+          },
+          "window": {
+            "__type": "airflow.partition_mappers.window.DayWindow",
+            "__var": {
+              "direction": "forward"
+            }
+          },
+          "wait_policy": {
+            "__type": "airflow.partition_mappers.wait_policy.WaitForAll",
+            "__var": {}
+          }
+        }
+      },
+      "key": "2024-11-03",
+      "downstream_error": "time data '2024-11-03' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "window": {
+        "__type": "airflow.partition_mappers.window.DayWindow",
+        "__var": {
+          "direction": "forward"
+        }
+      },
+      "wait_policy": {
+        "__type": "airflow.partition_mappers.wait_policy.WaitForAll",
+        "__var": {}
+      },
+      "upstream_error": "time data '' does not match format '%Y-%m-%d'",
+      "partition_date_error": "time data '' does not match format '%Y-%m-%d'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.base.RollupMapper",
+        "__var": {
+          "upstream_mapper": {
+            "__type": "airflow.partition_mappers.temporal.StartOfDayMapper",
+            "__var": {
+              "timezone": "Australia/Lord_Howe",
+              "input_format": "%Y-%m-%dT%H:%M:%S",
+              "output_format": "%Y-%m-%d"
+            }
+          },
+          "window": {
+            "__type": "airflow.partition_mappers.window.DayWindow",
+            "__var": {
+              "direction": "forward"
+            }
+          },
+          "wait_policy": {
+            "__type": "airflow.partition_mappers.wait_policy.WaitForAll",
+            "__var": {}
+          }
+        }
+      },
+      "key": "2024-10-06",
+      "downstream_error": "time data '2024-10-06' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "window": {
+        "__type": "airflow.partition_mappers.window.DayWindow",
+        "__var": {
+          "direction": "forward"
+        }
+      },
+      "wait_policy": {
+        "__type": "airflow.partition_mappers.wait_policy.WaitForAll",
+        "__var": {}
+      },
+      "upstream_error": "time data '' does not match format '%Y-%m-%d'",
+      "partition_date_error": "time data '' does not match format '%Y-%m-%d'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.FanOutMapper",
+        "__var": {
+          "upstream_mapper": {
+            "__type": "airflow.partition_mappers.identity.IdentityMapper",
+            "__var": {}
+          },
+          "window": {
+            "__type": "airflow.partition_mappers.window.SegmentWindow",
+            "__var": {
+              "segments": [
+                "eu",
+                "us"
+              ]
+            }
+          },
+          "downstream_mapper": {
+            "__type": "airflow.partition_mappers.identity.IdentityMapper",
+            "__var": {}
+          }
+        }
+      },
+      "key": "anything",
+      "downstream": [
+        "us",
+        "eu"
+      ],
+      "partition_date": null
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfMonthMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m"
+        }
+      },
+      "key": "2024-13",
+      "downstream_error": "time data '2024-13' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "partition_date_error": "time data '' does not match format '%Y-%m'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfHourMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%dT%H"
+        }
+      },
+      "key": "2024-13",
+      "downstream_error": "time data '2024-13' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "partition_date_error": "time data '' does not match format '%Y-%m-%dT%H'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfMonthMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m"
+        }
+      },
+      "key": "2024-02-30",
+      "downstream_error": "time data '2024-02-30' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "partition_date_error": "time data '' does not match format '%Y-%m'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfHourMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%dT%H"
+        }
+      },
+      "key": "2024-02-30",
+      "downstream_error": "time data '2024-02-30' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "partition_date_error": "time data '' does not match format '%Y-%m-%dT%H'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfMonthMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m"
+        }
+      },
+      "key": "2024-01-01T25",
+      "downstream_error": "time data '2024-01-01T25' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "partition_date_error": "time data '' does not match format '%Y-%m'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfHourMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%dT%H"
+        }
+      },
+      "key": "2024-01-01T25",
+      "downstream_error": "time data '2024-01-01T25' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "partition_date_error": "time data '' does not match format '%Y-%m-%dT%H'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfMonthMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m"
+        }
+      },
+      "key": "2024-0\u0663-01",
+      "downstream_error": "time data '2024-0\u0663-01' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "partition_date_error": "time data '' does not match format '%Y-%m'"
+    },
+    {
+      "mapper": {
+        "__type": "airflow.partition_mappers.temporal.StartOfHourMapper",
+        "__var": {
+          "timezone": "UTC",
+          "input_format": "%Y-%m-%dT%H:%M:%S",
+          "output_format": "%Y-%m-%dT%H"
+        }
+      },
+      "key": "2024-0\u0663-01",
+      "downstream_error": "time data '2024-0\u0663-01' does not match format '%Y-%m-%dT%H:%M:%S'",
+      "partition_date_error": "time data '' does not match format '%Y-%m-%dT%H'"
     }
   ],
   "wait_policies": [

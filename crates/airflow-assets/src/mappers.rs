@@ -89,15 +89,15 @@ impl PartitionMapper {
             .get("max_downstream_keys")
             .and_then(Value::as_u64)
             .map(|value| value as usize);
-        let kind = match type_name.rsplit('.').next().unwrap_or_default() {
-            "IdentityMapper" => MapperKind::Identity,
-            "FixedKeyMapper" => MapperKind::FixedKey {
+        let kind = match type_name {
+            "airflow.partition_mappers.identity.IdentityMapper" => MapperKind::Identity,
+            "airflow.partition_mappers.fixed_key.FixedKeyMapper" => MapperKind::FixedKey {
                 downstream_key: required_str(&body, "downstream_key")?,
             },
-            "AllowedKeyMapper" => MapperKind::AllowedKey {
+            "airflow.partition_mappers.allowed_key.AllowedKeyMapper" => MapperKind::AllowedKey {
                 allowed_keys: string_list(&body, "allowed_keys")?,
             },
-            "ProductMapper" => MapperKind::Product {
+            "airflow.partition_mappers.product.ProductMapper" => MapperKind::Product {
                 mappers: child_mappers(&body)?,
                 delimiter: body
                     .get("delimiter")
@@ -105,17 +105,17 @@ impl PartitionMapper {
                     .unwrap_or("|")
                     .to_string(),
             },
-            "ChainMapper" => MapperKind::Chain {
+            "airflow.partition_mappers.chain.ChainMapper" => MapperKind::Chain {
                 mappers: child_mappers(&body)?,
             },
-            "RollupMapper" => MapperKind::Rollup {
+            "airflow.partition_mappers.base.RollupMapper" => MapperKind::Rollup {
                 upstream_mapper: Box::new(PartitionMapper::parse(
                     body.get("upstream_mapper").unwrap_or(&Value::Null),
                 )?),
                 window: Window::parse(body.get("window").unwrap_or(&Value::Null))?,
                 wait_policy: WaitPolicy::parse(body.get("wait_policy").unwrap_or(&Value::Null))?,
             },
-            "FanOutMapper" => MapperKind::FanOut {
+            "airflow.partition_mappers.temporal.FanOutMapper" => MapperKind::FanOut {
                 upstream_mapper: Box::new(PartitionMapper::parse(
                     body.get("upstream_mapper").unwrap_or(&Value::Null),
                 )?),
@@ -214,11 +214,6 @@ impl PartitionMapper {
         else {
             return Ok(None);
         };
-        // SegmentWindow ignores the downstream anchor and returns its declared set
-        // (`partition_mappers/window.py`), so the anchor never has to decode.
-        if let WindowKind::Segment(segments) = &window.kind {
-            return Ok(Some(segments.clone()));
-        }
         let decoded = upstream_mapper.decode_downstream(downstream_key)?;
         let expected = window.to_upstream(&decoded)?;
         let mut keys = BTreeSet::new();
@@ -302,30 +297,32 @@ impl PartitionMapper {
 
     /// Turn a decoded window member into a key: temporal mappers format, the rest use
     /// `FanOutMapper._format_with`'s ISO-8601 fallback.
-    fn format_member(&self, member: &NaiveDateTime) -> MapperResult<String> {
-        match &self.kind {
-            MapperKind::Temporal(mapper) => Ok(mapper.format(*member)),
-            _ => Ok(member.format("%Y-%m-%dT%H:%M:%S").to_string()),
+    fn format_member(&self, member: &Decoded) -> MapperResult<String> {
+        match (&self.kind, member) {
+            (MapperKind::Temporal(mapper), Decoded::DateTime(value)) => Ok(mapper.format(*value)),
+            (_, Decoded::Text(value)) => Ok(value.clone()),
+            (_, Decoded::DateTime(value)) => Ok(value.format("%Y-%m-%dT%H:%M:%S").to_string()),
         }
     }
 
     /// The decoded form of a downstream key (`PartitionMapper.decode_downstream`).
-    fn decode_downstream(&self, downstream_key: &str) -> MapperResult<NaiveDateTime> {
+    fn decode_downstream(&self, downstream_key: &str) -> MapperResult<Decoded> {
         match &self.kind {
-            MapperKind::Temporal(mapper) => mapper.decode_downstream(downstream_key),
-            _ => match parse_key(downstream_key, "%Y-%m-%dT%H:%M:%S") {
-                Some(datetime) => Ok(datetime),
-                None => error(format!(
-                    "cannot decode {downstream_key:?} as a decoded partition value"
-                )),
-            },
+            MapperKind::Temporal(mapper) => {
+                Ok(Decoded::DateTime(mapper.decode_downstream(downstream_key)?))
+            }
+            _ => Ok(Decoded::Text(downstream_key.to_string())),
         }
     }
 
-    fn encode_upstream(&self, decoded: &NaiveDateTime) -> MapperResult<String> {
-        match &self.kind {
-            MapperKind::Temporal(mapper) => Ok(mapper.encode_upstream(*decoded)),
-            _ => Ok(decoded.format("%Y-%m-%dT%H:%M:%S").to_string()),
+    fn encode_upstream(&self, decoded: &Decoded) -> MapperResult<String> {
+        match (&self.kind, decoded) {
+            // `make_aware` runs before `strftime`, so a wall time inside a DST gap moves.
+            (MapperKind::Temporal(mapper), Decoded::DateTime(value)) => {
+                Ok(mapper.encode_upstream(*value))
+            }
+            (_, Decoded::Text(value)) => Ok(value.clone()),
+            (_, Decoded::DateTime(value)) => Ok(value.format("%Y-%m-%dT%H:%M:%S").to_string()),
         }
     }
 }
@@ -339,11 +336,14 @@ fn required_str(body: &Value, field: &str) -> MapperResult<String> {
 
 fn string_list(body: &Value, field: &str) -> MapperResult<Vec<String>> {
     match body.get(field).and_then(Value::as_array) {
-        Some(items) => Ok(items
+        Some(items) => items
             .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect()),
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| MapperError(format!("{field} entries must be str; got {item}")))
+            })
+            .collect(),
         None => error(format!("missing {field}")),
     }
 }
@@ -504,21 +504,18 @@ impl TemporalMapper {
                             self.output_format
                         ))
                     })?;
-                Ok(NaiveDate::from_ymd_opt(year, (quarter - 1) * 3 + 1, 1)
-                    .unwrap()
-                    .and_hms_opt(0, 0, 0)
-                    .unwrap())
+                NaiveDate::from_ymd_opt(year, (quarter - 1) * 3 + 1, 1)
+                    .and_then(|date| date.and_hms_opt(0, 0, 0))
+                    .ok_or_else(|| MapperError(format!("invalid quarter key {downstream_key:?}")))
             }
-            TemporalUnit::Year => Ok(NaiveDate::from_ymd_opt(year, 1, 1)
-                .unwrap()
-                .and_hms_opt(0, 0, 0)
-                .unwrap()),
+            TemporalUnit::Year => NaiveDate::from_ymd_opt(year, 1, 1)
+                .and_then(|date| date.and_hms_opt(0, 0, 0))
+                .ok_or_else(|| MapperError(format!("invalid year key {downstream_key:?}"))),
             TemporalUnit::Month => {
                 let month = fields.month.unwrap_or(1);
-                Ok(NaiveDate::from_ymd_opt(year, month, 1)
-                    .unwrap()
-                    .and_hms_opt(0, 0, 0)
-                    .unwrap())
+                NaiveDate::from_ymd_opt(year, month, 1)
+                    .and_then(|date| date.and_hms_opt(0, 0, 0))
+                    .ok_or_else(|| MapperError(format!("invalid month key {downstream_key:?}")))
             }
             _ => {
                 let month = fields.month.ok_or_else(|| {
@@ -534,10 +531,10 @@ impl TemporalMapper {
                     ))
                 })?;
                 let hour = fields.hour.unwrap_or(0);
-                Ok(NaiveDate::from_ymd_opt(year, month, day)
-                    .unwrap()
-                    .and_hms_opt(hour, 0, 0)
-                    .unwrap())
+                let minute = fields.minute.unwrap_or(0);
+                NaiveDate::from_ymd_opt(year, month, day)
+                    .and_then(|date| date.and_hms_opt(hour, minute, 0))
+                    .ok_or_else(|| MapperError(format!("invalid key {downstream_key:?}")))
             }
         }
     }
@@ -549,8 +546,12 @@ impl TemporalMapper {
     }
 
     /// `encode_upstream`: format a decoded member as an upstream key in the mapper's timezone.
+    ///
+    /// `make_aware` runs first (3.4.1), so a naive member that falls in a DST gap or fold is
+    /// resolved before `strftime`.
     pub fn encode_upstream(&self, decoded: NaiveDateTime) -> String {
-        render(decoded, &self.input_format)
+        let aware = localize(self.timezone, decoded);
+        render(aware.naive_local(), &self.input_format)
     }
 }
 
@@ -582,6 +583,8 @@ struct Fields {
     month: Option<u32>,
     day: Option<u32>,
     hour: Option<u32>,
+    minute: Option<u32>,
+    second: Option<u32>,
     quarter: Option<u32>,
 }
 
@@ -592,7 +595,9 @@ fn parse_key(key: &str, format: &str) -> Option<NaiveDateTime> {
     let month = fields.month.unwrap_or(1);
     let day = fields.day.unwrap_or(1);
     let hour = fields.hour.unwrap_or(0);
-    NaiveDate::from_ymd_opt(year, month, day)?.and_hms_opt(hour, 0, 0)
+    let minute = fields.minute.unwrap_or(0);
+    let second = fields.second.unwrap_or(0);
+    NaiveDate::from_ymd_opt(year, month, day)?.and_hms_opt(hour, minute, second)
 }
 
 fn parse_fields(key: &str, format: &str) -> Option<Fields> {
@@ -602,12 +607,18 @@ fn parse_fields(key: &str, format: &str) -> Option<Fields> {
     while let Some((_, character)) = chars.next() {
         if character == '%' {
             let directive = chars.next()?.1;
-            let width = match directive {
-                'Y' => 4,
-                'm' | 'd' | 'H' | 'M' | 'S' | 'V' | 'U' | 'W' => 2,
+            let (min_width, max_width) = match directive {
+                'Y' => (4, 4),
+                'm' | 'd' | 'H' | 'M' | 'S' => (1, 2),
+                'V' | 'U' | 'W' => (2, 2),
                 _ => return None,
             };
-            if rest.len() < width {
+            let width = rest
+                .char_indices()
+                .take_while(|(_, c)| c.is_ascii_digit())
+                .count()
+                .min(max_width);
+            if width < min_width || !rest.is_char_boundary(width) {
                 return None;
             }
             let (value, tail) = rest.split_at(width);
@@ -617,6 +628,8 @@ fn parse_fields(key: &str, format: &str) -> Option<Fields> {
                 'm' => fields.month = Some(value),
                 'd' => fields.day = Some(value),
                 'H' => fields.hour = Some(value),
+                'M' => fields.minute = Some(value),
+                'S' => fields.second = Some(value),
                 // %V/%U/%W are only informative in the week format: the year, month and day
                 // of the key give the date back (as StartOfWeekMapper.decode_downstream does).
                 _ => {}
@@ -713,18 +726,24 @@ impl Window {
             "MonthWindow" => WindowKind::Month,
             "QuarterWindow" => WindowKind::Quarter,
             "YearWindow" => WindowKind::Year,
-            "SegmentWindow" => WindowKind::Segment(
-                body.get("segments")
+            "SegmentWindow" => {
+                let segments = body
+                    .get("segments")
                     .and_then(Value::as_array)
-                    .map(|segments| {
-                        segments
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            ),
+                    .ok_or_else(|| MapperError("missing segments".to_string()))?;
+                let mut keys = BTreeSet::new();
+                for segment in segments {
+                    match segment.as_str() {
+                        Some(segment) => {
+                            keys.insert(segment.to_string());
+                        }
+                        None => {
+                            return error(format!("segment keys must be str; got {segment}"));
+                        }
+                    }
+                }
+                WindowKind::Segment(keys)
+            }
             other => return error(format!("unsupported window {other}")),
         };
         let direction = match body.get("direction").and_then(Value::as_str) {
@@ -735,19 +754,25 @@ impl Window {
     }
 
     /// `Window.to_upstream`: every decoded member of the period.
-    pub fn to_upstream(&self, anchor: &NaiveDateTime) -> MapperResult<Vec<NaiveDateTime>> {
-        match &self.kind {
-            WindowKind::Hour => Ok(self.steps(*anchor, 60, Duration::minutes)),
-            WindowKind::Day => Ok(self.steps(*anchor, 24, Duration::hours)),
-            WindowKind::Week => Ok(self.steps(*anchor, 7, Duration::days)),
-            WindowKind::Month => self.calendar_months(*anchor, 1),
-            WindowKind::Quarter => self.month_steps(*anchor, 3),
-            WindowKind::Year => self.month_steps(*anchor, 12),
-            WindowKind::Segment(segments) => Ok(segments
-                .iter()
-                .filter_map(|segment| parse_key(segment, "%Y-%m-%dT%H:%M:%S"))
-                .collect()),
+    pub fn to_upstream(&self, anchor: &Decoded) -> MapperResult<Vec<Decoded>> {
+        if let WindowKind::Segment(segments) = &self.kind {
+            // A categorical window ignores the anchor and yields its declared keys.
+            return Ok(segments.iter().cloned().map(Decoded::Text).collect());
         }
+        let Decoded::DateTime(anchor) = anchor else {
+            return error("a temporal window needs a datetime anchor");
+        };
+        let anchor = *anchor;
+        let members = match &self.kind {
+            WindowKind::Hour => self.steps(anchor, 60, Duration::minutes),
+            WindowKind::Day => self.steps(anchor, 24, Duration::hours),
+            WindowKind::Week => self.steps(anchor, 7, Duration::days),
+            WindowKind::Month => self.calendar_months(anchor, 1)?,
+            WindowKind::Quarter => self.month_steps(anchor, 3)?,
+            WindowKind::Year => self.month_steps(anchor, 12)?,
+            WindowKind::Segment(_) => unreachable!(),
+        };
+        Ok(members.into_iter().map(Decoded::DateTime).collect())
     }
 
     fn steps(
@@ -817,6 +842,13 @@ fn shift_months(value: NaiveDateTime, months: i32) -> NaiveDateTime {
         .and_time(value.time())
 }
 
+/// A decoded partition value: temporal mappers decode to a datetime, the rest keep the key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Decoded {
+    DateTime(NaiveDateTime),
+    Text(String),
+}
+
 /// A rollup wait policy (`partition_mappers/wait_policy.py`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WaitPolicy {
@@ -884,10 +916,13 @@ impl WaitPolicy {
         Satisfaction {
             satisfied,
             unreachable,
-            unreachable_reason: unreachable.then(|| {
-                format!(
-                    "wait policy {self:?} can never be satisfied given the window's cardinality {cardinality}"
-                )
+            unreachable_reason: unreachable.then(|| match self {
+                WaitPolicy::MinimumCount(n) => format!(
+                    "wait policy MinimumCount(n={n}) can never be satisfied given the window's cardinality {cardinality}"
+                ),
+                WaitPolicy::WaitForAll => format!(
+                    "wait policy WaitForAll() can never be satisfied given the window's cardinality {cardinality}"
+                ),
             }),
         }
     }
@@ -1056,6 +1091,10 @@ mod tests {
                         .iter()
                         .map(|value| value.as_str().unwrap().to_string())
                         .collect();
+                    let mut got = got;
+                    let mut expected = expected;
+                    got.sort();
+                    expected.sort();
                     if got != expected {
                         failures.push(format!(
                             "{type_name} {key:?}: downstream {got:?} != {expected:?}"
@@ -1114,8 +1153,10 @@ mod tests {
             let satisfaction = policy.satisfied(&matched, &expected);
             let wanted_satisfied = entry["satisfied"].as_bool().unwrap();
             let wanted_unreachable = entry["unreachable"].as_bool().unwrap();
+            let wanted_reason = entry["unreachable_reason"].as_str();
             if satisfaction.satisfied != wanted_satisfied
                 || satisfaction.unreachable != wanted_unreachable
+                || satisfaction.unreachable_reason.as_deref() != wanted_reason
             {
                 failures.push(format!(
                     "wait policy {:?}: {satisfaction:?} != satisfied {wanted_satisfied}, unreachable {wanted_unreachable}",

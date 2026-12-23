@@ -136,6 +136,34 @@ def main():
         "all",
     )
 
+    # DST days through a rollup window: the expected keys must be the real wall hours.
+    for zone, day in (
+        ("America/New_York", "2024-03-10"),
+        ("America/New_York", "2024-11-03"),
+        ("Australia/Lord_Howe", "2024-10-06"),
+    ):
+        record(
+            cases,
+            RollupMapper(upstream_mapper=StartOfDayMapper(timezone=zone), window=DayWindow()),
+            day,
+        )
+
+    # A categorical fan-out keeps non-date keys.
+    record(
+        cases,
+        FanOutMapper(
+            upstream_mapper=IdentityMapper(),
+            window=SegmentWindow(segments=["us", "eu"]),
+            downstream_mapper=IdentityMapper(),
+        ),
+        "anything",
+    )
+
+    # Keys that used to panic while decoding.
+    for key in ("2024-13", "2024-02-30", "2024-01-01T25", "2024-0٣-01"):
+        record(cases, StartOfMonthMapper(), key)
+        record(cases, StartOfHourMapper(), key)
+
     # Wait policies on their own.
     policies = []
     for policy in (WaitForAll(), MinimumCount(5), MinimumCount(-3), MinimumCount(9)):
