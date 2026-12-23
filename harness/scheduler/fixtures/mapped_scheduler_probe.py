@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from airflow.sdk import DAG, task, task_group
+from airflow.sdk import DAG, get_current_context, task, task_group
 from airflow.sdk.exceptions import AirflowSkipException
 
 DEFAULTS = {
@@ -403,3 +403,100 @@ with DAG(dag_id="mapped_branch_probe", **DEFAULTS) as branch_dag:
         second(after_gate)
 
     group.expand(number=[1, 2])
+
+# A real branch inside a mapped group: each index follows its own side.
+with DAG(dag_id="mapped_real_branch_probe", **DEFAULTS) as real_branch_dag:
+
+    @task_group
+    def group(number):
+        @task.branch
+        def gate(number):
+            return "left" if number == 1 else "right"
+
+        @task
+        def left(number):
+            return number
+
+        @task
+        def right(number):
+            return number
+
+        gate(number) >> [left(number), right(number)]
+
+    group.expand(number=[1, 2])
+
+# A branch outside the group whose direct child is inside it: the unmapped decision
+# is read at index -1 for every expanded instance.
+with DAG(dag_id="mapped_outside_branch_probe", **DEFAULTS) as outside_branch_dag:
+
+    @task.branch
+    def gate():
+        return "elsewhere"
+
+    @task_group
+    def group(number):
+        @task
+        def inside(number):
+            return number
+
+        inside(number)
+
+    @task
+    def elsewhere():
+        return "elsewhere"
+
+    gate() >> [group.expand(number=[1, 2]), elsewhere()]
+
+# A gate that runs again with the other answer: the first try leaves a stale
+# decision and fails, so the retried instance is not finished yet.
+with DAG(dag_id="mapped_stale_branch_probe", **DEFAULTS) as stale_branch_dag:
+
+    @task_group
+    def group(number):
+        @task.branch(retries=1, retry_delay=timedelta(seconds=20))
+        def gate(number):
+            ti = get_current_context()["ti"]
+            if ti.try_number == 1:
+                ti.xcom_push(
+                    key="skipmixin_key", value={"followed": ["left"], "skipped": ["right"]}
+                )
+                raise ValueError("the first try leaves a stale decision")
+            return "right"
+
+        @task
+        def left(number):
+            return number
+
+        @task
+        def right(number):
+            return number
+
+        gate(number) >> [left(number), right(number)]
+
+    group.expand(number=[1])
+
+# A branch in an inner mapped group: the outer index must not decide for another
+# outer index (2 x 2, the flat index is the mixed radix).
+with DAG(dag_id="mapped_nested_branch_probe", **DEFAULTS) as nested_branch_dag:
+
+    @task_group
+    def outer(n):
+        @task_group
+        def inner(m):
+            @task.branch
+            def gate(n, m):
+                return "left" if n == 1 else "right"
+
+            @task
+            def left(n, m):
+                return n * 10 + m
+
+            @task
+            def right(n, m):
+                return n * 10 + m
+
+            gate(n, m) >> [left(n, m), right(n, m)]
+
+        inner.expand(m=[0, 1])
+
+    outer.expand(n=[0, 1])

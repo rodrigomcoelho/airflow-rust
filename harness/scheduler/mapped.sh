@@ -48,13 +48,18 @@ INDEX_PROBES=(
   mapped_nested_runtime_probe:mapped_nested_runtime_manual_1
   mapped_summary_runtime_probe:mapped_summary_runtime_manual_1
   mapped_branch_probe:mapped_branch_manual_1
+  mapped_real_branch_probe:mapped_real_branch_manual_1
+  mapped_outside_branch_probe:mapped_outside_branch_manual_1
+  mapped_stale_branch_probe:mapped_stale_branch_manual_1
+  mapped_nested_branch_probe:mapped_nested_branch_manual_1
 )
 DAGS="('$SUCCESS_DAG', '$FAIL_DAG', '$ZERO_DAG', '$RUNTIME_DAG',
   'mapped_index_fail_probe', 'mapped_index_skip_probe', 'mapped_nested_probe',
   'mapped_all_done_probe', 'mapped_one_failed_probe', 'mapped_setup_probe',
   'mapped_summary_probe', 'mapped_index_runtime_probe', 'mapped_setup_runtime_probe',
   'mapped_nested_runtime_probe', 'mapped_summary_runtime_probe',
-  'mapped_branch_probe')"
+  'mapped_branch_probe', 'mapped_real_branch_probe', 'mapped_outside_branch_probe',
+  'mapped_stale_branch_probe', 'mapped_nested_branch_probe')"
 RUNS="(('$SUCCESS_DAG', '$SUCCESS_RUN'), ('$FAIL_DAG', '$FAIL_RUN'), ('$ZERO_DAG', '$ZERO_RUN'), ('$RUNTIME_DAG', '$RUNTIME_RUN'),
   ('mapped_index_fail_probe', 'mapped_index_fail_manual_1'), ('mapped_index_skip_probe', 'mapped_index_skip_manual_1'),
   ('mapped_nested_probe', 'mapped_nested_manual_1'), ('mapped_all_done_probe', 'mapped_all_done_manual_1'),
@@ -62,7 +67,11 @@ RUNS="(('$SUCCESS_DAG', '$SUCCESS_RUN'), ('$FAIL_DAG', '$FAIL_RUN'), ('$ZERO_DAG
   ('mapped_summary_probe', 'mapped_summary_manual_1'), ('mapped_index_runtime_probe', 'mapped_index_runtime_manual_1'),
   ('mapped_setup_runtime_probe', 'mapped_setup_runtime_manual_1'), ('mapped_nested_runtime_probe', 'mapped_nested_runtime_manual_1'),
   ('mapped_summary_runtime_probe', 'mapped_summary_runtime_manual_1'),
-  ('mapped_branch_probe', 'mapped_branch_manual_1'))"
+  ('mapped_branch_probe', 'mapped_branch_manual_1'),
+  ('mapped_real_branch_probe', 'mapped_real_branch_manual_1'),
+  ('mapped_outside_branch_probe', 'mapped_outside_branch_manual_1'),
+  ('mapped_stale_branch_probe', 'mapped_stale_branch_manual_1'),
+  ('mapped_nested_branch_probe', 'mapped_nested_branch_manual_1'))"
 BASE="http://localhost:8080"
 TOKEN="$(cat .dev-token)"
 SCHED=""
@@ -80,10 +89,10 @@ rm -f "dags/$PROBE_FILE.py"
 cp "harness/scheduler/fixtures/$PROBE_FILE.py" "dags/$PROBE_FILE.py"
 $COMPOSE restart airflow-dag-processor >/dev/null
 for _ in $(seq 1 90); do
-  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "16" ] && break
+  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "20" ] && break
   sleep 2
 done
-[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "16" ] || {
+[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "20" ] || {
   echo "$PROBE_FILE was not parsed" >&2
   P "select filename || '|' || coalesce(stacktrace, '') from import_error" >&2 || true
   exit 1
