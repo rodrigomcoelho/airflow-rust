@@ -230,7 +230,7 @@ class TriggerComms:
             try:
                 import greenback
 
-                return self._decode(greenback.await_(self.asend(msg)))
+                return greenback.await_(self.asend(msg))
             except ImportError:
                 pass
         future = concurrent.futures.Future()
