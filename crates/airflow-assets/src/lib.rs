@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod mappers;
 pub mod port;
 
 pub use port::{
