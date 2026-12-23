@@ -98,6 +98,10 @@ jobs:
           mkdir -p target/debug
           tar -C target/debug --zstd -xf binaries.tar.zst
 
+      # The harness calls its bash scripts with `sh`, which is bash on macOS and dash here.
+      - name: Make sh be bash
+        run: sudo ln -sf bash /bin/sh
+
       - name: Start the reference stack
         run: bash harness/ci/setup.sh
 
