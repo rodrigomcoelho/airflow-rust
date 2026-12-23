@@ -87,7 +87,10 @@ impl TriggerLogs {
         rx
     }
 
+    /// The runner is gone (socket ended or its task was aborted): no close record can arrive
+    /// any more, so later finishes must not wait for one.
     pub async fn reset(&self) {
+        self.connected.store(false, Ordering::SeqCst);
         let _ = self.tx.send(Op::Reset).await;
     }
 }
@@ -121,7 +124,6 @@ pub async fn read_socket(stream: UnixStream, logs: TriggerLogs) {
         }
     }
     // The runner is gone: nothing else will arrive for it.
-    logs.connected.store(false, Ordering::SeqCst);
     logs.reset().await;
 }
 
