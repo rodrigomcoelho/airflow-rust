@@ -23,13 +23,17 @@ use airflow_execution::{dag_run_state, dag_runs_count, get_xcom, set_xcom};
 /// the reference's `Trigger.task_instance` relationship exposes to the runner.
 struct Ti {
     id: String,
+    region_index: i32,
     team_name: Option<String>,
 }
+
+/// No task instance behind the request: the archived-attempt check then finds no caller row.
+const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
 async fn task_instance(pool: &PgPool, trigger_id: i32) -> Result<Option<Ti>, sqlx::Error> {
     let row = sqlx::query(
         r#"
-        select ti.id::text as id, ti.team_name
+        select ti.id::text as id, ti.region_index, ti.team_name
           from task_instance ti
          where ti.trigger_id = $1 and ti.state = 'deferred'
          order by ti.id
@@ -41,6 +45,7 @@ async fn task_instance(pool: &PgPool, trigger_id: i32) -> Result<Option<Ti>, sql
     .await?;
     Ok(row.map(|row| Ti {
         id: row.get("id"),
+        region_index: row.get("region_index"),
         team_name: row.get("team_name"),
     }))
 }
@@ -216,12 +221,18 @@ async fn dispatch(
                 .unwrap_or(false);
             let xcom = get_xcom(
                 pool,
+                ti.as_ref().map(|ti| ti.id.as_str()).unwrap_or(NIL_UUID),
                 &dag_id,
                 &run_id,
                 &task_id,
                 &key,
                 map_index(body),
                 include_prior_dates,
+                None,
+                body.get("previous_iteration")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                false,
             )
             .await?;
             Ok(json!({
@@ -255,6 +266,7 @@ async fn dispatch(
                 &task_id,
                 &key,
                 &value,
+                ti.region_index,
                 dag_result.unwrap_or(false),
                 mapped_length,
             )
@@ -272,7 +284,7 @@ async fn dispatch(
             let run_id = required(body, "run_id")?;
             let task_id = required(body, "task_id")?;
             let key = required(body, "key")?;
-            task_reads::delete_xcom(
+            airflow_execution::delete_xcom(
                 pool,
                 &ti.id,
                 &dag_id,
