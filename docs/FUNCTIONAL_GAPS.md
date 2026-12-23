@@ -102,6 +102,12 @@ Counts from the 3.4.1 `config.yml` sections relevant to this component (`executi
 | TR-13 | Triggerer | Triggerer config options: `capacity`, `job_heartbeat_sec`, `triggerer_health_check_threshold` read; `triggerer_idle_sleep_time` does not exist in 3.4.1 `config.yml`; 9 options unread (see config table) | `port.rs:81-93` reads three valid + one nonexistent key; `runner_health_check_threshold`, `blocked_main_thread_warning_threshold`, `max_trigger_to_select_per_loop`, `unreferenced_triggers_cleanup_batch_size`, `on_kill_timeout`, `queues_enabled`, `shared_stream_*` absent | Idle loop always 1 s (config ignored); all health/queue/shared-stream/cleanup knobs ignored | silently ignored | read `port.rs:73-94`; pair/literal grep in `crates/` | Read the triggerer options and implement their effects |
 | TR-14 | Triggerer | One long-lived trigger runner process hosting an asyncio loop and trigger class cache (`triggerer_job_runner.py:511-930,1332-1960`) | one fresh Python interpreter per trigger (`port.rs:476-533`; `scripts/triggerer_child.py`) | Slower trigger start and higher memory per trigger; no shared class import cache (slower; isolation is deliberate) | slower | read `port.rs:476-533` | Keep per-trigger isolation but consider a warm pool/runner if startup latency matters |
 
+> **T3 (branch `feat/triggerer-shared-runner`)**: TR-02 e TR-14 fechados pelo runner asyncio
+> compartilhado (multi-evento, `on_kill` com `on_kill_timeout`, `cleanup`, `timeout_after`,
+> reciclagem do runner e detecção de runner bloqueado/colapsado com reatribuição). Em TR-12 o
+> cancelamento proativo de `trigger_timeout` está feito; `start_from_trigger`/contexto de template
+> continua em TR-04. TR-01/TR-03/TR-08/TR-09/TR-11 seguem fora de escopo.
+
 ## 4. Dag processor (`dag_processing/**` vs `airflow-dagproc`, `airflow-bundle`, `airflow-serialized`, `airflow-dagrow`, `dagproc_child.py`)
 
 | ID | Component | 3.4.1 function (file:line) | Rust place | What the user sees today | Severity | Proof (checked) | Suggested PR slice |

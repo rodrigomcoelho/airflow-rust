@@ -2281,3 +2281,29 @@ ondas e lanes estão no `MAP.md`.
 Consequences: Pools fecha o caminho de ponta a ponta antes do volume; a Wave 1 entrega uso diário
 sem tocar no Grid; a Wave 2 só começa com FND-09/10/11 verdes; a ordem é estado do `MAP.md`, não
 checkpoint.
+
+## ADR-124: Triggerer compartilha um runner asyncio de vida longa
+
+Status: accepted (2026-12-22)
+Context: o ADR-063 deixou um interpretador Python por trigger, encerrado no primeiro evento. Isso
+não escala (centenas de triggers deferidas = centenas de processos), perde eventos de triggers
+multi-evento e nunca roda `on_kill()`/`cleanup()`/`timeout_after`. A referência 3.4.1 usa um único
+subprocesso runner com um loop asyncio e um protocolo de mensagens com o supervisor.
+Decision: `scripts/triggerer_runner.py` vira um processo de vida longa por triggerer, com um loop
+asyncio hospedando todas as triggers atribuídas, cache de classes por classpath e protocolo JSON
+por linha no stdin/stdout: comandos `start`/`create`/`cancel` (motivo `user`, `release`, `timeout`,
+`shutdown`)/`shutdown`, registros `heartbeat`/`event`/`callback`/`failed`/`finished`. O pai Rust
+continua dono de atribuição, prazos de `trigger_timeout` (cancelamento proativo), escrita de
+estado e protocolo; o runner executa só código de usuário/provider mais o glue de ciclo de vida.
+`on_kill()` roda apenas em cancelamento por ação do usuário, limitado por
+`[triggerer] on_kill_timeout`; `cleanup()` roda em toda saída; timeout não chama `on_kill()`. O
+runner sai no EOF do stdin (SIGKILL do pai), é morto quando o loop fica mudo além de
+`[triggerer] runner_health_check_threshold` (as triggers do job são liberadas para reatribuição) e
+é reciclado após `RUST_TRIGGERER_RUNNER_MAX_TRIGGERS` ciclos ocioso. `RUST_TRIGGERER_REFERENCE` e
+os scripts `triggerer_child.py`/`triggerer_reference_child.py` são removidos.
+Consequences: um trigger bloqueante ainda atrasa os demais do mesmo runner até o health check
+matá-lo e reatribuí-los (mesmo modelo de um runner da referência); o custo de memória por trigger
+cai para o de um único interpretador compartilhado; `harness/triggerer/run.sh` continua provando o
+canário e `semantics.sh` prova multi-evento, timeout, cancelamento por usuário e SIGTERM contra o
+triggerer de referência. Ficam abertos: asset watchers, shared streams, filas/times, logs e
+métricas (linhas TR do `docs/FUNCTIONAL_GAPS.md`).

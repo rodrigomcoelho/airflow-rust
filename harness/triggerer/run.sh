@@ -8,6 +8,7 @@ cd "$(dirname "$0")/../.."
 MODE="${1:-original}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 HOME_DIR="$(mktemp -d)"
+TRIGGERER_PID=""
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 
 cleanup() {
@@ -20,10 +21,14 @@ trap cleanup EXIT
 sh scripts/db-reset.sh >/dev/null
 if [ "$MODE" = "--rust" ]; then
   $COMPOSE stop airflow-triggerer >/dev/null
-  (AIRFLOW_HOME="$HOME_DIR" \
+  AIRFLOW_HOME="$HOME_DIR" \
     AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
     RUST_TRIGGERER_PYTHON="$PWD/.venv/bin/python" \
-    sh scripts/run-rust-triggerer.sh > /tmp/triggerer-native.log 2>&1 &)
+    TRIGGER_FIXTURE_DIR="$PWD/logs/trigger_fixture" \
+    PYTHONPATH="$PWD/dags" \
+    AIRFLOW__TRIGGERER__RUNNER_HEALTH_CHECK_THRESHOLD=4 \
+    sh scripts/run-rust-triggerer.sh > /tmp/triggerer-native.log 2>&1 &
+  TRIGGERER_PID=$!
   for _ in $(seq 1 30); do
     [ "$(psql_q "select count(*) from job where job_type = 'TriggererJob' and state = 'running'")" = "1" ] && break
     sleep 1
@@ -45,3 +50,5 @@ printf 'alive=%s\n' \
 printf 'ti=%s|try=%s\n' \
   "$(psql_q "select state from task_instance where dag_id = 'canary' and run_id = 'canary_manual_1' and task_id = 'deferrable'")" \
   "$(psql_q "select try_number from task_instance where dag_id = 'canary' and run_id = 'canary_manual_1' and task_id = 'deferrable'")"
+
+sh harness/triggerer/semantics.sh "$MODE" "$TRIGGERER_PID"
