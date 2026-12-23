@@ -2366,9 +2366,10 @@ escrito em transação própria.
 Consequences: `harness/dagproc/write-errors.sh` compara, contra o dag-processor de referência, o
 arquivo com um Dag bom e um Dag não serializável (`dag`, `serialized_dag`, `import_error` com o
 motivo final): 1 Dag bom gravado e 1 import error dos dois lados. Diferenças conhecidas,
-documentadas no harness: um valor jsonb com NUL - a 3.4.1 aborta a transação do arquivo e não grava
-nada (verificado na imagem 3.4.1: `psycopg.errors.InFailedSqlTransaction` no flush final), o nativo
-desfaz só o Dag ruim e mantém o bom com o import error. `has_import_errors`/`is_stale`: a 3.4.1
+documentadas no harness: um valor jsonb com NUL - a 3.4.1 aborta a transação do arquivo e nenhuma
+linha de `dag`/`serialized_dag` aparece; numa tentativa seguinte ela pode gravar um `import_error`
+enganoso (`ForeignKeyViolation` da sessão abortada, verificado na imagem 3.4.1), enquanto o nativo
+desfaz só o Dag ruim, mantém o bom e grava o import error real. `has_import_errors`/`is_stale`: a 3.4.1
 marca `true`/stale na linha do Dag que falhou (o bulk já a tinha gravado); no nativo o savepoint
 desfaz a linha do Dag que falhou, então ela só é marcada se já existia - um Dag novo que falha não
 aparece, mas o import error do arquivo aparece. Um arquivo saudável não ganha nenhum statement
