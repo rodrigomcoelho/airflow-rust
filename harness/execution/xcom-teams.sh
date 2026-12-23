@@ -2,10 +2,10 @@
 # A/B: multi-team XCom access on the Execution API against 3.4.1.
 #
 # A private pair (own postgres, own 3.4.1 api-server) seeds two teams, a bundle for each plus a
-# teamless bundle, one Dag/run/task instance and XCom per bundle, and a requester in team A and a
-# teamless one. The native Execution API runs on the host against the same database; both sides
-# answer the same GET, HEAD, slice, item, POST and DELETE requests for a same-team, another-team
-# and a teamless Dag, with [core] multi_team off and on.
+# teamless bundle, one Dag/run/task instance and XCom per bundle, and a requester in team A, a
+# callback of team A and a teamless one. The native Execution API runs on the host against the
+# same database; both sides answer the same GET, HEAD, slice, item, POST and DELETE requests for a
+# same-team, another-team and a teamless Dag, with [core] multi_team off and on.
 #
 # Needs a built target/debug/airflow-execution and Docker. Run through the private-container lock.
 set -euo pipefail
@@ -109,6 +109,7 @@ probe() {
 
 REQ_SAME=aaaaaaaa-0000-4000-8000-000000000001
 REQ_NONE=aaaaaaaa-0000-4000-8000-000000000005
+CB_SAME=aaaaaaaa-0000-4000-8000-000000000006
 PROD_OTHER=aaaaaaaa-0000-4000-8000-000000000003
 PROD_GLOBAL=aaaaaaaa-0000-4000-8000-000000000004
 
@@ -134,8 +135,19 @@ seed() {
       ('$PROD_GLOBAL', 'producer', 'global_dag', 'r1', 1, 'default_pool', 1, true),
       ('$REQ_NONE', 'requester', 'global_dag', 'r1', 1, 'default_pool', 1, true)
       on conflict do nothing;
+    insert into callback(id, type, fetch_method, data, bundle_name, priority_weight, created_at) values
+      ('$CB_SAME', 'triggerer', 'api', '{}'::jsonb, 'sx_same', 1, now()) on conflict do nothing;
+  " >/dev/null
+  reset_xcoms
+}
+
+# The XCom rows every requester block starts from: one value for each target task.
+reset_xcoms() {
+  psql_q "
+    delete from xcom_v2 where key = 'k';
     insert into xcom_v2(id, task_instance_id, key, value, \"timestamp\", dag_result) values
       (gen_random_uuid(), '$REQ_SAME', 'k', '\"v\"'::jsonb, now(), false),
+      (gen_random_uuid(), '$REQ_NONE', 'k', '\"v\"'::jsonb, now(), false),
       (gen_random_uuid(), '$PROD_OTHER', 'k', '\"v\"'::jsonb, now(), false),
       (gen_random_uuid(), '$PROD_GLOBAL', 'k', '\"v\"'::jsonb, now(), false);
   " >/dev/null
@@ -202,14 +214,22 @@ variant() {
   start_reference
   seed
   start_rust
-  local token none
+  local token none callback
   token="$(mint "$REQ_SAME")"
   none="$(mint "$REQ_NONE")"
+  callback="$(mint "$CB_SAME")"
   echo "--- requester in team A"
+  reset_xcoms
   routes "$token" same_dag r1 requester
   routes "$token" other_dag r1 producer
   routes "$token" global_dag r1 producer
+  echo "--- callback requester in team A"
+  reset_xcoms
+  routes "$callback" same_dag r1 requester
+  routes "$callback" other_dag r1 producer
+  routes "$callback" global_dag r1 producer
   echo "--- teamless requester"
+  reset_xcoms
   routes "$none" global_dag r1 requester
   stop_rust
 }
