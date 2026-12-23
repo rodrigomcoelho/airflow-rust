@@ -31,17 +31,3 @@ def harness_assets():
 
 harness_assets()
 
-
-# In the same file as the Dag above so the activation order is the document order: the same
-# name with another URI, and the same URI under another name. `asset_active` has one unique
-# index per column, so activation is best effort and only `shared` can become active.
-same_name = Asset(name="harness_shared", uri="s3://harness/other")
-same_uri = Asset(name="harness_other", uri="s3://harness/shared")
-
-
-@dag(dag_id="harness_conflicts", schedule=[same_name, same_uri])
-def harness_conflicts():
-    pass
-
-
-harness_conflicts()

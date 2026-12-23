@@ -39,11 +39,14 @@ def normalize_expressions(raw: str, ids: dict[int, str]) -> str:
         text = row["text"]
         if text is None:
             continue
-        row["text"] = re.sub(
-            r'"id": (\d+)',
+        text = re.sub(
+            r'"id":\s*(\d+)',
             lambda match: f'"id": "{ids.get(int(match.group(1)), match.group(1))}"',
             text,
         )
+        # The reference stores Python's `json.dumps` spacing, the native writer the compact
+        # form: compare the parsed value, not the text.
+        row["text"] = json.loads(text)
     return json.dumps(rows, sort_keys=True)
 
 

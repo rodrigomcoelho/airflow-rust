@@ -22,14 +22,3 @@ def harness_assets():
 
 harness_assets()
 
-
-same_name = Asset(name="harness_shared", uri="s3://harness/other")
-same_uri = Asset(name="harness_other", uri="s3://harness/shared")
-
-
-@dag(dag_id="harness_conflicts", schedule=[same_name, same_uri])
-def harness_conflicts():
-    pass
-
-
-harness_conflicts()

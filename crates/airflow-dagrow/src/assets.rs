@@ -26,6 +26,9 @@ use sqlx::{Postgres, Transaction};
 use crate::port::{ProjectError, asset_expression};
 use crate::write::WriteError;
 
+/// Transaction-level advisory lock serializing `asset_active` inserts across Dag processors.
+const ASSET_ACTIVE_LOCK: i64 = i64::from_be_bytes(*b"assetact");
+
 /// `AssetAccessControl` fields an asset carries into the reference tables
 /// (`serialization/definitions/assets.py:119-127`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -771,13 +774,16 @@ async fn activate_assets_if_possible(
     if assets.is_empty() {
         return Ok(());
     }
-    let mut pairs: Vec<(&str, &str)> = assets
-        .iter()
-        .map(|asset| (asset.name.as_str(), asset.uri.as_str()))
-        .collect();
-    pairs.sort();
-    let names: Vec<&str> = pairs.iter().map(|(name, _)| *name).collect();
-    let uris: Vec<&str> = pairs.iter().map(|(_, uri)| *uri).collect();
+    // The reference inserts in document order and the first row wins a name/URI conflict, so
+    // keep that order. Two processors can still take the two unique indexes in opposite orders;
+    // a transaction-level advisory lock held until commit serializes this insert. It is taken
+    // at the same point of every transaction, after the sorted asset/alias writes.
+    sqlx::query("select pg_advisory_xact_lock($1)")
+        .bind(ASSET_ACTIVE_LOCK)
+        .execute(&mut **tx)
+        .await?;
+    let names: Vec<&str> = assets.iter().map(|asset| asset.name.as_str()).collect();
+    let uris: Vec<&str> = assets.iter().map(|asset| asset.uri.as_str()).collect();
     sqlx::query(
         r#"
         insert into asset_active (name, uri)
@@ -813,6 +819,9 @@ async fn update_dag_asset_expression(
             }
             None => None,
         };
+        // Bound as text: a `serde_json::Value` parameter is declared jsonb by the driver, and
+        // jsonb canonicalises the object keys. `::json` keeps the reference's document order.
+        let expression = expression.map(|value| value.to_string());
         sqlx::query("update dag set asset_expression = $2::json where dag_id = $1")
             .bind(dag_id)
             .bind(&expression)

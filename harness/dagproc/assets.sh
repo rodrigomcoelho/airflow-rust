@@ -85,7 +85,7 @@ run_rust() {
 
 start_bundle() {
   rm -rf "$BUNDLE"/*
-  cp "$FIXTURES/harness_assets.py" "$FIXTURES/harness_second.py" "$BUNDLE/"
+  cp "$FIXTURES/harness_assets.py" "$FIXTURES/harness_conflicts.py" "$FIXTURES/harness_second.py" "$BUNDLE/"
 }
 
 sh scripts/db-reset.sh >/dev/null
@@ -119,6 +119,7 @@ for phase in 1 2 3; do
   if .venv/bin/python harness/dagproc/compare-assets.py \
     "$OUT/reference-$phase.txt" "$OUT/rust-$phase.txt" > "$OUT/diff-$phase.txt" 2>&1; then
     echo "assets: phase $phase matches"
+    echo "  asset_active: $(grep -A1 '^== asset_active$' "$OUT/reference-$phase.txt" | tail -1)"
   else
     cat "$OUT/diff-$phase.txt"
     failures=$((failures + 1))
