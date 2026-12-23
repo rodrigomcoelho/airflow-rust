@@ -279,9 +279,12 @@ capture() {
           from task_instance
          where dag_id = 'canary' and run_id = 'routes_base' and task_id = 'flaky'
            and working_set limit 1" >/dev/null
+      # The middle row is a SQL NULL: the offset GET skips it, /item does not.
+      value="to_jsonb($((10 + i)))"
+      [ "$i" = 2 ] && value="null"
       psql_q "insert into xcom_v2 (id, task_instance_id, key, value, \"timestamp\", dag_result)
               values (gen_random_uuid(), 'bbbbbbbb-0000-4000-8000-00000000000$i', 'seq',
-                      to_jsonb($((10 + i))), '2026-11-18T00:00:00Z', false)" >/dev/null
+                      $value, '2026-11-18T00:00:00Z', false)" >/dev/null
     done
     SLICE='/execution/xcoms/canary/routes_base/flaky/seq/slice'
     hit "$base" "$t_flaky" GET "$SLICE?start=-2&stop=10"

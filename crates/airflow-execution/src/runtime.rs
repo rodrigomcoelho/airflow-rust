@@ -12,10 +12,9 @@
 //! `models/task_coordinates.py:433-453,526-537` (`select_legacy_task_ids`, `has_regions`) and
 //! `execution_api/security.py:260-302` (an archived attempt is 410, not 404).
 //!
-//! Scope of `skip-downstream`: the write itself, reached through `has_regions` = false, i.e. the
-//! region-less coordinates `select_legacy_task_ids` resolves (a bare task id, or `[task_id, map_index]`
-//! matched on `region_index`). A named task with live instances in a dynamic region needs the
-//! region/loop expansion (`select_skip_target_ids`) and is refused with 501 instead of guessed.
+//! Scope of `skip-downstream`: the write itself, with the legacy selection for region-less
+//! targets and the region/loop-aware `select_skip_target_ids` for targets with live instances in
+//! a dynamic region.
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -39,9 +38,6 @@ pub enum TaskCoordinate {
 pub struct SkipDownstreamPayload {
     pub tasks: Vec<TaskCoordinate>,
 }
-
-/// `models/dynamic_region.py:55`: the region id of a task instance that lives in no dynamic region.
-const SENTINEL_REGION: uuid::Uuid = uuid::Uuid::nil();
 
 fn ti_not_found() -> ExecutionError {
     ExecutionError::NotFound(json!({ "reason": "not_found", "message": "Task Instance not found" }))
@@ -94,7 +90,8 @@ pub async fn skip_downstream(
     let ti_id = parse_ti_id(id)?;
     live_attempt(pool, ti_id).await?;
     let row = sqlx::query(
-        "select dag_id, run_id from task_instance where id = $1 and working_set is true",
+        "select dag_id, run_id, task_id, dag_version_id, region_id, region_index \
+         from task_instance where id = $1 and working_set is true",
     )
     .bind(ti_id)
     .fetch_optional(pool)
@@ -108,82 +105,28 @@ pub async fn skip_downstream(
         return Ok(());
     }
 
-    let mut task_ids: Vec<String> = Vec::new();
-    let mut slots: Vec<(String, i32)> = Vec::new();
-    for task in &payload.tasks {
-        match task {
-            TaskCoordinate::Task(task_id) => task_ids.push(task_id.clone()),
-            TaskCoordinate::Slot(task_id, index) => slots.push((task_id.clone(), *index)),
-        }
-    }
-    let named: Vec<String> = task_ids
+    let targets: Vec<(String, Option<i32>)> = payload
+        .tasks
         .iter()
-        .cloned()
-        .chain(slots.iter().map(|(task_id, _)| task_id.clone()))
+        .map(|task| match task {
+            TaskCoordinate::Task(task_id) => (task_id.clone(), None),
+            TaskCoordinate::Slot(task_id, index) => (task_id.clone(), Some(*index)),
+        })
         .collect();
-    // `has_regions` (`models/task_coordinates.py:526-537`).
-    let regional: bool = sqlx::query_scalar(
-        r#"
-        select exists(
-            select 1 from task_instance
-             where working_set is true and dag_id = $1 and run_id = $2
-               and task_id = any($3::text[]) and region_id <> $4
-        )
-        "#,
-    )
-    .bind(&dag_id)
-    .bind(&run_id)
-    .bind(&named)
-    .bind(SENTINEL_REGION)
-    .fetch_one(pool)
-    .await?;
-    if regional {
-        return Err(ExecutionError::NotPorted(
-            "skip-downstream of a task with live instances in a dynamic region is not ported"
-                .to_string(),
-        ));
-    }
-
-    // `select_legacy_task_ids` (`models/task_coordinates.py:433-453`): the region-less rows of the
-    // bare ids or of the `(task_id, region_index)` slots.
-    let slot_tasks: Vec<String> = slots.iter().map(|(task_id, _)| task_id.clone()).collect();
-    let slot_indexes: Vec<i32> = slots.iter().map(|(_, index)| *index).collect();
+    // The caller's own coordinates scope a skip inside a loop
+    // (`routes/task_instances.py:1082-1140`).
+    let caller = crate::mapped::Coordinates {
+        dag_id,
+        run_id,
+        task_id: row.try_get("task_id")?,
+        dag_version_id: row.try_get("dag_version_id")?,
+        region_id: row.try_get("region_id")?,
+        region_index: row.try_get("region_index")?,
+        is_stub: false,
+    };
     let mut tx = pool.begin().await?;
-    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
-        r#"
-        select id from task_instance
-         where working_set is true
-           and dag_id = $1 and run_id = $2
-           and region_id = $3
-           and (task_id = any($4::text[])
-                or (task_id, region_index) in
-                   (select u.t, u.i from unnest($5::text[], $6::int[]) as u(t, i)))
-        "#,
-    )
-    .bind(&dag_id)
-    .bind(&run_id)
-    .bind(SENTINEL_REGION)
-    .bind(&task_ids)
-    .bind(&slot_tasks)
-    .bind(&slot_indexes)
-    .fetch_all(&mut *tx)
-    .await?;
-    // `skippable_state_clause` (`routes/task_instances.py:1142-1167`): NULL is skippable, an
-    // already executing or finished attempt is not.
-    let now = Utc::now();
-    sqlx::query(
-        r#"
-        update task_instance
-           set state = 'skipped', start_date = $2, end_date = $2
-         where working_set is true
-           and id = any($1::uuid[])
-           and (state is null or state not in ('running', 'success', 'failed'))
-        "#,
-    )
-    .bind(&ids)
-    .bind(now)
-    .execute(&mut *tx)
-    .await?;
+    let ids = crate::mapped::skip_target_ids(&mut tx, &caller, &targets).await?;
+    crate::mapped::mark_skipped(&mut tx, &ids).await?;
     tx.commit().await?;
     Ok(())
 }

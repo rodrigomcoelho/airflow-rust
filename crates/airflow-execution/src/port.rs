@@ -5,8 +5,8 @@
 //! `execution_api/datamodels/taskinstance.py:262-570` (payload and context field order), and
 //! `execution_api/security.py:145-360` (audience, scopes, `ti:self`).
 //!
-//! Scope: the payload/context of a queued, unmapped Python task. Regions/loops, mapped expansion,
-//! stub tasks and HITL are refused (501) instead of guessed.
+//! Scope: the payload/context of a task instance, including mapped/regional coordinates
+//! (`expanded_ti_count`, `loop`) and stub arg bindings. HITL states are handled by the state route.
 
 use chrono::{DateTime, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -53,6 +53,8 @@ pub enum ExecutionError {
     /// A 400 whose `detail` is a `{reason, message}` object (the executing routes' shape).
     Refused(Value),
     Unprocessable(String),
+    /// A 500 the route raises itself, with a JSON `detail` object.
+    ServerError(Value),
     NotPorted(String),
     /// A 500 with the api-server's unhandled-exception body.
     UnhandledError,
@@ -69,6 +71,7 @@ impl ExecutionError {
             ExecutionError::Gone(_) => 410,
             ExecutionError::BadRequest(_) | ExecutionError::Refused(_) => 400,
             ExecutionError::Unprocessable(_) | ExecutionError::InvalidPayload(_) => 422,
+            ExecutionError::ServerError(_) => 500,
             ExecutionError::NotPorted(_) => 501,
             ExecutionError::UnhandledError => 500,
             ExecutionError::Internal(_) => 500,
@@ -83,6 +86,7 @@ impl ExecutionError {
             | ExecutionError::Gone(detail)
             | ExecutionError::Refused(detail)
             | ExecutionError::InvalidPayload(detail) => json!({ "detail": detail }).to_string(),
+            ExecutionError::ServerError(detail) => json!({ "detail": detail }).to_string(),
             // The api-server's unhandled-exception handler (`{"message": "Internal server error"}`).
             ExecutionError::UnhandledError => {
                 json!({ "message": "Internal server error" }).to_string()
@@ -232,6 +236,7 @@ pub async fn run_task_instance(
     scope: &str,
     payload: &RunPayload,
     refresh: Option<&Refresh>,
+    api_version: &str,
 ) -> Result<RunContext, ExecutionError> {
     if scope != "workload" && scope != "execution" {
         return Err(ExecutionError::Forbidden(format!(
@@ -279,16 +284,9 @@ pub async fn run_task_instance(
         })));
     };
     let region_id: uuid::Uuid = row.try_get("region_id")?;
-    if region_id != uuid::Uuid::nil() {
-        return Err(ExecutionError::NotPorted(
-            "regional task instances are not ported".to_string(),
-        ));
-    }
-    if row.try_get::<Option<bool>, _>("is_stub")?.unwrap_or(false) {
-        return Err(ExecutionError::NotPorted(
-            "stub tasks are not ported".to_string(),
-        ));
-    }
+    let region_index: i32 = row.try_get("region_index")?;
+    let dag_version_id: Option<uuid::Uuid> = row.try_get("dag_version_id")?;
+    let is_stub: bool = row.try_get::<Option<bool>, _>("is_stub")?.unwrap_or(false);
 
     let previous_state: Option<String> = row.try_get("state")?;
     let hostname: Option<String> = row.try_get("hostname")?;
@@ -399,6 +397,22 @@ pub async fn run_task_instance(
             .await?;
 
     let dag_run = dag_run_json(&row)?;
+    // Region/loop context and stub arg bindings: only a regional or stub task pays for the
+    // pinned Dag load (`routes/task_instances.py:378-421`).
+    let extras = crate::mapped::run_extras(
+        &mut tx,
+        &crate::mapped::Coordinates {
+            dag_id: dag_id.clone(),
+            run_id: run_id.clone(),
+            task_id: row.try_get("task_id")?,
+            dag_version_id,
+            region_id,
+            region_index,
+            is_stub,
+        },
+        api_version,
+    )
+    .await?;
     let try_number: i32 = row.try_get("try_number")?;
     let max_tries: i32 = row.try_get("max_tries")?;
     let should_retry = previous_state.as_deref() == Some("restarting")
@@ -406,6 +420,17 @@ pub async fn run_task_instance(
 
     let mut context = Map::new();
     context.insert("dag_run".into(), dag_run);
+    // The 2026-10-30 version bundle added these fields; older clients never see them
+    // (`execution_api/versions/v2026_10_30.py`).
+    let context_fields = crate::mapped::has_context_fields(api_version);
+    if context_fields {
+        if let Some(loop_context) = extras.loop_context {
+            context.insert("loop".into(), loop_context);
+        }
+        if let Some(expanded) = extras.expanded_ti_count {
+            context.insert("expanded_ti_count".into(), json!(expanded));
+        }
+    }
     context.insert("task_reschedule_count".into(), json!(reschedule_count));
     if first_reschedule.is_some() {
         context.insert(
@@ -432,7 +457,12 @@ pub async fn run_task_instance(
             isoformat_utc(row.try_get("ti_start_date")?),
         );
     }
-    context.insert("multi_team".into(), json!(false));
+    if let Some(arg_bindings) = extras.arg_bindings {
+        context.insert("arg_bindings".into(), arg_bindings);
+    }
+    if context_fields {
+        context.insert("multi_team".into(), json!(false));
+    }
 
     tx.commit().await?;
 
@@ -1452,67 +1482,6 @@ pub async fn rtif(pool: &PgPool, id: &str, rendered_fields: &Value) -> Result<()
     Ok(())
 }
 
-/// `GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}`.
-pub async fn get_xcom(
-    pool: &PgPool,
-    dag_id: &str,
-    run_id: &str,
-    task_id: &str,
-    key: &str,
-    map_index: i32,
-    include_prior_dates: bool,
-) -> Result<Value, ExecutionError> {
-    let value: Option<Value> = sqlx::query_scalar(
-        r#"
-        select x.value from xcom_v2 x
-        join task_instance ti on ti.id = x.task_instance_id
-        where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
-          and ti.region_index = $4 and x.key = $5
-        limit 1
-        "#,
-    )
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .bind(map_index)
-    .bind(key)
-    .fetch_optional(pool)
-    .await?
-    .flatten();
-    if value.is_some() {
-        return Ok(json!({ "key": key, "value": value }));
-    }
-    if include_prior_dates {
-        let value: Option<Value> = sqlx::query_scalar(
-            r#"
-            select x.value from xcom_v2 x
-            join task_instance ti on ti.id = x.task_instance_id
-            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-            join dag_run cur on cur.dag_id = $1 and cur.run_id = $2
-            where ti.dag_id = $1 and ti.task_id = $3 and ti.region_index = $4 and x.key = $5
-              and cur.logical_date is not null and dr.logical_date < cur.logical_date
-            order by dr.logical_date desc
-            limit 1
-            "#,
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(map_index)
-        .bind(key)
-        .fetch_optional(pool)
-        .await?
-        .flatten();
-        if value.is_some() {
-            return Ok(json!({ "key": key, "value": value }));
-        }
-    }
-    Err(ExecutionError::NotFound(json!({
-        "reason": "not_found",
-        "message": format!("XCom with key: {key} not found"),
-    })))
-}
-
 /// `LOOP_XCOM_PREFIX` (`models/dynamic_region.py:56`).
 const LOOP_XCOM_PREFIX: &str = "_airflow_loop_";
 
@@ -1524,156 +1493,6 @@ pub(crate) fn reject_reserved_xcom_key(key: &str) -> Result<(), ExecutionError> 
         ));
     }
     Ok(())
-}
-
-/// `POST /execution/xcoms/...`: the writer is the token's task instance (`_find_writer_id`).
-#[expect(clippy::too_many_arguments)]
-pub async fn set_xcom(
-    pool: &PgPool,
-    token_id: &str,
-    dag_id: &str,
-    run_id: &str,
-    task_id: &str,
-    key: &str,
-    value: &Value,
-    dag_result: bool,
-    mapped_length: Option<i32>,
-) -> Result<(), ExecutionError> {
-    reject_reserved_xcom_key(key)?;
-    if key.is_empty() {
-        return Err(ExecutionError::BadRequest(
-            "XCom key must be a non-empty string.".to_string(),
-        ));
-    }
-    let writer = sqlx::query(
-        "select id::text, region_index from task_instance where id = $1::uuid and dag_id = $2 and run_id = $3 and task_id = $4",
-    )
-    .bind(token_id)
-    .bind(dag_id)
-    .bind(run_id)
-    .bind(task_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(writer) = writer else {
-        return Err(ExecutionError::NotFound(json!({
-            "reason": "not_found",
-            "message": format!("Task Instance '{task_id}' not found in '{run_id}'"),
-        })));
-    };
-    let writer_id: String = writer.try_get("id")?;
-    sqlx::query(
-        r#"
-        insert into xcom_v2 (id, task_instance_id, key, value, "timestamp", dag_result, mapped_length)
-        values ($1, $2::uuid, $3, $4, now(), $5, $6)
-        on conflict (task_instance_id, key) do update
-           set value = excluded.value, "timestamp" = excluded."timestamp",
-               dag_result = excluded.dag_result, mapped_length = excluded.mapped_length
-        "#,
-    )
-    .bind(uuid::Uuid::now_v7())
-    .bind(&writer_id)
-    .bind(key)
-    .bind(value)
-    .bind(dag_result)
-    .bind(mapped_length)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-/// Python slice semantics for `start:stop:step`, used by the XCom sequence endpoint.
-fn py_slice(
-    values: &[Value],
-    start: Option<i64>,
-    stop: Option<i64>,
-    step: Option<i64>,
-) -> Vec<Value> {
-    let length = values.len() as i64;
-    let step = step.unwrap_or(1);
-    if step == 0 {
-        return Vec::new();
-    }
-    let normalize = |index: i64| {
-        if index < 0 {
-            length.saturating_add(index)
-        } else {
-            index
-        }
-    };
-    let (mut start, mut stop) = match step {
-        _ if step > 0 => (
-            start.map_or(0, normalize).max(0),
-            stop.map_or(length, normalize).min(length),
-        ),
-        _ => (
-            start.map_or(length - 1, normalize).min(length - 1),
-            stop.map_or(-1, normalize).max(-1),
-        ),
-    };
-    let mut out = Vec::new();
-    while (step > 0 && start < stop) || (step < 0 && start > stop) {
-        if let Some(value) = values.get(start as usize) {
-            out.push(value.clone());
-        }
-        start = start.saturating_add(step);
-        if step > 0 && start >= length {
-            break;
-        }
-        if step < 0 && start < 0 {
-            break;
-        }
-    }
-    let _ = (&mut start, &mut stop);
-    out
-}
-/// `GET /execution/xcoms/{dag_id}/{run_id}/{task_id}/{key}/slice`: a bare JSON array of values.
-#[expect(clippy::too_many_arguments)]
-pub async fn get_xcom_slice(
-    pool: &PgPool,
-    dag_id: &str,
-    run_id: &str,
-    task_id: &str,
-    key: &str,
-    start: Option<i64>,
-    stop: Option<i64>,
-    step: Option<i64>,
-    include_prior_dates: bool,
-) -> Result<Value, ExecutionError> {
-    let rows: Vec<Value> = if include_prior_dates {
-        sqlx::query_scalar(
-            r#"
-            select x.value from xcom_v2 x
-            join task_instance ti on ti.id = x.task_instance_id
-            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-            join dag_run cur on cur.dag_id = $1 and cur.run_id = $2
-            where ti.dag_id = $1 and ti.task_id = $3 and x.key = $4
-              and cur.logical_date is not null and dr.logical_date <= cur.logical_date
-            order by dr.logical_date desc, ti.region_index
-            "#,
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(key)
-        .fetch_all(pool)
-        .await?
-    } else {
-        sqlx::query_scalar(
-            r#"
-            select x.value from xcom_v2 x
-            join task_instance ti on ti.id = x.task_instance_id
-            where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and x.key = $4
-            order by ti.region_index
-            "#,
-        )
-        .bind(dag_id)
-        .bind(run_id)
-        .bind(task_id)
-        .bind(key)
-        .fetch_all(pool)
-        .await?
-    };
-    Ok(Value::Array(py_slice(&rows, start, stop, step)))
 }
 
 #[cfg(test)]
@@ -1921,44 +1740,6 @@ mod tests {
         assert_eq!(
             python_json(&json!({"host_name": "worker"})),
             r#"{"host_name": "worker"}"#
-        );
-    }
-
-    #[test]
-    fn python_slice_does_not_overflow() {
-        let values = vec![json!(1), json!(2), json!(3)];
-        assert_eq!(
-            py_slice(&values, Some(1), None, Some(i64::MAX)),
-            vec![json!(2)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(i64::MIN), None, None),
-            vec![json!(1), json!(2), json!(3)]
-        );
-    }
-
-    #[test]
-    fn python_slice_clamps_negative_bounds() {
-        let values = vec![json!(0), json!(1), json!(2)];
-        assert_eq!(
-            py_slice(&values, Some(-2), Some(10), None),
-            vec![json!(1), json!(2)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(2), Some(-10), Some(-1)),
-            vec![json!(2), json!(1), json!(0)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(1), Some(-10), Some(-1)),
-            vec![json!(1), json!(0)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(-1), Some(-3), Some(-1)),
-            vec![json!(2), json!(1)]
-        );
-        assert_eq!(
-            py_slice(&values, Some(-100), None, Some(-1)),
-            Vec::<Value>::new()
         );
     }
 
