@@ -565,19 +565,23 @@ impl Triggerer {
             .bind(self.job_id)
             .fetch_one(self.pool)
             .await?;
-        let mut remaining = self.config.capacity - count;
-        if remaining <= 0 {
+        let capacity = self.config.capacity - count;
+        if capacity <= 0 {
             return Ok(());
         }
+        let mut assigned_total = 0;
         for source in [Assignment::Callback, Assignment::Task, Assignment::Asset] {
-            remaining = remaining.min(self.config.max_trigger_to_select_per_loop);
+            // Each pass is capped so one triggerer cannot drain every trigger and starve the
+            // others; the capacity left shrinks with what earlier passes took.
+            let remaining = capacity - assigned_total;
             if remaining <= 0 {
                 break;
             }
+            let limit = remaining.min(self.config.max_trigger_to_select_per_loop);
             let assigned = sqlx::query(sqlx::AssertSqlSafe(source.sql()))
                 .bind(self.job_id)
                 .bind(self.config.health_check_threshold_secs)
-                .bind(remaining)
+                .bind(limit)
                 .bind(
                     self.config
                         .queues
@@ -589,7 +593,7 @@ impl Triggerer {
                 .execute(self.pool)
                 .await?
                 .rows_affected() as i64;
-            remaining -= assigned;
+            assigned_total += assigned;
         }
         Ok(())
     }
@@ -1520,12 +1524,12 @@ async fn dispatch_event(
     }
 }
 
-/// Task retries from the serialized task, or `None` when the DAG version is unknown.
-async fn task_retries(
+/// The serialized task of this Dag version, or `None` when the version is unknown.
+async fn serialized_task(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     dag_version_id: Option<&str>,
     task_id: &str,
-) -> Result<Option<i64>, sqlx::Error> {
+) -> Result<Option<Value>, sqlx::Error> {
     let Some(version) = dag_version_id else {
         return Ok(None);
     };
@@ -1539,18 +1543,24 @@ async fn task_retries(
         data.pointer("/dag/tasks")?
             .as_array()?
             .iter()
-            .find(|task| task.get("task_id").and_then(Value::as_str) == Some(task_id))?
-            .get("retries")?
-            .as_i64()
+            .find(|task| task.get("task_id").and_then(Value::as_str) == Some(task_id))
+            .cloned()
     }))
+}
+
+fn task_retries(task: Option<&Value>) -> Option<i64> {
+    task?.get("retries")?.as_i64()
 }
 
 /// `TaskInstance.is_eligible_to_retry` (`models/taskinstance.py:2884-2897`): without a loaded
 /// task, guess from `max_tries`; otherwise the task needs retries and tries left.
 async fn eligible_to_retry(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, ti: &EventTi) -> bool {
-    match task_retries(tx, ti.dag_version_id.as_deref(), &ti.task_id).await {
-        Ok(Some(retries)) => retries > 0 && ti.try_number <= ti.max_tries,
-        _ => ti.try_number <= ti.max_tries,
+    match serialized_task(tx, ti.dag_version_id.as_deref(), &ti.task_id).await {
+        Ok(task) => match task_retries(task.as_ref()) {
+            Some(retries) => retries > 0 && ti.try_number <= ti.max_tries,
+            None => ti.try_number <= ti.max_tries,
+        },
+        Err(_) => ti.try_number <= ti.max_tries,
     }
 }
 
@@ -1671,7 +1681,20 @@ async fn finish_task(pool: &PgPool, trigger_id: i32, task_state: &str, xcoms: &V
         };
         let should_retry = state == "failed" && eligible_to_retry(&mut tx, &ti).await;
         let callback_type = if should_retry { "up_for_retry" } else { state };
-        if matches!(callback_type, "success" | "failed" | "up_for_retry") {
+        // A success callback is only requested when the task has one; a Dag that cannot be
+        // loaded keeps the request (`models/trigger.py:756-775`).
+        let needs_callback = if callback_type == "success" {
+            match serialized_task(&mut tx, ti.dag_version_id.as_deref(), &ti.task_id).await {
+                Ok(Some(task)) => task
+                    .get("has_on_success_callback")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                _ => true,
+            }
+        } else {
+            true
+        };
+        if needs_callback && matches!(callback_type, "success" | "failed" | "up_for_retry") {
             submit_callback(&mut tx, &ti, callback_type).await;
         }
         if should_retry {
