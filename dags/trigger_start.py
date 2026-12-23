@@ -1,7 +1,8 @@
 """start_from_trigger fixture: the scheduler creates the trigger; the triggerer renders it.
 
-The harness flips ``START_FROM_TRIGGER`` after a run is created, so the run stays on the old
-Dag version while the triggerer must resolve the latest one (an unversioned bundle).
+The harness flips ``VERSION_TAG`` after a run is created, so the run stays on the old Dag
+version while the triggerer must resolve the latest one (an unversioned bundle): the rendered
+marker carries the latest tag, never the run's.
 """
 
 from __future__ import annotations
@@ -12,7 +13,8 @@ from airflow.sdk import DAG
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.triggers.base import StartTriggerArgs
 
-START_FROM_TRIGGER = False
+START_FROM_TRIGGER = True
+VERSION_TAG = "A"
 
 
 class StartTriggerOperator(BaseOperator):
@@ -25,7 +27,7 @@ class StartTriggerOperator(BaseOperator):
     value = ""
     start_trigger_args = StartTriggerArgs(
         trigger_cls="trigger_fixtures.TemplatedTrigger",
-        trigger_kwargs={"value": "tpl-{{ ti.task_id }}"},
+        trigger_kwargs={"value": "tpl-{{ params.tag }}"},
         next_method="execute_complete",
     )
 
@@ -41,6 +43,7 @@ with DAG(
     schedule=None,
     start_date=datetime(2026, 1, 1),
     catchup=False,
+    params={"tag": VERSION_TAG},
     tags=["harness"],
 ) as dag:
     template = StartTriggerOperator(task_id="template")

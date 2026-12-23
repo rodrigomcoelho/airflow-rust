@@ -147,7 +147,9 @@ printf 'sdk: variable=%s async=%s connection=%s init=%s thread=%s\n' \
 
 # start_from_trigger: the triggerer renders the trigger's template from the runtime task built
 # from the LATEST Dag version, even though the run was created on the older one. The DAG is
-# paused so the scheduler cannot create the trigger before the edit is stored.
+# paused so the scheduler cannot create the trigger before the edit is stored; the flag stays
+# on in both versions (the scheduler may still hold the old Dag), so only the rendered tag
+# can differ.
 version_before=$(psql_q "select coalesce(max(version_number), 0) from dag_version where dag_id = 'trigger_start'")
 api -X PATCH -d '{"is_paused": true}' "$BASE/api/v2/dags/trigger_start" > /dev/null
 trigger_run_start
@@ -158,7 +160,7 @@ trap 'if [ -f .trigger_start.py.bak ]; then mv -f .trigger_start.py.bak dags/tri
 # Atomic flip: a worker parsing the file while it is briefly missing reschedules the
 # resumed task and loses its next_method, so it then runs execute() instead of
 # execute_complete.
-sed 's/START_FROM_TRIGGER = False/START_FROM_TRIGGER = True/' dags/trigger_start.py > .trigger_start.py.new
+sed 's/VERSION_TAG = "A"/VERSION_TAG = "B"/' dags/trigger_start.py > .trigger_start.py.new
 cp dags/trigger_start.py .trigger_start.py.bak
 mv .trigger_start.py.new dags/trigger_start.py
 for _ in $(seq 1 90); do
@@ -168,19 +170,18 @@ for _ in $(seq 1 90); do
 done
 [ "$version_now" -gt "$version_before" ] || { echo "no new Dag version after the flip" >&2; exit 1; }
 api -X PATCH -d '{"is_paused": false}' "$BASE/api/v2/dags/trigger_start" > /dev/null
-# The run was created on the version without start_from_trigger and the latest one has it, so
-# a deferred task with a rendered template means the triggerer read the LATEST version; the raw
-# template would mean it read the run's pinned one.
+# The run was created on tag A and the latest version has tag B: the triggerer read the LATEST
+# version if the marker says B, and the run's pinned version if it says A.
 for _ in $(seq 1 120); do
-  has template-value-tpl-template && break
-  has 'template-value-tpl-{{ ti.task_id }}' && break
+  has template-value-tpl-B && break
+  has template-value-tpl-A && break
   sleep 1
 done
-printf 'start-from-trigger: rendered=%s raw=%s\n' \
-  "$(yes_no has template-value-tpl-template)" \
-  "$(yes_no has 'template-value-tpl-{{ ti.task_id }}')"
-[ "$(yes_no has template-value-tpl-template)" = "yes" ]
-[ "$(yes_no has 'template-value-tpl-{{ ti.task_id }}')" = "no" ]
+printf 'start-from-trigger: latest=%s run=%s\n' \
+  "$(yes_no has template-value-tpl-B)" \
+  "$(yes_no has template-value-tpl-A)"
+[ "$(yes_no has template-value-tpl-B)" = "yes" ]
+[ "$(yes_no has template-value-tpl-A)" = "no" ]
 trap - EXIT
 mv .trigger_start.py.bak dags/trigger_start.py
 wait_ti_state_in trigger_start template success 120
