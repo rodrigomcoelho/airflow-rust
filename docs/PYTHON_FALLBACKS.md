@@ -215,7 +215,10 @@ a duplicate dag_id keeps the next run of the file written last) and written in o
 statement with the rows locked in `dag_id` order. A file's tags, import errors and DAG warnings
 are written inside that same transaction with set-based statements (`sync_tags_many`,
 `import_errors`, `replace_warnings`) instead of two implicit transactions per DAG on the pool
-after the commit. Each file still runs in its own `fork()` child with its own
+after the commit. A failure in those side writes is a known difference from 3.4.1: the reference
+runs `_update_import_errors` and `_update_dag_warnings` after its retry block, each with its own
+try/except and a log line, so the file keeps its Dags when only the warnings fail; here the whole
+file is rolled back, logged as `writing <file> failed`, and parsed again in the next round. Each file still runs in its own `fork()` child with its own
 `dag_file_processor_timeout` (a timed-out child is killed and its file keeps the reference
 `DagBag import timeout` import error), one transaction per file, warm-pool recycling, and the
 manifest `--out-dir` mode remains for standalone callers.
