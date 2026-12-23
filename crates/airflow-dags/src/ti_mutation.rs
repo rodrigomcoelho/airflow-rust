@@ -489,8 +489,9 @@ impl ChildIo {
         let mut line = String::new();
         match self.stdout.read_line(&mut line).await {
             Ok(0) => Err("the hook child exited without an answer".to_string()),
-            Ok(_) => serde_json::from_str(&line)
-                .map_err(|error| format!("hook child protocol: {error}")),
+            Ok(_) => {
+                serde_json::from_str(&line).map_err(|error| format!("hook child protocol: {error}"))
+            }
             Err(error) => Err(format!("reading the hook child: {error}")),
         }
     }
@@ -581,7 +582,10 @@ impl State {
 
     fn document_for(&mut self, dag: &DagDocument<'_>) -> Value {
         let hash = document_hash(dag.data);
-        let position = self.sent.iter().position(|(version, _)| version == dag.version_id);
+        let position = self
+            .sent
+            .iter()
+            .position(|(version, _)| version == dag.version_id);
         if let Some(index) = position
             && self.sent[index].1 == hash
         {
@@ -592,7 +596,8 @@ impl State {
         if let Some(index) = position {
             self.sent.remove(index);
         }
-        self.sent.push_back((dag.version_id.to_string(), hash.clone()));
+        self.sent
+            .push_back((dag.version_id.to_string(), hash.clone()));
         while self.sent.len() > DAG_CACHE_LIMIT {
             self.sent.pop_front();
         }
@@ -665,9 +670,7 @@ impl HookClient {
                 }
                 Err(_) => {
                     state.kill().await;
-                    return Err(ConnectError::Failed(
-                        "the hook probe timed out".to_string(),
-                    ));
+                    return Err(ConnectError::Failed("the hook probe timed out".to_string()));
                 }
             }
         }
@@ -737,7 +740,10 @@ impl HookClient {
             "run": run,
             "tis": tis.iter().map(TiPayload::to_json).collect::<Vec<_>>(),
         });
-        let answer = state.request(&request).await.map_err(MutationError::Failed)?;
+        let answer = state
+            .request(&request)
+            .await
+            .map_err(MutationError::Failed)?;
         parse_answer(&answer, tis)
     }
 }
@@ -930,7 +936,10 @@ for line in sys.stdin:
         }
     }
 
-    async fn mutate_one(client: &HookClient, task_id: &str) -> Result<Vec<MutationResult>, MutationError> {
+    async fn mutate_one(
+        client: &HookClient,
+        task_id: &str,
+    ) -> Result<Vec<MutationResult>, MutationError> {
         let data = document("v");
         let dag = DagDocument {
             version_id: "v",
@@ -943,7 +952,10 @@ for line in sys.stdin:
 
     #[test]
     fn bytea_is_the_postgres_hex_form() {
-        assert_eq!(bytea(&[0x80, 0x05, 0x7d]), Value::String("\\x80057d".into()));
+        assert_eq!(
+            bytea(&[0x80, 0x05, 0x7d]),
+            Value::String("\\x80057d".into())
+        );
         assert_eq!(bytea(&[]), Value::String("\\x".into()));
     }
 
@@ -985,14 +997,48 @@ for line in sys.stdin:
         );
         // Every column of the table, so the merged update never nulls one by omission.
         let columns = [
-            "id", "task_id", "dag_id", "run_id", "region_index", "region_id", "start_date",
-            "end_date", "duration", "state", "try_number", "max_tries", "working_set",
-            "archived_reason", "hostname", "unixname", "pool", "pool_slots", "queue",
-            "priority_weight", "operator", "custom_operator_name", "is_stub", "queued_dttm",
-            "scheduled_dttm", "queued_by_job_id", "last_heartbeat_at", "pid", "executor",
-            "executor_config", "updated_at", "rendered_map_index", "context_carrier",
-            "external_executor_id", "trigger_id", "trigger_timeout", "next_method", "next_kwargs",
-            "task_display_name", "dag_version_id", "retry_delay_override", "retry_reason",
+            "id",
+            "task_id",
+            "dag_id",
+            "run_id",
+            "region_index",
+            "region_id",
+            "start_date",
+            "end_date",
+            "duration",
+            "state",
+            "try_number",
+            "max_tries",
+            "working_set",
+            "archived_reason",
+            "hostname",
+            "unixname",
+            "pool",
+            "pool_slots",
+            "queue",
+            "priority_weight",
+            "operator",
+            "custom_operator_name",
+            "is_stub",
+            "queued_dttm",
+            "scheduled_dttm",
+            "queued_by_job_id",
+            "last_heartbeat_at",
+            "pid",
+            "executor",
+            "executor_config",
+            "updated_at",
+            "rendered_map_index",
+            "context_carrier",
+            "external_executor_id",
+            "trigger_id",
+            "trigger_timeout",
+            "next_method",
+            "next_kwargs",
+            "task_display_name",
+            "dag_version_id",
+            "retry_delay_override",
+            "retry_reason",
             "retry_at",
         ];
         let row = row.as_object().expect("object");
@@ -1003,7 +1049,10 @@ for line in sys.stdin:
         assert_eq!(row["try_number"], json!(0));
         assert_eq!(row["working_set"], json!(true));
         assert_eq!(row["priority_weight"], json!(3));
-        assert_eq!(row["context_carrier"], json!({"__var": {"traceparent": "x"}, "__type": "dict"}));
+        assert_eq!(
+            row["context_carrier"],
+            json!({"__var": {"traceparent": "x"}, "__type": "dict"})
+        );
     }
 
     #[tokio::test]
@@ -1047,7 +1096,9 @@ for line in sys.stdin:
         .await;
         assert!(dropped.is_err(), "the slow call was not dropped");
         // The stale answer of the killed child must never be read as the answer of this call.
-        let rows = mutate_one(&client, "t").await.expect("a good call after a drop");
+        let rows = mutate_one(&client, "t")
+            .await
+            .expect("a good call after a drop");
         assert_eq!(rows[0].id, ti("t", 1).id);
     }
 
