@@ -864,7 +864,7 @@ async fn load_original_regions(
 
 /// Single-slot form of [`ensure_original_regions`], for a caller that already holds the run row
 /// lock (clear, or a run being created).
-pub(crate) async fn ensure_original_region(
+pub async fn ensure_original_region(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,

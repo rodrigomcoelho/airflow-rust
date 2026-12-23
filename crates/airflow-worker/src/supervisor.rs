@@ -43,8 +43,10 @@ pub struct SupervisorConfig {
 pub enum TaskRunError {
     /// The task never reached the server: restore the message so it can run again.
     Requeue(String),
-    /// The attempt is owned by the server (or already ran): acknowledge and discard.
+    /// The attempt ended badly: acknowledge and record the failure.
     Ack(String),
+    /// Celery's `Ignore`: the attempt is already owned elsewhere, so store nothing.
+    Ignore(String),
 }
 
 impl TaskRunError {
@@ -56,9 +58,13 @@ impl TaskRunError {
         Self::Ack(message.into())
     }
 
+    fn ignore(message: impl Into<String>) -> Self {
+        Self::Ignore(message.into())
+    }
+
     pub fn message(&self) -> &str {
         match self {
-            Self::Requeue(message) | Self::Ack(message) => message,
+            Self::Requeue(message) | Self::Ack(message) | Self::Ignore(message) => message,
         }
     }
 }
@@ -205,7 +211,13 @@ impl WorkerRuntime {
         self.zygote.shutdown();
     }
 
-    pub fn run_task(&self, workload: &Value) -> Result<i32, TaskRunError> {
+    /// `on_started` runs once the server accepted `/run`, before the task child starts: the
+    /// Celery STARTED result must not exist for a delivery the server rejected.
+    pub fn run_task(
+        &self,
+        workload: &Value,
+        on_started: &mut dyn FnMut(u32),
+    ) -> Result<i32, TaskRunError> {
         let ti = workload
             .get("ti")
             .cloned()
@@ -344,6 +356,7 @@ impl WorkerRuntime {
         let mut start_rejected_as_cleared = false;
         match run_response {
             Ok(response) if response.success() => {
+                on_started(pid);
                 let context = if response.body.is_empty() {
                     json!({})
                 } else {
@@ -410,7 +423,7 @@ impl WorkerRuntime {
                             guard.disarm();
                         }
                         // Celery's `Ignore`: the attempt is already owned elsewhere.
-                        return Err(TaskRunError::ack(format!(
+                        return Err(TaskRunError::ignore(format!(
                             "Task instance {} is already running",
                             shared.ti_id
                         )));

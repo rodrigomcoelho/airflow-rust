@@ -11,7 +11,16 @@ from datetime import timedelta
 import pendulum
 
 from airflow.providers.standard.operators.bash import BashOperator
-from airflow.sdk import DAG, Asset, AssetAlias, AssetOrTimeSchedule, CronTriggerTimetable
+from airflow.sdk import (
+    DAG,
+    Asset,
+    AssetAlias,
+    AssetOrTimeSchedule,
+    CronPartitionTimetable,
+    CronTriggerTimetable,
+    PartitionedAssetTimetable,
+    StartOfDayMapper,
+)
 from airflow.timetables.assets import AssetAndTimeSchedule
 
 START = pendulum.datetime(2026, 1, 1, tz="UTC")
@@ -57,6 +66,18 @@ sc4_or_time = make(
 sc4_limit = make("sc4_limit", [limit], max_active_runs=1)
 sc4_paused = make("sc4_paused", [paused])
 sc4_stale = make("sc4_stale", [stale, stale_other])
+part = Asset("s3://sc4/part")
+sc4_partitioned = make(
+    "sc4_partitioned",
+    PartitionedAssetTimetable(
+        assets=part,
+        partition_mapper_config={part: StartOfDayMapper()},
+    ),
+)
+# A partition-aware time Dag: its scheduled run carries a partition key and date.
+sc4_partition_time = make(
+    "sc4_partition_time", CronPartitionTimetable("0 0 * * *", timezone="UTC")
+)
 sc4_conflict_a = make("sc4_conflict_a", [conflict_1])
 sc4_conflict_b = make("sc4_conflict_b", [conflict_2])
 # Time-based Dags for the `exceeds_max_non_backfill` refresh: after their first run finishes

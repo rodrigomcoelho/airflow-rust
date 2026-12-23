@@ -36,6 +36,64 @@ fn rejected(reason: &str, message: String) -> ExecutionError {
     ExecutionError::Refused(json!({ "reason": reason, "message": message }))
 }
 
+/// `FORBIDDEN_XCOM_KEYS` (`airflow._shared.serialization`): the serde envelope keys.
+const RESERVED_KEYS: [&str; 8] = [
+    "__cache__",
+    "__classname__",
+    "__data__",
+    "__id__",
+    "__source",
+    "__type",
+    "__var",
+    "__version__",
+];
+
+/// `find_reserved_keys` (`core_api/datamodels/common.py:39-84`): the first mapping holding a
+/// reserved key, depth first and in insertion order; string values are not decoded.
+fn find_reserved_keys(value: &Value, root: &str) -> Option<(String, Vec<String>)> {
+    match value {
+        Value::Object(mapping) => {
+            let mut found: Vec<String> = RESERVED_KEYS
+                .iter()
+                .filter(|key| mapping.contains_key(**key))
+                .map(|key| (*key).to_string())
+                .collect();
+            if !found.is_empty() {
+                found.sort();
+                return Some((root.to_string(), found));
+            }
+            mapping
+                .iter()
+                .find_map(|(key, item)| find_reserved_keys(item, &format!("{root}.{key}")))
+        }
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(index, item)| find_reserved_keys(item, &format!("{root}[{index}]"))),
+        _ => None,
+    }
+}
+
+/// `TriggerDAGRunPayload._check_reserved_keys` (`execution_api/datamodels/dagrun.py:33-41`):
+/// a conf holding a serialization envelope key is a pydantic `value_error`, so 422.
+fn check_conf_reserved_keys(conf: &Value) -> Result<(), ExecutionError> {
+    let Some((path, keys)) = find_reserved_keys(conf, "conf") else {
+        return Ok(());
+    };
+    let message = format!(
+        "{path} contains reserved serialization keys: {}. These keys are reserved for internal use.",
+        keys.join(", ")
+    );
+    Err(ExecutionError::InvalidPayload(json!([{
+        "type": "value_error",
+        "loc": ["body", "conf"],
+        "msg": format!("Value error, {message}"),
+        "input": conf,
+        // FastAPI encodes pydantic's ctx: the ValueError object becomes an empty object.
+        "ctx": {"error": {}},
+    }])))
+}
+
 /// `DagRun.validate_run_id` for a non-manual run: no `..`, and either the timestamp form or
 /// `[scheduler] allowed_run_id_pattern` (`models/dagrun.py:519-532`).
 fn validate_run_id(run_id: &str) -> Result<(), String> {
@@ -97,9 +155,13 @@ pub async fn trigger(
     payload: &TriggerPayload,
     parent_ti_id: Option<&str>,
 ) -> Result<(), ExecutionError> {
+    if let Some(conf) = &payload.conf {
+        check_conf_reserved_keys(conf)?;
+    }
     let dag = sqlx::query(
         r#"
-        select is_stale, has_import_errors, allowed_run_types, bundle_version
+        select is_stale, has_import_errors, allowed_run_types, bundle_version,
+               timetable_partitioned
           from dag
          where dag_id = $1 and not is_stale
          limit 1
@@ -156,12 +218,20 @@ pub async fn trigger(
 
     validate_run_id(run_id).map_err(|message| rejected("value_error", message))?;
 
+    // The timetable object decides (`Dag.validate_partition_key`,
+    // `serialization/definitions/dag.py:582-610`); the `dag` column is its denormalized
+    // `partitioned` flag and still knows custom timetables this port cannot decode.
+    let timetable = airflow_timetable::from_serialized(&serialized["timetable"]).ok();
+    let partitioned = dag
+        .try_get::<Option<bool>, _>("timetable_partitioned")?
+        .unwrap_or(false)
+        || timetable.as_ref().is_some_and(|t| t.partitioned());
+    let partitioned_at_runtime = timetable
+        .as_ref()
+        .is_some_and(|t| t.partitioned_at_runtime());
+    let mut partition_date = None;
     if let Some(partition_key) = &payload.partition_key {
-        let partitioned = serialized
-            .get("timetable_partitioned")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !partitioned {
+        if !partitioned && !partitioned_at_runtime {
             return Err(rejected(
                 "not_partitioned",
                 format!(
@@ -183,6 +253,38 @@ pub async fn trigger(
                     partition_key.chars().count()
                 ),
             ));
+        }
+        let Some(timetable) = timetable.as_ref() else {
+            // A custom timetable is user code; without the Python proxy there is nothing to
+            // run its validation, and accepting the key silently would drop partition_date.
+            return Err(ExecutionError::NotPorted(format!(
+                "Dag '{dag_id}' uses a timetable this server does not implement; \
+                 partition_key cannot be validated"
+            )));
+        };
+        if matches!(
+            timetable,
+            airflow_timetable::Timetable::Never { partitioned: true }
+        ) {
+            // The partition date of a partitioned asset timetable comes from its mappers
+            // (`timetables/simple.py:402-440`), which live in airflow-assets.
+            match airflow_assets::events::partition_date(&serialized["timetable"], partition_key) {
+                Ok(date) => partition_date = date,
+                Err(airflow_assets::events::PartitionDateError::InvalidKey(message)) => {
+                    return Err(rejected("invalid_partition_key", message));
+                }
+                Err(airflow_assets::events::PartitionDateError::Unsupported(message)) => {
+                    return Err(ExecutionError::NotPorted(message));
+                }
+            }
+        } else {
+            match timetable.resolve_partition_date(Some(partition_key)) {
+                Ok(date) => partition_date = date,
+                Err(airflow_timetable::TimetableError::InvalidPartitionKey(message)) => {
+                    return Err(rejected("invalid_partition_key", message));
+                }
+                Err(err) => return Err(ExecutionError::NotPorted(err.to_string())),
+            }
         }
     }
 
@@ -207,7 +309,8 @@ pub async fn trigger(
 
     let run_after = payload.run_after.unwrap_or_else(Utc::now);
     let interval = payload.logical_date.map(|_| {
-        airflow_timetable::from_serialized(&serialized["timetable"])
+        timetable
+            .as_ref()
             .map(|timetable| timetable.infer_manual_data_interval(run_after))
             .unwrap_or((run_after, run_after))
     });
@@ -238,10 +341,10 @@ pub async fn trigger(
             dag_id, queued_at, logical_date, state, run_id, run_type, triggered_by,
             triggering_user_name, conf, data_interval_start, data_interval_end, run_after,
             created_at, updated_at, clear_number, bundle_version, context_carrier,
-            created_dag_version_id, partition_key, log_template_id
+            created_dag_version_id, partition_key, partition_date, log_template_id
         ) values (
             $1, now(), $2, 'queued', $3, 'operator_triggered', 'OPERATOR', $4, $5, $6, $7, $8,
-            now(), now(), 0, $9, $10, $12::uuid, $11, (select coalesce(max(id), 0) from log_template)
+            now(), now(), 0, $9, $10, $12::uuid, $11, $13, (select coalesce(max(id), 0) from log_template)
         )
         returning id
         "#,
@@ -258,6 +361,7 @@ pub async fn trigger(
     .bind(json!({ "__var": carrier, "__type": "dict" }))
     .bind(&payload.partition_key)
     .bind(&version_id)
+    .bind(partition_date)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -314,5 +418,27 @@ mod tests {
     #[test]
     fn conf_defaults_to_an_empty_object() {
         assert_eq!(conf_or_empty(None), json!({}));
+    }
+
+    #[test]
+    fn reserved_conf_keys_are_rejected_like_the_reference() {
+        let err = check_conf_reserved_keys(&json!({"__var": 1})).expect_err("reserved");
+        assert_eq!(err.status(), 422);
+        assert_eq!(
+            err.body(),
+            r#"{"detail":[{"type":"value_error","loc":["body","conf"],"msg":"Value error, conf contains reserved serialization keys: __var. These keys are reserved for internal use.","input":{"__var":1},"ctx":{"error":{}}}]}"#
+        );
+        // Nested mappings and lists carry their path; several keys are sorted.
+        let err = check_conf_reserved_keys(&json!({"a": [{"__type": 1, "__var": 2}]}))
+            .expect_err("nested");
+        assert!(
+            err.body()
+                .contains("conf.a[0] contains reserved serialization keys: __type, __var."),
+            "{}",
+            err.body()
+        );
+        // Strings are not decoded into containers.
+        assert!(check_conf_reserved_keys(&json!({"a": "{\"__var\": 1}"})).is_ok());
+        assert!(check_conf_reserved_keys(&json!({"a": {"b": 1}})).is_ok());
     }
 }

@@ -13,6 +13,7 @@
 #![deny(unsafe_code)]
 
 pub mod port;
+pub mod strptime;
 
 pub use port::{
     RunInfo, TimeRestriction, Timetable, TimetableError, expand_preset, from_serialized,

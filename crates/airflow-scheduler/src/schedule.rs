@@ -849,12 +849,29 @@ impl Scheduler {
             };
             let verdict = airflow_readiness::is_ready(&ti, &upstream);
             match verdict {
-                airflow_readiness::Ready::Ready if scheduleable => outcome.ready.push(ReadyTi {
-                    id: id.clone(),
-                    task_id: task_id.clone(),
-                    old_state: old_state.clone(),
-                    action: ReadyAction::Schedule,
-                }),
+                airflow_readiness::Ready::Ready if scheduleable => {
+                    // `_expand_mapped_task_if_needed`: a placeholder that became ready is
+                    // resolved before it could be executed as map index -1.
+                    let expansion = match facts.mapped.get(task_id) {
+                        Some(mapped) if *region < 0 => Some(
+                            crate::mapped::expand_placeholder(
+                                tx, dag_id, run_id, task_id, id, mapped, facts,
+                            )
+                            .await?,
+                        ),
+                        _ => None,
+                    };
+                    match expansion {
+                        Some(crate::mapped::Expanded::Happened) => outcome.changed = true,
+                        Some(crate::mapped::Expanded::Deferred) => {}
+                        None => outcome.ready.push(ReadyTi {
+                            id: id.clone(),
+                            task_id: task_id.clone(),
+                            old_state: old_state.clone(),
+                            action: ReadyAction::Schedule,
+                        }),
+                    }
+                }
                 airflow_readiness::Ready::UpstreamFailed if scheduleable => {
                     outcome.changed = true;
                     outcome.ready.push(ReadyTi {
@@ -1484,6 +1501,7 @@ mod tests {
             last_heartbeat_check: Mutex::new(None),
             last_orphanage: Mutex::new(None),
             warned_asset_timetables: Mutex::new(HashSet::new()),
+            partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
@@ -1655,6 +1673,7 @@ mod tests {
             last_heartbeat_check: Mutex::new(None),
             last_orphanage: Mutex::new(None),
             warned_asset_timetables: Mutex::new(HashSet::new()),
+            partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
