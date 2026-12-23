@@ -367,6 +367,7 @@ step "dagproc/serialized" sh harness/dagproc/serialized.sh
 step "dags/manual-interval" sh harness/dags/manual-interval.sh
 step "canary" canary_diff
 step "execution/canary" execution_canary
+step "execution/access-rule" sh harness/execution/access-rule.sh
 step "execution/secrets" sh harness/execution/secrets.sh
 step "execution/version-kwargs" sh harness/execution/version-kwargs.sh
 step "execution/resume" sh harness/execution/resume.sh
@@ -436,6 +437,7 @@ step "worker/bridge" sh harness/worker/bridge.sh
 step "worker/secrets" sh harness/worker/secrets.sh
 step "worker/hardening" sh harness/worker/hardening.sh
 step "worker/queues" sh harness/worker/queues.sh
+step "worker/late_ack" sh harness/worker/late_ack.sh
 step "worker/warm_shutdown" sh harness/worker/warm_shutdown.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary

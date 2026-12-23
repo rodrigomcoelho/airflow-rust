@@ -65,12 +65,33 @@ fn parse_ti_id(id: &str) -> Result<uuid::Uuid, ExecutionError> {
 
 /// `_require_live_attempt` (`security.py:281-303`): a mutation from an archived attempt is 410, a
 /// mutation from an id nobody ever issued is 404. Both carry the not_found reason pair.
-async fn live_attempt(pool: &PgPool, ti_id: uuid::Uuid) -> Result<(), ExecutionError> {
+///
+/// `allow_callback` is the reference's `"task_instance_id" not in path_params`: a callback child
+/// exchanges its callback token for an execution token whose subject is the `callback` row id, so
+/// routes without a task instance in the path accept it.
+pub(crate) async fn live_attempt(
+    pool: &PgPool,
+    subject: &str,
+    allow_callback: bool,
+) -> Result<(), ExecutionError> {
+    let Ok(id) = uuid::Uuid::parse_str(subject) else {
+        return Err(ti_not_found());
+    };
     let row = sqlx::query("select working_set from task_instance where id = $1")
-        .bind(ti_id)
+        .bind(id)
         .fetch_optional(pool)
         .await?;
     let Some(row) = row else {
+        if allow_callback {
+            let callback: bool =
+                sqlx::query_scalar("select exists(select 1 from callback where id = $1)")
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await?;
+            if callback {
+                return Ok(());
+            }
+        }
         return Err(ti_not_found());
     };
     match row.try_get::<Option<bool>, _>("working_set")? {
@@ -88,7 +109,6 @@ pub async fn skip_downstream(
     payload: &SkipDownstreamPayload,
 ) -> Result<(), ExecutionError> {
     let ti_id = parse_ti_id(id)?;
-    live_attempt(pool, ti_id).await?;
     let row = sqlx::query(
         "select dag_id, run_id, task_id, dag_version_id, region_id, region_index \
          from task_instance where id = $1 and working_set is true",
@@ -184,7 +204,6 @@ pub async fn rendered_map_index(
         ));
     }
     let ti_id = parse_ti_id(id)?;
-    live_attempt(pool, ti_id).await?;
     let updated = sqlx::query("update task_instance set rendered_map_index = $2 where id = $1")
         .bind(ti_id)
         .bind(index)

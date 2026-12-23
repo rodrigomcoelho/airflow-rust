@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod bridge;
+pub mod broker;
 pub mod log;
 pub mod mask;
 pub mod msgpack;
