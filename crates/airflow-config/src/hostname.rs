@@ -162,25 +162,22 @@ fn python_callable(path: &str) -> Result<String, String> {
     let marker = "__hostname_callable__";
     let code = format!(
         "import importlib, sys\n\
+         sys.path.extend(sys.argv[1:])\n\
          value = getattr(importlib.import_module({module:?}), {attribute:?})()\n\
          sys.stdout.write({marker:?} + str(value) + \"\\n\")\n"
     );
-    // `settings.prepare_syspath_for_config_and_plugins`: a callable usually lives in the
-    // Airflow config folder or in the plugins folder.
-    let mut paths = vec![std::path::PathBuf::from(crate::airflow_home()).join("config")];
-    if let Some(plugins) = crate::get("core", "plugins_folder") {
-        paths.push(std::path::PathBuf::from(plugins));
-    }
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PYTHONPATH").unwrap_or_default(),
-    ));
-    let pythonpath = std::env::join_paths(paths).map_err(|_| unloadable(path))?;
-    let output = std::process::Command::new(python())
+    // `settings.prepare_syspath_for_config_and_plugins` APPENDS the Airflow config folder and
+    // the plugins folder to sys.path. Prepending them (for instance through PYTHONPATH) would
+    // let a plugin such as secrets.py shadow the standard module.
+    let mut command = std::process::Command::new(python());
+    command
         .arg("-c")
         .arg(code)
-        .env("PYTHONPATH", pythonpath)
-        .output()
-        .map_err(|_| unloadable(path))?;
+        .arg(std::path::PathBuf::from(crate::airflow_home()).join("config"));
+    if let Some(plugins) = crate::get("core", "plugins_folder") {
+        command.arg(plugins);
+    }
+    let output = command.output().map_err(|_| unloadable(path))?;
     if !output.status.success() {
         eprintln!(
             "airflow-config: hostname_callable {path}: {}",
@@ -231,6 +228,25 @@ mod tests {
         assert!(!name.is_empty());
         let error = python_callable("no.such.module").expect_err("broken callable");
         assert!(error.contains("The object could not be loaded"), "{error}");
+    }
+
+    /// A plugin that shadows a standard module must not win: the folders are appended.
+    #[test]
+    fn the_plugins_folder_is_appended_after_the_standard_library() {
+        let dir = std::env::temp_dir().join(format!("aft-plugins-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("secrets.py"), "").expect("shadow");
+        std::fs::write(
+            dir.join("probe.py"),
+            "def value():\n    import secrets\n    return \"ok\" if hasattr(secrets, \"token_hex\") else \"shadowed\"\n",
+        )
+        .expect("probe");
+        // SAFETY: no other test depends on this variable's value.
+        unsafe { std::env::set_var("AIRFLOW__CORE__PLUGINS_FOLDER", &dir) };
+        let value = python_callable("probe.value");
+        unsafe { std::env::remove_var("AIRFLOW__CORE__PLUGINS_FOLDER") };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(value.expect("callable"), "ok");
     }
 
     /// The three built-in names against the reference in the same process environment (same
