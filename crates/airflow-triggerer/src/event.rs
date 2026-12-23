@@ -282,6 +282,34 @@ mod tests {
     }
 
     #[test]
+    fn task_end_events_carry_their_xcoms() {
+        let line = json!({
+            "type": "event",
+            "id": 3,
+            "mro": [
+                "airflow.triggers.base.TaskSuccessEvent",
+                "airflow.triggers.base.BaseTaskEndEvent",
+            ],
+            "payload": "success",
+            "state": "success",
+            "xcoms": {"return_value": {"n": 1}},
+        })
+        .to_string();
+        assert_eq!(
+            parse_runner_frame(&line),
+            Some(RunnerFrame::Event {
+                id: 3,
+                payload: EventPayload::TaskEnd {
+                    state: "success".to_string(),
+                    xcoms: json!({"return_value": {"n": 1}}),
+                },
+                legacy: None,
+                legacy_error: None,
+            })
+        );
+    }
+
+    #[test]
     fn task_end_state_mapping_accepts_enum_states_and_falls_back_to_failed() {
         assert_eq!(task_end_state("success"), "success");
         assert_eq!(task_end_state("failed"), "failed");
