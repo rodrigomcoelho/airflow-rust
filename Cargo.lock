@@ -97,6 +97,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "uuid",
 ]
 
 [[package]]
@@ -258,6 +259,7 @@ dependencies = [
 name = "airflow-execution"
 version = "0.2.0"
 dependencies = [
+ "airflow-assets",
  "airflow-auth",
  "airflow-config",
  "airflow-conn",

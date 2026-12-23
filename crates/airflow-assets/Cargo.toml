@@ -20,4 +20,5 @@ chrono = { workspace = true }
 serde = { workspace = true }
 # `preserve_order`: `extra` is re-serialised from the JSON document and keeps its key order.
 serde_json = { workspace = true, features = ["preserve_order"] }
-sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
+uuid = { workspace = true }
