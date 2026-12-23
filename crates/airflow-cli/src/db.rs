@@ -1,13 +1,13 @@
 //! The native `airflow db` admin command bodies beyond `migrate`.
 
 use std::process::Command;
+use std::time::Duration;
 
+use sqlx::Connection;
 use sqlx::types::chrono::Utc;
 
 use crate::{exit_message, write_stdout};
 
-/// The only Alembic head in the Airflow 3.4.1 `airflow/migrations/versions` scripts.
-const CORE_MIGRATION_HEAD: &str = "b4f1a7d2c903";
 /// The only external DB manager this port implements for `db reset`.
 const FAB_DB_MANAGER: &str = "airflow.providers.fab.auth_manager.models.db.FABDBManager";
 
@@ -145,6 +145,7 @@ async fn check(args: &[String]) -> Option<i32> {
 }
 
 async fn check_migrations(args: &[String]) -> Option<i32> {
+    let mut timeout: i64 = 0;
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -152,7 +153,7 @@ async fn check_migrations(args: &[String]) -> Option<i32> {
             match split_flag(arg).0 {
                 "-t" | "--migration-wait-timeout" => {
                     let value = take_value(args, &mut index)?;
-                    value.trim().parse::<i64>().ok()?;
+                    timeout = value.trim().parse::<i64>().ok()?;
                 }
                 flag if is_verbose(flag) => {
                     if !valid_verbose(args, &mut index) {
@@ -165,20 +166,54 @@ async fn check_migrations(args: &[String]) -> Option<i32> {
             return None;
         }
     }
-    let pool = match airflow_db::pool().await {
-        Some(pool) => pool,
-        None => return None,
-    };
-    let heads: Vec<String> = sqlx::query_scalar("select version_num from alembic_version")
-        .fetch_all(pool)
+    let mut conn = sqlx::PgConnection::connect(&airflow_db::database_url())
         .await
         .ok()?;
-    if heads.iter().any(|head| head == CORE_MIGRATION_HEAD) && heads.len() == 1 {
-        Some(0)
-    } else {
-        // Mismatch (and its timeout/traceback) stays on the reference CLI.
-        None
+    let timeout = timeout.max(1);
+    let mut ticker = 0;
+    loop {
+        let db_heads = heads(&mut conn, "alembic_version").await;
+        let fab_heads = heads(&mut conn, "alembic_version_fab").await;
+        let core_ok =
+            db_heads.len() == 1 && db_heads[0] == airflow_db::upgrade::CORE_MIGRATION_HEAD;
+        // The FAB manager is always configured, so the reference requires its head too:
+        // measured on a core-at-head database without ab_* tables, `db check-migrations -t 2`
+        // exits 1 on the reference. A database migrated by this port always has FAB tables.
+        let fab_ok =
+            fab_heads.len() == 1 && fab_heads[0] == airflow_db::upgrade::FAB_MIGRATION_HEAD;
+        if core_ok && fab_ok {
+            let _ = conn.close().await;
+            return Some(0);
+        }
+        if ticker + 1 >= timeout {
+            let db_set = db_heads
+                .iter()
+                .map(|head| format!("'{head}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!(
+                "There are still unapplied migrations after {timeout} seconds. Migration Head(s) in DB: {{{db_set}}} | Migration Head(s) in Source Code: {{'{}'}}",
+                airflow_db::upgrade::CORE_MIGRATION_HEAD
+            );
+            let _ = conn.close().await;
+            return Some(1);
+        }
+        write_stdout(&format!(
+            "{} [info     ] Waiting for migrations... {ticker} second(s) [airflow.utils.db] loc=db.py:924\n",
+            stamp()
+        ));
+        ticker += 1;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+async fn heads(conn: &mut sqlx::PgConnection, table: &str) -> Vec<String> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select version_num from {table}"
+    )))
+    .fetch_all(conn)
+    .await
+    .unwrap_or_default()
 }
 
 #[derive(Debug, PartialEq, Eq)]
