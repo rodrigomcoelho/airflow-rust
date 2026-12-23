@@ -140,8 +140,9 @@ dump() {
              || '|' || case when dr.partition_key is null then '-'
                             else left(dr.run_id, length(dr.run_id) - 8) || 'RANDOM' end
              || '|' || coalesce(dr.state, 'null')
-        from (select id, dag_id, run_type, triggered_by, logical_date, data_interval_start,
-                     data_interval_end, run_after, partition_key, partition_date, conf, state,
+        from (select id, dag_id, run_id, run_type, triggered_by, logical_date,
+                     data_interval_start, data_interval_end, run_after, partition_key,
+                     partition_date, conf, state,
                      row_number() over (partition by dag_id order by id) as rn
                 from dag_run where dag_id like 'sc4\_%') dr
        order by dr.dag_id, rn"

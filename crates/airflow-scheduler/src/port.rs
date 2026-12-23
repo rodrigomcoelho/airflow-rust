@@ -178,6 +178,9 @@ pub struct SchedulerConfig {
     pub num_runs: i64,
     /// `[scheduler] only_idle`.
     pub only_idle: bool,
+    /// `[core] max_consecutive_failed_dag_runs_per_dag`: the auto-pause limit of a serialized
+    /// Dag that does not carry its own value (3.4.1 folds it in at parse time).
+    pub max_consecutive_failed_dag_runs: i64,
 }
 
 impl SchedulerConfig {
@@ -217,6 +220,12 @@ impl SchedulerConfig {
             stuck_retries: airflow_config::get("scheduler", "num_stuck_in_queued_retries")
                 .and_then(|value| value.trim().parse().ok())
                 .unwrap_or(2),
+            max_consecutive_failed_dag_runs: airflow_config::get(
+                "core",
+                "max_consecutive_failed_dag_runs_per_dag",
+            )
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(0),
         }
     }
 }
@@ -2099,6 +2108,7 @@ mod tests {
             stuck_retries: 2,
             num_runs,
             only_idle,
+            max_consecutive_failed_dag_runs: 0,
         }
     }
 

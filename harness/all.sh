@@ -326,6 +326,7 @@ step "dagproc/bundles" sh harness/dagproc/bundles.sh
 step "dagproc/discovery" sh harness/dagproc/discovery.sh
 step "dagproc/discovery-gap" sh harness/dagproc/discovery_gap.sh
 step "dagproc/write" sh harness/dagproc/write.sh
+step "dagproc/watchers" sh harness/dagproc/watchers.sh
 step "dagproc/daemon" sh harness/dagproc/daemon.sh
 callbacks_ab() {
   sh harness/dagproc/callbacks.sh original > /tmp/suite-callbacks-original.txt &&
@@ -438,6 +439,7 @@ step "worker/queues" sh harness/worker/queues.sh
 step "worker/warm_shutdown" sh harness/worker/warm_shutdown.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
+step "scheduler/auto-pause" sh harness/scheduler/auto-pause.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust

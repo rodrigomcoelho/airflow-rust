@@ -138,6 +138,10 @@ pub struct DagFacts {
     pub catchup: bool,
     /// `fail_fast`: the reference stops the run at the first failed task (PR3 here).
     pub fail_fast: bool,
+    /// `max_consecutive_failed_dag_runs`: auto-pause after this many failed runs in a row
+    /// (0 = off). The serialized Dag carries it already filled from config when the Dag did
+    /// not set it; the caller applies the config fallback for a document without the key.
+    pub max_consecutive_failed_dag_runs: i64,
     /// Asset scheduling facts from the serialized timetable (triggered, gated, condition).
     pub assets: crate::assets::AssetSchedule,
 }
@@ -185,6 +189,7 @@ impl DagFacts {
                 .get("fail_fast")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            max_consecutive_failed_dag_runs: auto_pause_limit(dag, 0),
             assets: crate::assets::AssetSchedule::from_dag(dag),
         };
         facts.leaves = facts.effective_leaves();
@@ -382,6 +387,16 @@ fn timedelta(value: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// The auto-pause limit of a Dag: its serialized value, or `configured` when the document
+/// does not carry the key. 3.4.1 fills the config in at parse time (`Dag.__init__`,
+/// `fill_config_defaults`), so an unset Dag behaves as if it had the config value; an explicit
+/// 0 turns the feature off even when the config sets a limit.
+pub fn auto_pause_limit(dag: &Value, configured: i64) -> i64 {
+    dag.get("max_consecutive_failed_dag_runs")
+        .and_then(Value::as_i64)
+        .unwrap_or(configured)
+}
+
 /// The reference's `_tis_for_dagrun_state` evaluation (`models/dagrun.py:1425-1480`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunVerdict {
@@ -545,6 +560,26 @@ mod tests {
         let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
         let facts = DagFacts::from_tasks(&tasks, data.get("dag").unwrap());
         assert!(facts.fail_fast);
+    }
+
+    #[test]
+    fn auto_pause_limit_prefers_the_dag_and_falls_back_to_config() {
+        assert_eq!(auto_pause_limit(&json!({}), 3), 3);
+        assert_eq!(
+            auto_pause_limit(&json!({"max_consecutive_failed_dag_runs": 5}), 3),
+            5
+        );
+        // An explicit 0 turns it off even when the config sets a limit.
+        assert_eq!(
+            auto_pause_limit(&json!({"max_consecutive_failed_dag_runs": 0}), 3),
+            0
+        );
+        let data = json!({"dag": {"max_consecutive_failed_dag_runs": 4, "tasks": []}});
+        let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+        assert_eq!(
+            DagFacts::from_tasks(&tasks, data.get("dag").unwrap()).max_consecutive_failed_dag_runs,
+            4
+        );
     }
 
     #[test]

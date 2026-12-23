@@ -168,6 +168,7 @@ pub fn config() -> SchedulerConfig {
         stuck_retries: 2,
         num_runs: 1,
         only_idle: false,
+        max_consecutive_failed_dag_runs: 0,
     }
 }
 
