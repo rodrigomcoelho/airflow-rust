@@ -17,6 +17,8 @@ from airflow.sdk.bases.operator import BaseOperator
 
 
 class DeferOperator(BaseOperator):
+    template_fields = ("trigger_kwargs",)
+
     def __init__(self, scenario, trigger_name, trigger_kwargs=None, timeout=None, **kwargs):
         super().__init__(**kwargs)
         self.scenario = scenario
@@ -179,6 +181,30 @@ with DAG(
     shared_b = DeferOperator(
         task_id="shared_b", scenario="shared", trigger_name="SharedStreamTrigger",
         trigger_kwargs={"name": "shared-b"},
+    )
+    shared_ends = DeferOperator(
+        task_id="shared_ends", scenario="shared-ends", trigger_name="SharedStreamTrigger",
+        trigger_kwargs={"name": "ends", "behavior": "ends"},
+    )
+    shared_raises = DeferOperator(
+        task_id="shared_raises", scenario="shared-raises", trigger_name="SharedStreamTrigger",
+        trigger_kwargs={"name": "raises", "behavior": "raises"},
+    )
+    shared_slow_a = DeferOperator(
+        task_id="shared_slow_a", scenario="shared-slow", trigger_name="SharedStreamTrigger",
+        trigger_kwargs={"name": "slow", "slow": 5.0},
+    )
+    shared_slow_b = DeferOperator(
+        task_id="shared_slow_b", scenario="shared-slow", trigger_name="SharedStreamTrigger",
+        trigger_kwargs={"name": "fast"},
+    )
+    shared_ack = DeferOperator(
+        task_id="shared_ack", scenario="shared-ack", trigger_name="AckSharedStreamTrigger",
+        trigger_kwargs={
+            "dag_id": "{{ dag.dag_id }}",
+            "run_id": "{{ run_id }}",
+            "task_id": "{{ task.task_id }}",
+        },
     )
     bad_import = DeferOperator(
         task_id="bad_import", scenario="bad-import", trigger_name="BadImportTrigger"

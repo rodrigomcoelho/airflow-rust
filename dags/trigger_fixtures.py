@@ -294,21 +294,33 @@ class ThreadSdkTrigger(BaseTrigger):
 
 
 class SharedStreamTrigger(BaseEventTrigger):
-    """Two tasks on one shared stream: the poll opens once and fans out to both."""
+    """Triggers sharing one key: the poll opens once and fans out to each."""
 
-    def __init__(self, name: str = "shared"):
+    def __init__(self, name: str = "shared", behavior: str = "normal", slow: float = 0.0):
         super().__init__()
         self.name = name
+        self.behavior = behavior
+        self.slow = slow
 
     def serialize(self):
-        return ("trigger_fixtures.SharedStreamTrigger", {"name": self.name})
+        return (
+            "trigger_fixtures.SharedStreamTrigger",
+            {"name": self.name, "behavior": self.behavior, "slow": self.slow},
+        )
 
     def shared_stream_key(self):
         return ("trigger_fixtures.SharedStreamTrigger", "one-source")
 
     @classmethod
     async def open_shared_stream(cls, kwargs):
-        marker("shared-stream-open")
+        marker(f"shared-stream-open-{kwargs.get('behavior', 'normal')}")
+        behavior = kwargs.get("behavior", "normal")
+        if behavior == "ends":
+            yield 0
+            return
+        if behavior == "raises":
+            yield 0
+            raise RuntimeError("the shared stream raised")
         index = 0
         while True:
             yield index
@@ -316,9 +328,85 @@ class SharedStreamTrigger(BaseEventTrigger):
             await asyncio.sleep(0.2)
 
     async def filter_shared_stream(self, stream):
+        if self.slow:
+            await asyncio.sleep(self.slow)
         async for value in stream:
             yield TriggerEvent({"shared": value, "name": self.name})
             return
+
+
+def _ti_state(dag_id, run_id, task_id):
+    """What the metadata database already shows: an advance must only see stored events."""
+    import psycopg
+    from airflow.configuration import conf
+
+    dsn = conf.get("database", "sql_alchemy_conn").replace("postgresql+psycopg", "postgresql")
+    with psycopg.connect(dsn) as connection:
+        row = connection.execute(
+            "select state from task_instance where dag_id = %s and run_id = %s and task_id = %s",
+            (dag_id, run_id, task_id),
+        ).fetchone()
+    return row[0] if row else "none"
+
+
+class AckProducer(SharedStreamProducer):
+    """Ack-mode producer: every advance records what the database already shows."""
+
+    def __init__(self, kwargs):
+        self.dag_id = kwargs.get("dag_id", "")
+        self.run_id = kwargs.get("run_id", "")
+        self.task_id = kwargs.get("task_id", "")
+
+    async def open_stream(self):
+        for index in range(3):
+            yield index, index
+            await asyncio.sleep(0.2)
+
+    async def advance(self, batch):
+        for item in batch:
+            if item.broker_payload == 2:
+                # The event that ends the task: the database must already show it stored.
+                marker(
+                    f"advance-{item.broker_payload}-"
+                    f"{_ti_state(self.dag_id, self.run_id, self.task_id)}"
+                )
+            else:
+                marker(f"advance-{item.broker_payload}")
+
+    async def aclose(self):
+        marker("ack-producer-closed")
+
+
+class AckSharedStreamTrigger(BaseEventTrigger):
+    """Ack mode: the broker advance must only cover events already stored."""
+
+    def __init__(self, dag_id: str = "", run_id: str = "", task_id: str = ""):
+        super().__init__()
+        self.dag_id = dag_id
+        self.run_id = run_id
+        self.task_id = task_id
+
+    def serialize(self):
+        return (
+            "trigger_fixtures.AckSharedStreamTrigger",
+            {"dag_id": self.dag_id, "run_id": self.run_id, "task_id": self.task_id},
+        )
+
+    def shared_stream_key(self):
+        return ("trigger_fixtures.AckSharedStreamTrigger", "ack-source")
+
+    @classmethod
+    def create_shared_stream_producer(cls, kwargs):
+        return AckProducer(kwargs)
+
+    async def filter_shared_stream(self, stream):
+        from airflow.triggers.base import TaskSuccessEvent
+
+        async for value in stream:
+            marker(f"ack-event-{value}")
+            if value == 2:
+                yield TaskSuccessEvent()
+                return
 
 
 class TemplatedTrigger(BaseTrigger):

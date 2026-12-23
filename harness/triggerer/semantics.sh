@@ -259,6 +259,27 @@ wait_ti_state shared_b success 150
 printf 'shared-stream: opens=%s a=%s b=%s\n' \
   "$(count shared-stream-open)" "$(ti_state shared_a)" "$(ti_state shared_b)"
 
+# A shared stream that ends or raises must fail its trigger, not end it silently.
+trigger_run shared-ends
+wait_ti_state shared_ends failed 150
+printf 'shared-ends: %s\n' "$(ti_state shared_ends)"
+
+trigger_run shared-raises
+wait_ti_state shared_raises failed 150
+printf 'shared-raises: %s\n' "$(ti_state shared_raises)"
+
+# One slow subscriber does not starve the other.
+trigger_run shared-slow
+wait_ti_state shared_slow_b success 150
+wait_ti_state shared_slow_a success 150
+printf 'shared-slow: a=%s b=%s\n' "$(ti_state shared_slow_a)" "$(ti_state shared_slow_b)"
+
+# Ack mode: the broker advances only for stored events; the last advance line carries the
+# task state the database showed when it ran.
+trigger_run shared-ack
+wait_ti_state shared_ack success 150
+printf 'shared-ack: %s\n' "$(grep '^advance-' "$MARKERS" | tr '\n' ' ')"
+
 # Two triggerers at once: each trigger runs in exactly one of them.
 if [ "$MODE" = "--rust" ]; then
   second_home=$(mktemp -d)
