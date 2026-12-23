@@ -1494,6 +1494,7 @@ fn merge_event(
 async fn fail_unresumable(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: uuid::Uuid,
+    trigger_id: i32,
     unresumable: &Unresumable,
 ) -> Result<(), sqlx::Error> {
     let reason = unresumable.reason();
@@ -1501,7 +1502,8 @@ async fn fail_unresumable(
         Unresumable::Stored(detail) | Unresumable::Payload(detail) => detail,
     };
     let traceback = json!([format!("{reason}\n"), format!("{detail}\n")]);
-    fail_with(tx, id, &reason, traceback).await
+    // The caller holds the row lock, so its trigger is still the one read.
+    fail_with(tx, id, trigger_id, &reason, traceback).await
 }
 
 /// The runner could not encode an event: fail its task through `__fail__` with its reason.
@@ -1531,7 +1533,7 @@ async fn event_error_once(
         // One transaction per row: a row that fails must not roll back the others.
         let result = async {
             let mut tx = pool.begin().await?;
-            fail_with(&mut tx, id, reason, traceback.clone()).await?;
+            fail_with(&mut tx, id, trigger_id, reason, traceback.clone()).await?;
             tx.commit().await
         }
         .await;
@@ -1546,9 +1548,13 @@ async fn event_error_once(
     }
 }
 
+/// Fail one task through `__fail__`, only while it is still the deferred live attempt of this
+/// trigger: a user clear or a success between the read and the write leaves the row alone
+/// (0 rows is not an error).
 async fn fail_with(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: uuid::Uuid,
+    trigger_id: i32,
     reason: &str,
     traceback: Value,
 ) -> Result<(), sqlx::Error> {
@@ -1556,14 +1562,15 @@ async fn fail_with(
         r#"
         update task_instance
            set next_method = '__fail__',
-               next_kwargs = jsonb_build_object('error', $2::text, 'traceback', $3::jsonb),
+               next_kwargs = jsonb_build_object('error', $3::text, 'traceback', $4::jsonb),
                trigger_id = null,
                state = 'scheduled',
                scheduled_dttm = now()
-         where id = $1
+         where id = $1 and state = 'deferred' and working_set and trigger_id = $2
         "#,
     )
     .bind(id)
+    .bind(trigger_id)
     .bind(reason)
     .bind(traceback)
     .execute(&mut **tx)
@@ -1635,7 +1642,7 @@ async fn dispatch_event_once(
     for id in ids {
         // A resumed row no longer matches the state guard, so the batch is safe to retry; a
         // failing row must not keep the others from being resumed.
-        if let Err(err) = resume_one(pool, id, payload, legacy, legacy_error).await {
+        if let Err(err) = resume_one(pool, id, trigger_id, payload, legacy, legacy_error).await {
             eprintln!("airflow-triggerer: cannot resume {id}: {err}");
             first_error.get_or_insert(err);
         }
@@ -1649,6 +1656,7 @@ async fn dispatch_event_once(
 async fn resume_one(
     pool: &PgPool,
     id: uuid::Uuid,
+    trigger_id: i32,
     payload: &Value,
     legacy: Option<&Value>,
     legacy_error: Option<&str>,
@@ -1683,7 +1691,7 @@ async fn resume_one(
             .execute(&mut *tx)
             .await?;
         }
-        Err(unresumable) => fail_unresumable(&mut tx, id, &unresumable).await?,
+        Err(unresumable) => fail_unresumable(&mut tx, id, trigger_id, &unresumable).await?,
     }
     tx.commit().await
 }
@@ -2741,6 +2749,43 @@ mod tests {
             before + 1,
             "the success callback is requested"
         );
+
+        // A task somebody else already finished (here: a success that still carries the
+        // trigger id) is not put back to scheduled by a late failure write.
+        let done_ti = "00000000-0000-0000-0000-000000000041";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+                 values (11, 't.T', '{{}}', now(), 1);
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, dag_version_id, state, trigger_id,
+                                       working_set)
+                 values ('{done_ti}'::uuid, 'done', 'task_end_settings', 'r3', 1, 0,
+                         'default', 1, 'default', '{old_version}'::uuid, 'success', 11, true);
+            "#
+        )))
+        .execute(pool)
+        .await
+        .expect("finished task instance");
+        let mut tx = pool.begin().await.expect("tx");
+        fail_with(
+            &mut tx,
+            uuid::Uuid::parse_str(done_ti).expect("uuid"),
+            11,
+            "Trigger failure",
+            json!(["traceback"]),
+        )
+        .await
+        .expect("guarded fail");
+        tx.commit().await.expect("commit");
+        let finished: (String, Option<String>) =
+            sqlx::query_as("select state, next_method from task_instance where id = $1::uuid")
+                .bind(done_ti)
+                .fetch_one(pool)
+                .await
+                .expect("finished");
+        assert_eq!(finished.0, "success");
+        assert_eq!(finished.1, None);
 
         // No task instance references the retried triggers any more, so cleanup can delete them.
         clean_unused(pool).await.expect("clean");
