@@ -172,6 +172,8 @@ set_states() {
     update task_instance set state = 'scheduled', priority_weight = 1
      where dag_id = 'sc3_loop_other';
 
+    update task_instance set state = 'scheduled'
+     where dag_id = 'sc3_paused';
     update dag set is_paused = true where dag_id = 'sc3_paused';
   " >/dev/null
 }
@@ -196,6 +198,26 @@ prepare() {
   $COMPOSE stop airflow-scheduler >/dev/null
   set_states
   redis_cli FLUSHDB >/dev/null
+}
+
+# Proof that the scheduler of this side is the one that worked: a running job row with a
+# heartbeat after the start, and at least one instance queued by it. Without this the stability
+# window below can pass on the prepared state before the first pass.
+wait_worked() {
+  local mode="$1" mark="$2" jobs=0 queued=0
+  for _ in $(seq 1 90); do
+    jobs=$(psql_q "select count(*) from job where job_type = 'SchedulerJob' and state = 'running' and latest_heartbeat > '$mark'")
+    queued=$(psql_q "select count(*) from task_instance where dag_id like 'sc3\_%' and state = 'queued'")
+    [ "$jobs" -ge 1 ] && [ "$queued" -ge 1 ] && return 0
+    sleep 2
+  done
+  echo "the $mode scheduler did not queue anything within the limit (new jobs=$jobs, queued=$queued)" >&2
+  if [ "$mode" = "rust" ]; then
+    tail -40 "$WORK/scheduler-$mode.log" >&2 || true
+  else
+    $COMPOSE logs --no-color --tail 40 airflow-scheduler >&2 || true
+  fi
+  return 1
 }
 
 fingerprint() {
@@ -231,6 +253,8 @@ dump() {
 run_side() { # reference | rust
   local mode="$1"
   prepare
+  local mark
+  mark=$(psql_q "select now()")
   if [ "$mode" = "rust" ]; then
     kill_own "target/debug/airflow-scheduler"
     # No subshell: `$!` is the scheduler's own pid for the cleanup.
@@ -239,6 +263,7 @@ run_side() { # reference | rust
   else
     $COMPOSE start airflow-scheduler >/dev/null
   fi
+  wait_worked "$mode" "$mark"
   wait_stable
   dump "$WORK/side-$mode"
   $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
@@ -267,7 +292,13 @@ for line in \
   'sc3_task_run|run_1|limited|1|scheduled' \
   'sc3_paused|run_1|parked|-1|scheduled' \
   'sc3_loop|run_1|blocked|1|scheduled' \
-  'sc3_loop_other|run_1|o1|-1|queued'; do
+  'sc3_loop_other|run_1|o1|-1|queued' \
+  'sc3_starve|run_1|t01|-1|scheduled' \
+  'sc3_dagrun|run_a|only|-1|running' \
+  'sc3_task_dag|run_a|limited|-1|running' \
+  'sc3_task_run|run_1|limited|0|running' \
+  'sc3_loop|run_1|blocked|0|running' \
+  'sc3_loop_other|run_1|o4|-1|queued'; do
   grep -qx "$line" "$WORK/side-reference" || { echo "missing expected line: $line" >&2; exit 1; }
 done
 echo "SC3 TASK LIMITS MATCH ($(wc -l < "$WORK/side-reference" | tr -d ' ') instances)"
