@@ -440,7 +440,7 @@ async fn the_access_rule_matches_3_4_1() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, _) = call(
         &app,
         json_body(

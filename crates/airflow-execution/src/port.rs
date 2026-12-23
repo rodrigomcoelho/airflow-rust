@@ -627,8 +627,38 @@ pub async fn update_state(
         ))));
     }
     let Some(state) = body.get("state").and_then(Value::as_str) else {
-        return Err(ExecutionError::BadRequest("state is required".to_string()));
+        return Err(ExecutionError::InvalidPayload(json!([{
+            "type": "missing",
+            "loc": ["body", "state"],
+            "msg": "Field required",
+            "input": body,
+        }])));
     };
+    // `TIStateUpdate` is a discriminated union (`datamodels/taskinstance.py:281-295`): a state
+    // outside its members is a validation error, not a handler conflict.
+    const VALID_STATES: [&str; 13] = [
+        "scheduled",
+        "queued",
+        "restarting",
+        "up_for_retry",
+        "up_for_reschedule",
+        "deferred",
+        "awaiting_input",
+        "success",
+        "failed",
+        "skipped",
+        "removed",
+        "upstream_failed",
+        "server_terminated",
+    ];
+    if !VALID_STATES.contains(&state) {
+        return Err(ExecutionError::InvalidPayload(json!([{
+            "type": "union_tag_invalid",
+            "loc": ["body", "state"],
+            "msg": format!("Input tag '{state}' found using 'state' does not match any of the expected tags"),
+            "input": state,
+        }])));
+    }
     let deferred_kwargs = match state {
         "deferred" => Some(validate_deferred_trigger_kwargs(body, api_version)?),
         _ => None,
