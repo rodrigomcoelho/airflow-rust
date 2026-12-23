@@ -418,7 +418,7 @@ impl ChildCommand {
     }
 
     fn command(&self) -> tokio::process::Command {
-        match self {
+        let mut command = match self {
             ChildCommand::Shell(line) => {
                 let mut command = tokio::process::Command::new("sh");
                 command.arg("-c").arg(line);
@@ -429,7 +429,14 @@ impl ChildCommand {
                 command.arg("-c").arg(CHILD);
                 command
             }
-        }
+        };
+        // Every start, respawns included: the child builds sys.path from these, not from its own
+        // guess of the environment.
+        let (home, plugins) = sys_path_folders();
+        command
+            .env("RUST_TI_MUTATION_AIRFLOW_HOME", home)
+            .env("RUST_TI_MUTATION_PLUGINS_FOLDER", plugins);
+        command
     }
 }
 
@@ -744,6 +751,11 @@ impl HookClient {
             .request(&request)
             .await
             .map_err(MutationError::Failed)?;
+        if answer.get("ok").and_then(Value::as_bool) != Some(true) {
+            // The child did not load the document: forget it, or every later call would send
+            // only the hash and fail the same way until the entry is evicted.
+            state.sent.retain(|(version, _)| version != dag.version_id);
+        }
         parse_answer(&answer, tis)
     }
 }
@@ -809,16 +821,20 @@ fn document_hash(data: &Value) -> String {
     text
 }
 
+/// The config and plugins folders `settings.initialize()` appends to `sys.path`
+/// (`prepare_syspath_for_config_and_plugins`), from the real configuration: env, then
+/// `airflow.cfg`, then the default, so a `plugins_folder` set only in the file is not missed.
+fn sys_path_folders() -> (String, String) {
+    let home = airflow_config::airflow_home();
+    let plugins = airflow_config::get("core", "plugins_folder")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| format!("{home}/plugins"));
+    (home, plugins)
+}
+
 /// The path of a configured `airflow_local_settings`, if the config or plugins folder has one.
 fn local_settings_path() -> Option<String> {
-    let home = std::env::var("AIRFLOW_HOME").unwrap_or_else(|_| {
-        format!(
-            "{}/airflow",
-            std::env::var("HOME").unwrap_or_else(|_| String::new())
-        )
-    });
-    let plugins = std::env::var("AIRFLOW__CORE__PLUGINS_FOLDER")
-        .unwrap_or_else(|_| format!("{home}/plugins"));
+    let (home, plugins) = sys_path_folders();
     for folder in [format!("{home}/config"), plugins] {
         let file = format!("{folder}/airflow_local_settings.py");
         if std::path::Path::new(&file).exists() {
@@ -879,6 +895,8 @@ for line in sys.stdin:
                "error": {"type": "DagNotLoaded", "message": version}})
         continue
     items = request.get("tis") or []
+    if any(item["task_id"] == "forget" for item in items):
+        dags.clear()
     if any(item["task_id"] == "slow" for item in items):
         time.sleep(5)
     answers = []
@@ -1055,6 +1073,74 @@ for line in sys.stdin:
         );
     }
 
+    /// Cost of one mutate call over 5000 instances. Not a gate:
+    ///   TI_MUTATION_DAG=/tmp/hook-home/dag.json AIRFLOW_HOME=/tmp/hook-home \
+    ///   RUST_TI_MUTATION_PYTHON=$PWD/.venv/bin/python \
+    ///   cargo test -p airflow-dags --lib mutate_call_cost -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "measurement: needs TI_MUTATION_DAG and a Python child with airflow"]
+    async fn mutate_call_cost() {
+        let Ok(path) = std::env::var("TI_MUTATION_DAG") else {
+            return;
+        };
+        let data: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("dag document"))
+                .expect("json");
+        let count: usize = std::env::var("TI_MUTATION_COUNT")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(5000);
+        let payloads: Vec<TiPayload> = (0..count)
+            .map(|index| TiPayload {
+                id: format!("0190a5d0-0000-7000-8000-{index:012}"),
+                task_id: "empty".to_string(),
+                run_id: "timing".to_string(),
+                region_id: "00000000-0000-0000-0000-000000000000".to_string(),
+                region_index: -1,
+                dag_version_id: None,
+                row: json!({}),
+            })
+            .collect();
+        let dag = DagDocument {
+            version_id: "timing",
+            data: &data,
+        };
+
+        // No hook registered: the call returns before any Python exists.
+        let start = Instant::now();
+        let rows = mutate(Mode::Create, &dag, &json!({}), &payloads)
+            .await
+            .expect("no hook");
+        assert!(rows.is_empty());
+        println!("no hook: {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
+
+        for batch in [25_usize, 200, 100_000] {
+            let limits = Limits {
+                batch,
+                ..Limits::default()
+            };
+            let client = HookClient::connect(ChildCommand::configured(), limits)
+                .await
+                .expect("connect")
+                .expect("hook");
+            let mut times = Vec::new();
+            for _ in 0..3 {
+                let start = Instant::now();
+                let rows = client
+                    .mutate(Mode::Create, &dag, &json!({}), &payloads)
+                    .await
+                    .unwrap_or_else(|error| panic!("batch {batch}: {error}"));
+                assert_eq!(rows.len(), count);
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "hook batch {batch}: {times:?} ms (median {:.1} ms)",
+                times[1]
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_child_restarts_after_idle_and_after_the_batch_limit() {
         let Some(command) = fake_command() else {
@@ -1139,5 +1225,76 @@ for line in sys.stdin:
             .expect("hook");
         let error = mutate_one(&client, "unknown").await.expect_err("mismatch");
         assert!(error.to_string().contains("expected"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_document_load_is_sent_again() {
+        let Some(command) = fake_command() else {
+            return;
+        };
+        let client = HookClient::connect(command, limits())
+            .await
+            .expect("connect")
+            .expect("hook");
+        assert_eq!(mutate_one(&client, "t").await.expect("first").len(), 1);
+        // The child drops its document cache; the parent still counts the version as sent.
+        assert_eq!(
+            mutate_one(&client, "forget").await.expect("forget").len(),
+            1
+        );
+        // One call fails with ok=false ...
+        assert!(mutate_one(&client, "t").await.is_err());
+        // ... and the next one sends the document again instead of failing forever.
+        assert_eq!(mutate_one(&client, "t").await.expect("again").len(), 1);
+    }
+
+    /// Detection reads `[core] plugins_folder` from airflow.cfg, not only the environment:
+    ///   RUST_TI_MUTATION_PYTHON=$PWD/.venv/bin/python \
+    ///   cargo test -p airflow-dags --lib hook_in_the_configured_plugins_folder -- --ignored --exact
+    #[tokio::test]
+    #[ignore = "needs a Python child with airflow installed (RUST_TI_MUTATION_PYTHON); run alone"]
+    async fn hook_in_the_configured_plugins_folder() {
+        if std::env::var("RUST_TI_MUTATION_PYTHON").is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("ti-mutation-plugins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plugins = root.join("custom-plugins");
+        std::fs::create_dir_all(&plugins).expect("plugins folder");
+        std::fs::create_dir_all(root.join("config")).expect("config folder");
+        std::fs::write(
+            root.join("airflow.cfg"),
+            format!("[core]\nplugins_folder = {}\n", plugins.display()),
+        )
+        .expect("config");
+        // SAFETY: ignored test, meant to run alone (--exact); the child inherits both.
+        unsafe {
+            std::env::set_var("AIRFLOW_HOME", &root);
+            std::env::set_var("AIRFLOW_CONFIG", root.join("airflow.cfg"));
+        }
+        assert_eq!(
+            airflow_config::get("core", "plugins_folder").as_deref(),
+            Some(plugins.to_str().expect("utf-8"))
+        );
+
+        let settings = plugins.join("airflow_local_settings.py");
+        std::fs::write(
+            &settings,
+            "def task_instance_mutation_hook(ti, dag_run=None):\n    ti.queue = 'hooked'\n",
+        )
+        .expect("settings");
+        let client = HookClient::connect(ChildCommand::configured(), limits())
+            .await
+            .expect("connect");
+        assert!(
+            client.is_some(),
+            "a hook in the configured plugins folder was missed"
+        );
+
+        std::fs::remove_file(&settings).expect("remove settings");
+        let client = HookClient::connect(ChildCommand::configured(), limits())
+            .await
+            .expect("connect");
+        assert!(client.is_none(), "no hook without the settings file");
     }
 }

@@ -130,9 +130,22 @@ def _noop(*args, **kwargs):
 # sys.path and the probe
 # ---------------------------------------------------------------------------------------------
 def prepare_sys_path():
-    """`prepare_syspath_for_config_and_plugins` (`settings.py:806-814`): append, never insert."""
-    home = os.environ.get("AIRFLOW_HOME") or DEFAULT_AIRFLOW_HOME
-    plugins = os.environ.get("AIRFLOW__CORE__PLUGINS_FOLDER") or os.path.join(home, "plugins")
+    """`prepare_syspath_for_config_and_plugins` (`settings.py:806-814`): append, never insert.
+
+    The two folders are resolved by the parent from the real Airflow configuration (env, then
+    airflow.cfg, then defaults) and handed over, so a `plugins_folder` set only in the file is
+    not missed. The public variables remain the fallback for a manual run of this script.
+    """
+    home = (
+        os.environ.get("RUST_TI_MUTATION_AIRFLOW_HOME")
+        or os.environ.get("AIRFLOW_HOME")
+        or DEFAULT_AIRFLOW_HOME
+    )
+    plugins = (
+        os.environ.get("RUST_TI_MUTATION_PLUGINS_FOLDER")
+        or os.environ.get("AIRFLOW__CORE__PLUGINS_FOLDER")
+        or os.path.join(home, "plugins")
+    )
     for path in (os.path.join(home, "config"), plugins):
         if path not in sys.path:
             sys.path.append(path)
