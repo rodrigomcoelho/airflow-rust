@@ -33,12 +33,14 @@ wait_for() {
 }
 
 cleanup() {
+  rc=$?
   if [ -n "$NATIVE_PID" ]; then kill "$NATIVE_PID" 2>/dev/null || true; fi
   kill_own target/debug/airflow-dagproc
   if [ -f "$SAVED" ]; then cp "$SAVED" "$CFG"; fi
   if [ -n "$ROOTS" ]; then rm -rf "$ROOTS"; fi
-  rm -rf "$EXTRA" "$TMP"
+  rm -rf "$EXTRA"
   rm -f "$SAVED" dags/config_options.py dags/config_options_broken.py dags/config_options_stale.py
+  if [ "$rc" -eq 0 ]; then rm -rf "$TMP"; else echo "logs kept in $TMP (exit $rc)" >&2; fi
   $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
