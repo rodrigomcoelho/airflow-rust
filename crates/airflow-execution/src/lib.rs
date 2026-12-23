@@ -16,7 +16,7 @@ mod secrets_child;
 pub mod state_store;
 pub mod task_groups;
 pub mod task_reads;
-mod team;
+pub mod team;
 mod token_refresh;
 pub mod trigger;
 pub mod xcom;
@@ -28,7 +28,7 @@ pub use hitl as human;
 pub use hitl::CreateBody as HitlCreateBody;
 pub use port::{
     ExecutionError, Refresh, RunContext, RunPayload, StateOutcome, heartbeat, rtif,
-    run_task_instance, update_state,
+    run_task_instance, successor, update_state,
 };
 pub use router::{refresh_from_config, router};
 pub use runtime::{
