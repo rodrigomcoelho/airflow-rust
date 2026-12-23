@@ -2344,16 +2344,24 @@ Status: accepted (2026-12-23)
 Context: a 3.4.1 expande o placeholder `-1` em `_get_ready_tis` (`dagrun.py:1767-1830`) depois que as
 dependências passam: `TI.expand_mapped_task` (`taskinstance.py:3245-3446`) resolve o
 `get_mapped_ti_count`, marca o placeholder `skipped` num comprimento zero, `upstream_failed` quando
-não resolve, promove a índice 0 e cria os demais índices, e marca `removed` os índices além do
-comprimento. `_revise_map_indexes_if_mapped` (`dagrun.py:2575-2680`) revisa uma expansão já feita.
-Decision: `crates/airflow-scheduler/src/mapped.rs` porta a matemática (`map_length` = produto do
-expand input próprio por cada grupo mapped ancestral, com o comprimento de XCom de um produtor
-resolvido no banco; `ancestor_map_index`/`RelevantIndexes`/`unmap_index`/`flat_index`) e a expansão
-do placeholder; `DagFacts` carrega por task o expand input próprio e os dos grupos ancestrais
-(innermost first) e `schedule.rs` chama a expansão no braço `Ready`, antes de agendar. Nesta fatia:
-comprimento desconhecido adia em vez de `upstream_failed`; um produtor mapeado de XCom não é
-resolvido; a re-expansão depois de clear copia `try_number`; tasks dentro de loop ficam com o
-placeholder (SC5); `_revise_map_indexes_if_mapped` ainda não é portado.
-Consequences: `harness/scheduler/mapped.sh` A/B com três probes (expansão literal com sucesso e
-downstream, uma instância que falha com downstream `upstream_failed`, e comprimento zero no meio da
-Dag): as três linhas idênticas ao 3.4.1, `mid`/`after_mid` `skipped` e run `success` no caso vazio.
+não resolve, promove a índice 0 (ou apaga o placeholder quando o índice 0 já existe), cria só os
+índices acima do máximo atual e marca `removed` os além do comprimento.
+Decision: `crates/airflow-scheduler/src/mapped.rs` porta isso. O comprimento de um XCom vem de
+`xcom_v2.mapped_length` (`xcom_arg.py:150-260`), nunca de `len(value)`: um produtor mapeado contribui
+com a contagem das suas rows de XCom (`map_index >= 0`), map/zip/concat combinam os argumentos, e só
+os produtores referenciados são lidos, numa query por passe e run. Comprimento desconhecido marca o
+placeholder `upstream_failed` com uma linha de log; um produtor mapeado que compartilha um mapped
+task group não é resolvido (visível: `upstream_failed` + log, porque as coordenadas por índice ainda
+não são portadas). Todas as escritas ficam na região do placeholder, com `updated_at`; a promoção e
+os novos índices seguem `get_last_try_numbers`, `max_tries` e um `context_carrier` novo; attempts
+arquivados do placeholder são apagados quando `try_number > 0`; um placeholder na região sentinela
+muda para a região da task (`ensure_original_region`, o get-or-create do #266). Índices criados
+numa expansão são agendados no passe seguinte, não no mesmo como na referência.
+Faltam: `_revise_map_indexes_if_mapped` (efeito visível: depois de um clear ou de uma mudança de
+comprimento de upstream, a região não é reexpandida nem reduzida até o próximo placeholder) e as
+dependências por índice dentro de um mapped task group (efeito visível: `b[1]` depende de todo `a`,
+então um `a[0]` falho falha todos os `b`).
+Consequences: `harness/scheduler/mapped.sh` A/B com quatro probes (sucesso literal com downstream,
+uma instância que falha, comprimento zero no meio da Dag, e expansões em tempo de execução: XCom
+lista, produto de dois XComs, `expand_kwargs` sobre XCom, produtor mapeado e mapped group sobre
+XCom).
