@@ -46,6 +46,22 @@ expect false "$script" "$after" "code since the last green head"
 expect false "$after" "$(change harness/x/data.json)" "a harness data file"
 ui=$(git rev-parse HEAD)
 expect false "$ui" "$(change harness/ui-parity/run.sh)" "the UI suite"
+# The lint workflow's own list.
+ALSO_LIGHT=$(sed -n 's/^  ALSO_LIGHT: //p' "$here/../../workflows/lint.yml")
+[ -n "$ALSO_LIGHT" ] || { echo "no ALSO_LIGHT in lint.yml" >&2; exit 1; }
+for file in dags/a.py docker-compose.yaml compose.build.yaml Dockerfile harness/ui-parity/a.json; do
+  green=$(git rev-parse HEAD)
+  head=$(change "$file")
+  expect false "$green" "$head" "$file for the image"
+  export ALSO_LIGHT
+  expect true "$green" "$head" "$file for lint"
+  export -n ALSO_LIGHT
+done
+export ALSO_LIGHT
+for file in scripts/a.py harness/x/data.json crates/compose.yaml Cargo.lock .github/workflows/a.yml; do
+  green=$(git rev-parse HEAD)
+  expect false "$green" "$(change "$file")" "$file for lint"
+done
 moved=$(git rev-parse HEAD)
 git mv crates/a.rs docs/a.rs && git commit -qm move
 expect false "$moved" "$(git rev-parse HEAD)" "a source file moved into docs"

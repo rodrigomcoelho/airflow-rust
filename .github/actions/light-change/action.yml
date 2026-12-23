@@ -7,6 +7,10 @@ inputs:
   workflow:
     description: File name of the calling workflow
     required: true
+  also-light:
+    description: Extended regex of more files that the calling workflow never reads
+    required: false
+    default: ""
 outputs:
   light:
     description: "true when the heavy jobs can be skipped"
@@ -19,6 +23,7 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         WORKFLOW: ${{ inputs.workflow }}
+        ALSO_LIGHT: ${{ inputs.also-light }}
         BRANCH: ${{ github.event.pull_request.head.ref }}
       run: |
         light=false

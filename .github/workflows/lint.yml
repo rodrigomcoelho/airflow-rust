@@ -14,6 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # Only the image workflow uses these files; the crates embed none of them.
+  ALSO_LIGHT: ^(dags/|harness/ui-parity/|(docker-)?compose[^/]*\.yaml$|Dockerfile$)
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -33,6 +35,7 @@ jobs:
         uses: ./.github/actions/light-change
         with:
           workflow: lint.yml
+          also-light: ${{ env.ALSO_LIGHT }}
 
       # The assemble-image action decides in shell which build artifacts belong to an attempt.
       - name: Test the assemble-image artifact choice
@@ -86,6 +89,7 @@ jobs:
         uses: ./.github/actions/light-change
         with:
           workflow: lint.yml
+          also-light: ${{ env.ALSO_LIGHT }}
 
       - name: Install the Rust toolchain
         if: steps.change.outputs.light != 'true'
