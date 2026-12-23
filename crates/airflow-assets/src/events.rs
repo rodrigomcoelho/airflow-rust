@@ -12,9 +12,10 @@
 //! task-success path (`airflow-execution`). Listener hooks (`notify_asset_created`,
 //! `notify_asset_changed`, `notify_asset_event_emitted`) are user plugin code this stack cannot
 //! run; they are the same documented boundary as the import-error listeners (DP-07). A custom
-//! partition mapper is user code too: when it is not one of the built-ins handled below the
-//! event is still recorded, the non-partitioned consumers are queued, and the partitioned
-//! consumer is skipped with a `Log` row, like the reference does when `to_downstream` raises.
+//! partition mapper, or a mapper whose format uses a strftime directive this stack does not
+//! implement, is user code too: the event is still recorded, the other consumers are queued,
+//! and the partitioned consumer gets one `unsupported partition mapper` row instead of the
+//! reference's `failed to map partition_key` (3.4.1 would have mapped it).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -22,6 +23,8 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
+
+use crate::mappers::PartitionMapper;
 
 /// The task attempt that produced an event (`asset_event.source_*`).
 #[derive(Debug, Clone)]
@@ -334,81 +337,6 @@ fn rollup_fingerprint(var: &Map<String, Value>) -> Value {
     Value::Object(entries.into_iter().collect())
 }
 
-/// The part of a partition mapper this stack can execute.
-#[derive(Debug, Clone, PartialEq)]
-enum Mapper {
-    Identity {
-        max_downstream_keys: Option<usize>,
-    },
-    Fixed {
-        downstream_key: String,
-        max_downstream_keys: Option<usize>,
-    },
-    Unsupported {
-        type_name: String,
-    },
-}
-
-impl Mapper {
-    fn parse(value: &Value) -> Self {
-        let type_name = value
-            .get("__type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let body = value.get("__var").and_then(Value::as_object);
-        let max_downstream_keys = body
-            .and_then(|body| body.get("max_downstream_keys"))
-            .and_then(Value::as_u64)
-            .map(|value| value as usize);
-        match type_name.rsplit('.').next() {
-            Some("IdentityMapper") => Mapper::Identity {
-                max_downstream_keys,
-            },
-            Some("FixedKeyMapper") => match body
-                .and_then(|body| body.get("downstream_key"))
-                .and_then(Value::as_str)
-            {
-                Some(key) => Mapper::Fixed {
-                    downstream_key: key.to_string(),
-                    max_downstream_keys,
-                },
-                None => Mapper::Unsupported { type_name },
-            },
-            _ => Mapper::Unsupported { type_name },
-        }
-    }
-
-    fn to_downstream(&self, key: &str) -> Option<Vec<String>> {
-        match self {
-            Mapper::Identity { .. } => Some(vec![key.to_string()]),
-            Mapper::Fixed { downstream_key, .. } => Some(vec![downstream_key.clone()]),
-            Mapper::Unsupported { .. } => None,
-        }
-    }
-
-    fn carry_partition_date(&self, date: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
-        match self {
-            // Identity is the only built-in whose key carries no temporal meaning.
-            Mapper::Identity { .. } => date,
-            _ => None,
-        }
-    }
-
-    const fn max_downstream_keys(&self) -> Option<usize> {
-        match self {
-            Mapper::Identity {
-                max_downstream_keys,
-            }
-            | Mapper::Fixed {
-                max_downstream_keys,
-                ..
-            } => *max_downstream_keys,
-            Mapper::Unsupported { .. } => None,
-        }
-    }
-}
-
 fn config_int(section: &str, key: &str, default: i64) -> i64 {
     airflow_config::get(section, key)
         .and_then(|value| value.trim().parse().ok())
@@ -421,99 +349,216 @@ fn config_bool(section: &str, key: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 
-/// `_get_latest_pending_apdr` (`assets/manager.py:783-803`).
-async fn latest_pending_apdr(
+/// One pending APDR row: `(id, partition_key, partition_date)`.
+type PendingApdr = (i32, String, Option<DateTime<Utc>>);
+
+/// The pending APDRs of one consumer, locked in id order: two events for the same Dags then
+/// queue in one order instead of deadlocking, and the scheduler cannot turn a row into a run
+/// between the read and the date reconcile.
+async fn pending_apdrs(
     tx: &mut Transaction<'_, Postgres>,
     target_dag_id: &str,
-    target_key: &str,
-) -> Result<Option<(i32, Option<DateTime<Utc>>)>, sqlx::Error> {
+    keys: &[String],
+) -> Result<Vec<PendingApdr>, sqlx::Error> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
     sqlx::query_as(
-        "select id, partition_date from asset_partition_dag_run \
-         where target_dag_id = $1 and partition_key = $2 and created_dag_run_id is null \
-         order by id desc limit 1",
+        "select id, partition_key, partition_date from asset_partition_dag_run \
+         where target_dag_id = $1 and partition_key = any($2) and created_dag_run_id is null \
+         order by id for update",
     )
     .bind(target_dag_id)
-    .bind(target_key)
-    .fetch_optional(&mut **tx)
+    .bind(keys)
+    .fetch_all(&mut **tx)
     .await
 }
 
-/// `_reconcile_partition_date` (`assets/manager.py:805-846`): adopt when empty, suppress on a
-/// disagreement, keep otherwise.
-async fn reconcile_partition_date(
+/// `_get_latest_pending_apdr`: the read is ordered by id, so the last row of a key wins.
+fn latest_by_key(rows: Vec<PendingApdr>) -> HashMap<String, (i32, Option<DateTime<Utc>>)> {
+    let mut latest = HashMap::new();
+    for (id, key, date) in rows {
+        latest.insert(key, (id, date));
+    }
+    latest
+}
+
+/// `_reconcile_partition_date` (`assets/manager.py:805-846`) for a whole key set: adopt when
+/// empty, suppress on a disagreement, keep otherwise.
+async fn reconcile_partition_dates(
     tx: &mut Transaction<'_, Postgres>,
-    apdr_id: i32,
-    existing: Option<DateTime<Utc>>,
+    latest: &HashMap<String, (i32, Option<DateTime<Utc>>)>,
     incoming: Option<DateTime<Utc>>,
 ) -> Result<(), sqlx::Error> {
-    match (existing, incoming) {
-        (None, Some(date)) => {
-            sqlx::query("update asset_partition_dag_run set partition_date = $2, updated_at = now() where id = $1")
-                .bind(apdr_id)
-                .bind(date)
-                .execute(&mut **tx)
-                .await?;
+    let Some(incoming) = incoming else {
+        return Ok(());
+    };
+    let mut adopt = Vec::new();
+    let mut suppress = Vec::new();
+    for (id, existing) in latest.values() {
+        match existing {
+            None => adopt.push(*id),
+            Some(date) if *date != incoming => suppress.push(*id),
+            Some(_) => {}
         }
-        (Some(existing), Some(incoming)) if existing != incoming => {
-            sqlx::query("update asset_partition_dag_run set partition_date = null, updated_at = now() where id = $1")
-                .bind(apdr_id)
-                .execute(&mut **tx)
-                .await?;
+    }
+    for (ids, date) in [(&adopt, Some(incoming)), (&suppress, None)] {
+        if ids.is_empty() {
+            continue;
         }
-        _ => {}
+        sqlx::query(
+            "update asset_partition_dag_run set partition_date = $2, updated_at = now() \
+             where id = any($1)",
+        )
+        .bind(ids)
+        .bind(date)
+        .execute(&mut **tx)
+        .await?;
     }
     Ok(())
 }
 
-/// `_get_or_create_apdr` (`assets/manager.py:676-781`).
-async fn get_or_create_apdr(
+/// The APDR insert of `_get_or_create_apdr`: one row per key, sorted so concurrent events take
+/// the pending-key unique index in the same order. A pending key is only set when batching, so
+/// two events can never create two reusable pending rows for one key.
+async fn insert_apdrs(
     tx: &mut Transaction<'_, Postgres>,
     target_dag_id: &str,
-    target_key: &str,
-    target_partition_date: Option<DateTime<Utc>>,
+    keys: &[String],
+    partition_date: Option<DateTime<Utc>>,
     fingerprint: &Value,
     allow_reuse: bool,
-) -> Result<i32, sqlx::Error> {
-    if allow_reuse
-        && let Some((id, existing)) = latest_pending_apdr(tx, target_dag_id, target_key).await?
-    {
-        reconcile_partition_date(tx, id, existing, target_partition_date).await?;
-        return Ok(id);
+) -> Result<(), sqlx::Error> {
+    if keys.is_empty() {
+        return Ok(());
     }
-    let attempts = 2;
-    for attempt in 1..=attempts {
-        let pending = allow_reuse.then_some(target_key);
-        let inserted: Option<i32> = sqlx::query_scalar(
-            r#"
-            insert into asset_partition_dag_run
-                (target_dag_id, created_dag_run_id, partition_key, pending_partition_key,
-                 partition_date, rollup_fingerprint, created_at, updated_at)
-            values ($1, null, $2, $3, $4, $5, now(), now())
-            on conflict (target_dag_id, pending_partition_key) do nothing
-            returning id
-            "#,
-        )
-        .bind(target_dag_id)
-        .bind(target_key)
-        .bind(pending)
-        .bind(target_partition_date)
-        .bind(fingerprint)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if let Some(id) = inserted {
-            return Ok(id);
+    sqlx::query(
+        r#"
+        insert into asset_partition_dag_run
+            (target_dag_id, created_dag_run_id, partition_key, pending_partition_key,
+             partition_date, rollup_fingerprint, created_at, updated_at)
+        select $1, null, t.key, case when $2 then t.key end, $3, $4, now(), now()
+          from unnest($5::varchar[]) as t(key)
+         order by t.key
+        on conflict (target_dag_id, pending_partition_key) do nothing
+        "#,
+    )
+    .bind(target_dag_id)
+    .bind(allow_reuse)
+    .bind(partition_date)
+    .bind(fingerprint)
+    .bind(keys)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// `_get_or_create_apdr` for every occurrence of `keys` (already sorted), as a set: the
+/// pending rows of the consumer are read once and written once, whatever the fan-out.
+///
+/// Returns one APDR id per occurrence, in order. With reuse every occurrence of a key shares
+/// its pending row; without reuse each occurrence gets its own, like the reference.
+async fn apdr_ids_per_occurrence(
+    tx: &mut Transaction<'_, Postgres>,
+    target_dag_id: &str,
+    keys: &[String],
+    allow_reuse: bool,
+    partition_date: Option<DateTime<Utc>>,
+    fingerprint: &Value,
+) -> Result<Vec<i32>, sqlx::Error> {
+    let unique: Vec<String> = keys
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if allow_reuse {
+        let mut latest = latest_by_key(pending_apdrs(tx, target_dag_id, &unique).await?);
+        reconcile_partition_dates(tx, &latest, partition_date).await?;
+        let mut missing: Vec<String> = unique
+            .iter()
+            .filter(|key| !latest.contains_key(*key))
+            .cloned()
+            .collect();
+        for attempt in 1..=2 {
+            if missing.is_empty() {
+                break;
+            }
+            insert_apdrs(
+                tx,
+                target_dag_id,
+                &missing,
+                partition_date,
+                fingerprint,
+                true,
+            )
+            .await?;
+            for (key, id) in latest_by_key(pending_apdrs(tx, target_dag_id, &missing).await?) {
+                latest.insert(key, id);
+            }
+            missing.retain(|key| !latest.contains_key(key));
+            if attempt == 2 && !missing.is_empty() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "could not get or create an asset partition dag run for {target_dag_id}/{}",
+                    missing.join(", ")
+                )));
+            }
         }
-        if let Some((id, existing)) = latest_pending_apdr(tx, target_dag_id, target_key).await? {
-            reconcile_partition_date(tx, id, existing, target_partition_date).await?;
-            return Ok(id);
+        Ok(keys.iter().map(|key| latest[key].0).collect())
+    } else {
+        insert_apdrs(tx, target_dag_id, keys, partition_date, fingerprint, false).await?;
+        let mut ids_by_key: HashMap<String, Vec<i32>> = HashMap::new();
+        for (id, key, _) in pending_apdrs(tx, target_dag_id, &unique).await? {
+            ids_by_key.entry(key).or_default().push(id);
         }
-        if attempt == attempts {
-            return Err(sqlx::Error::Protocol(format!(
-                "could not get or create an asset partition dag run for {target_dag_id}/{target_key}"
-            )));
+        // Every APDR of one key is identical; the newest `occurrences` ids are this event's.
+        let mut occurrences: HashMap<&str, usize> = HashMap::new();
+        for key in keys {
+            *occurrences.entry(key).or_default() += 1;
         }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut ids = Vec::with_capacity(keys.len());
+        for key in keys {
+            let pending = &ids_by_key[key.as_str()];
+            let index = seen.entry(key).or_default();
+            ids.push(pending[pending.len() - occurrences[key.as_str()] + *index]);
+            *index += 1;
+        }
+        Ok(ids)
     }
-    unreachable!()
+}
+
+/// The `PartitionedAssetKeyLog` rows of one consumer, as one insert.
+async fn insert_key_log(
+    tx: &mut Transaction<'_, Postgres>,
+    asset_id: i32,
+    event_id: i32,
+    source_key: &str,
+    target_dag_id: &str,
+    target_keys: &[String],
+    apdr_ids: &[i32],
+) -> Result<(), sqlx::Error> {
+    if target_keys.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"
+        insert into partitioned_asset_key_log
+            (asset_id, asset_event_id, asset_partition_dag_run_id, source_partition_key,
+             target_dag_id, target_partition_key, created_at)
+        select $1, $2, t.apdr_id, $3, $4, t.target_key, now()
+          from unnest($5::int[], $6::varchar[]) as t(apdr_id, target_key)
+        "#,
+    )
+    .bind(asset_id)
+    .bind(event_id)
+    .bind(source_key)
+    .bind(target_dag_id)
+    .bind(apdr_ids)
+    .bind(target_keys)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// The serialized Dag root of a target Dag, decompressed when the row is compressed.
@@ -549,7 +594,17 @@ async fn serialized_dag(
     }
 }
 
-/// `_queue_partitioned_dags` (`assets/manager.py:509-674`).
+/// A Python list literal for a log message (`['a', 'b']`), matching the reference's `repr`.
+fn python_list(items: &[String]) -> String {
+    let quoted: Vec<String> = items.iter().map(|item| format!("'{item}'")).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+/// `_queue_partitioned_dags` (`assets/manager.py:510-676`).
+///
+/// The per-consumer errors below are the reference's: a mapper that fails, or a fan-out over
+/// the cap, only skips that consumer. A missing serialized Dag still fails the registration,
+/// like the reference's `RuntimeError`.
 async fn queue_partitioned_dags(
     tx: &mut Transaction<'_, Postgres>,
     event: &PartitionEvent<'_>,
@@ -569,7 +624,17 @@ async fn queue_partitioned_dags(
     } = *event;
     let Some(partition_key) = partition_key.filter(|key| !key.is_empty()) else {
         let message = format!(
-            "Listening Dags are partition-aware but the run has no partition key (listening_dags={dags:?}, asset_id={asset_id})"
+            "Listening Dags are partition-aware but the run has no partition key (listening_dags={}, asset_id={asset_id}, run_id={}, dag_id={}, task_id={})",
+            python_list(dags),
+            source
+                .map(|source| source.run_id.as_str())
+                .unwrap_or("None"),
+            source
+                .map(|source| source.dag_id.as_str())
+                .unwrap_or("None"),
+            source
+                .map(|source| source.task_id.as_str())
+                .unwrap_or("None"),
         );
         log_row(tx, "missing partition key", &message, source).await?;
         return Ok(());
@@ -587,63 +652,112 @@ async fn queue_partitioned_dags(
             )));
         };
         let fingerprint = rollup_fingerprint(var);
-        let mapper = Mapper::parse(&mapper_for(var, asset_name, asset_uri));
-        let Some(target_keys) = mapper.to_downstream(partition_key) else {
-            let Mapper::Unsupported { type_name } = &mapper else {
-                unreachable!()
-            };
-            let message = format!(
-                "Could not map partition_key '{partition_key}' for asset (name='{asset_name}', uri='{asset_uri}') in target Dag '{target_dag}': the {type_name} partition mapper is not ported"
-            );
-            log_row(tx, "failed to map partition_key", &message, source).await?;
-            continue;
+        let mapper_json = mapper_for(var, asset_name, asset_uri);
+        let mapper_type = mapper_json
+            .get("__type")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let mapper = match PartitionMapper::parse(&mapper_json) {
+            Ok(mapper) => mapper,
+            Err(err) => {
+                log_unsupported_mapper(
+                    tx,
+                    source,
+                    target_dag,
+                    asset_name,
+                    asset_uri,
+                    mapper_type,
+                    &err,
+                )
+                .await?;
+                continue;
+            }
         };
-        let cap = mapper.max_downstream_keys().unwrap_or(global_cap as usize);
+        let target_keys = match mapper.to_downstream(partition_key) {
+            Ok(target_keys) => target_keys,
+            Err(err) if err.is_unsupported() => {
+                log_unsupported_mapper(
+                    tx,
+                    source,
+                    target_dag,
+                    asset_name,
+                    asset_uri,
+                    mapper_type,
+                    &err,
+                )
+                .await?;
+                continue;
+            }
+            Err(err) => {
+                let message = format!(
+                    "Could not map partition_key '{partition_key}' for asset (name='{asset_name}', uri='{asset_uri}') in target Dag '{target_dag}'. This likely indicates that the partition mapper in the target Dag is misconfigured or does not support this partition key.\nMapperError: {err}"
+                );
+                log_row(tx, "failed to map partition_key", &message, source).await?;
+                continue;
+            }
+        };
+        let (cap, cap_source) = match mapper.max_downstream_keys {
+            Some(cap) => (cap, format!("max_downstream_keys={cap}")),
+            None => (
+                global_cap.max(0) as usize,
+                format!("[scheduler] partition_mapper_max_downstream_keys={global_cap}"),
+            ),
+        };
         if target_keys.len() > cap {
             let message = format!(
-                "Partition mapper for asset (name='{asset_name}', uri='{asset_uri}') in target Dag '{target_dag}' produced {} downstream keys from partition_key='{partition_key}', exceeding {cap}. No Dag runs were queued for this event.",
+                "Partition mapper for asset (name='{asset_name}', uri='{asset_uri}') in target Dag '{target_dag}' produced {} downstream keys from partition_key='{partition_key}', exceeding {cap_source}. No Dag runs were queued for this event.",
                 target_keys.len()
             );
             log_row(tx, "partition fan-out exceeded", &message, source).await?;
             continue;
         }
+        // The reference wraps this in try/except because a custom override may raise; a custom
+        // mapper is unsupported and never reaches here, so the degrade-to-None case cannot.
         let target_partition_date = mapper.carry_partition_date(partition_date);
         let allow_reuse = var
             .get("batch_asset_events")
             .and_then(Value::as_bool)
             .unwrap_or_else(|| config_bool("scheduler", "batch_asset_events", false));
-        let mut sorted = target_keys;
-        sorted.sort();
-        sorted.dedup();
-        for target_key in sorted {
-            let apdr_id = get_or_create_apdr(
-                tx,
-                target_dag,
-                &target_key,
-                target_partition_date,
-                &fingerprint,
-                allow_reuse,
-            )
-            .await?;
-            sqlx::query(
-                r#"
-                insert into partitioned_asset_key_log
-                    (asset_id, asset_event_id, asset_partition_dag_run_id, source_partition_key,
-                     target_dag_id, target_partition_key, created_at)
-                values ($1, $2, $3, $4, $5, $6, now())
-                "#,
-            )
-            .bind(asset_id)
-            .bind(event_id)
-            .bind(apdr_id)
-            .bind(partition_key)
-            .bind(target_dag)
-            .bind(&target_key)
-            .execute(&mut **tx)
-            .await?;
-        }
+        let mut target_keys = target_keys;
+        target_keys.sort();
+        let apdr_ids = apdr_ids_per_occurrence(
+            tx,
+            target_dag,
+            &target_keys,
+            allow_reuse,
+            target_partition_date,
+            &fingerprint,
+        )
+        .await?;
+        insert_key_log(
+            tx,
+            asset_id,
+            event_id,
+            partition_key,
+            target_dag,
+            &target_keys,
+            &apdr_ids,
+        )
+        .await?;
     }
     Ok(())
+}
+
+/// The documented gap: a mapper this stack cannot run. 3.4.1 would have mapped the key, so
+/// this is deliberately not its `failed to map partition_key` row.
+async fn log_unsupported_mapper(
+    tx: &mut Transaction<'_, Postgres>,
+    source: Option<&TaskEventSource>,
+    target_dag: &str,
+    asset_name: &str,
+    asset_uri: &str,
+    mapper_type: &str,
+    err: &crate::mappers::MapperError,
+) -> Result<(), sqlx::Error> {
+    let message = format!(
+        "Partition mapper for asset (name='{asset_name}', uri='{asset_uri}') in target Dag '{target_dag}' cannot run in the Rust stack: {mapper_type}: {err}. The asset event was recorded and the other consumers were queued."
+    );
+    log_row(tx, "unsupported partition mapper", &message, source).await
 }
 
 /// `AssetManager.register_asset_change` (`assets/manager.py:231-437`).
@@ -926,30 +1040,23 @@ mod tests {
     }
 
     #[test]
-    fn mapper_executes_identity_and_fixed_only() {
-        let identity = Mapper::parse(&json!({
-            "__type": "airflow.partition_mappers.identity.IdentityMapper", "__var": {}
-        }));
+    fn a_log_list_is_a_python_list_literal() {
+        assert_eq!(python_list(&[]), "[]");
         assert_eq!(
-            identity.to_downstream("2026-01-01"),
-            Some(vec!["2026-01-01".to_string()])
+            python_list(&["a".to_string(), "b".to_string()]),
+            "['a', 'b']"
         );
-        assert_eq!(identity.carry_partition_date(None), None);
+    }
 
-        let fixed = Mapper::parse(&json!({
-            "__type": "airflow.partition_mappers.fixed_key.FixedKeyMapper",
-            "__var": {"downstream_key": "all", "max_downstream_keys": 5}
-        }));
-        assert_eq!(
-            fixed.to_downstream("2026-01-01"),
-            Some(vec!["all".to_string()])
-        );
-        assert_eq!(fixed.max_downstream_keys(), Some(5));
-        assert_eq!(fixed.carry_partition_date(None), None);
-
-        let custom = Mapper::parse(&json!({
-            "__type": "plugins.custom.MyMapper", "__var": {}
-        }));
-        assert_eq!(custom.to_downstream("x"), None);
+    #[test]
+    fn the_latest_pending_row_of_a_key_wins() {
+        let rows = vec![
+            (1, "k".to_string(), None),
+            (2, "k".to_string(), Some(Utc::now())),
+            (3, "other".to_string(), None),
+        ];
+        let latest = latest_by_key(rows);
+        assert_eq!(latest["k"].0, 2);
+        assert_eq!(latest["other"].0, 3);
     }
 }
