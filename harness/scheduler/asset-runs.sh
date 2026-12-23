@@ -137,8 +137,13 @@ dump() {
              || '|' || coalesce(dr.partition_key, 'null')
              || '|' || coalesce(dr.partition_date::text, 'null')
              || '|' || coalesce(dr.conf::text, 'null')
-             || '|' || case when dr.partition_key is null then '-'
-                            else left(dr.run_id, length(dr.run_id) - 8) || 'RANDOM' end
+             || '|' || case
+                 when dr.run_type = 'asset_triggered'
+                   then regexp_replace(dr.run_id, '^asset_triggered__.*_[A-Za-z0-9]{8}$',
+                                       'asset_triggered__TIMESTAMP_RANDOM')
+                 when dr.partition_key is not null
+                   then left(dr.run_id, length(dr.run_id) - 8) || 'RANDOM'
+                 else '-' end
              || '|' || coalesce(dr.state, 'null')
         from (select id, dag_id, run_id, run_type, triggered_by, logical_date,
                      data_interval_start, data_interval_end, run_after, partition_key,
@@ -274,6 +279,11 @@ run_side() {
   psql_q "insert into asset_alias_asset (alias_id, asset_id)
           select al.id, a.id from asset_alias al, asset a
            where al.name = 'sc4-alias' and a.name = 's3://sc4/alias-asset'
+          on conflict do nothing" >/dev/null
+  # The failing asset's active row is fixed in advance, so the conflict winner is not decided by
+  # the (unordered) activation query: the active one stays, the other Dag gets the warning.
+  psql_q "insert into asset_active (name, uri)
+          values ('s3://sc4/conflict', 's3://sc4/conflict/1')
           on conflict do nothing" >/dev/null
 
   post_phase_events
