@@ -48,13 +48,9 @@ install_edited() {
     harness/scheduler/fixtures/asset_runs.py > dags/asset_runs.py
 }
 
-# Ask the Dag processor to parse the file now instead of waiting for its refresh interval.
-reparse_dag() {
-  local token
-  token=$(curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/api/v2/dags/$1/details" \
-    | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["file_token"])')
-  curl -sS -o /dev/null -X PUT -H "Authorization: Bearer $TOKEN" \
-    "$BASE/api/v2/parseDagFile/$token"
+# Force a bundle rescan now instead of waiting for the Dag processor's refresh interval.
+rescan_bundle() {
+  $COMPOSE restart airflow-dag-processor >/dev/null
 }
 
 wait_parsed() {
@@ -271,7 +267,7 @@ run_side() {
 
   # Phase 3: a Dag that stops depending on an asset; its queued rows are deleted, no run.
   install_edited
-  reparse_dag sc4_stale
+  rescan_bundle
   local edited=false
   for _ in $(seq 1 150); do
     if [ "$(psql_q "select (asset_expression is null)::text from dag where dag_id = 'sc4_stale'")" = "true" ]; then
@@ -281,7 +277,7 @@ run_side() {
     sleep 2
   done
   if [ "$edited" != true ]; then
-    echo "sc4_stale was not reparsed without its asset" >&2
+    echo "sc4_stale was not reparsed without its asset (serialized versions: $(psql_q "select count(*) from serialized_dag where dag_id = 'sc4_stale'"))" >&2
     return 1
   fi
   fixed_asset_slots
