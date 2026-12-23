@@ -514,7 +514,7 @@ async fn reset_attempt(
                end_date = coalesce(end_date, now()),
                duration = coalesce(duration, case when start_date is not null
                                  then extract(epoch from (now() - start_date)) end),
-               trigger_id = null
+               trigger_id = null, updated_at = now()
          where id = $1::uuid
         "#,
     )
@@ -1677,7 +1677,7 @@ impl Scheduler {
                 .is_some()
             {
                 sqlx::query(
-                    "update task_instance set queued_by_job_id = $2, last_heartbeat_at = coalesce(last_heartbeat_at, now()) where id = $1::uuid",
+                    "update task_instance set queued_by_job_id = $2, last_heartbeat_at = coalesce(last_heartbeat_at, now()), updated_at = now() where id = $1::uuid",
                 )
                 .bind(&id)
                 .bind(self.job_id)
@@ -1752,7 +1752,7 @@ impl Scheduler {
         .await?;
         if stuck < self.config.stuck_retries {
             let updated = sqlx::query(
-                "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now() where id = $1::uuid and state = 'queued' and working_set",
+                "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now(), updated_at = now() where id = $1::uuid and state = 'queued' and working_set",
             )
             .bind(id)
             .execute(self.pool)
@@ -1774,7 +1774,8 @@ impl Scheduler {
                    set state = 'failed', end_date = now(),
                        duration = case when start_date is not null
                                        then extract(epoch from (now() - start_date))
-                                       else duration end
+                                       else duration end,
+                       updated_at = now()
                  where id = $1::uuid and state = 'queued' and working_set
                 "#,
             )
@@ -1804,7 +1805,7 @@ impl Scheduler {
                    next_method = '__fail__',
                    next_kwargs = '{"error": "Trigger timeout"}'::jsonb,
                    scheduled_dttm = now(),
-                   trigger_id = null
+                   trigger_id = null, updated_at = now()
              where state = 'deferred' and trigger_timeout is not null and trigger_timeout < now()
             "#,
         )

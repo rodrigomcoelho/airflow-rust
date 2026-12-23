@@ -204,12 +204,14 @@ pub async fn rendered_map_index(
         ));
     }
     let ti_id = parse_ti_id(id)?;
-    let updated = sqlx::query("update task_instance set rendered_map_index = $2 where id = $1")
-        .bind(ti_id)
-        .bind(index)
-        .execute(pool)
-        .await?
-        .rows_affected();
+    let updated = sqlx::query(
+        "update task_instance set rendered_map_index = $2, updated_at = now() where id = $1",
+    )
+    .bind(ti_id)
+    .bind(index)
+    .execute(pool)
+    .await?
+    .rows_affected();
     if updated == 0 {
         // The handler's own 404 uses the detail as a bare string (`routes/task_instances.py:1428-1432`).
         return Err(ExecutionError::NotFound(json!("Task Instance not found")));

@@ -829,7 +829,7 @@ pub async fn mark_skipped(
     let ids: Vec<Uuid> = ids.iter().copied().collect();
     let now = chrono::Utc::now();
     sqlx::query(
-        "update task_instance set state = 'skipped', start_date = $2, end_date = $2 \
+        "update task_instance set state = 'skipped', start_date = $2, end_date = $2, updated_at = now() \
          where working_set is true and id = any($1::uuid[]) \
            and (state is null or state not in ('running', 'success', 'failed'))",
     )
