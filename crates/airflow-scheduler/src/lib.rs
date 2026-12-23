@@ -9,6 +9,7 @@ pub mod dag_cache;
 pub mod deadlines;
 pub mod mapped;
 pub mod port;
+pub mod start_from_trigger;
 pub mod state;
 
 pub use port::{

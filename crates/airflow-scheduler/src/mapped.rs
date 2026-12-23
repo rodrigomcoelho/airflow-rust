@@ -894,6 +894,8 @@ mod tests {
             on_failure_fail_dagrun: false,
             can_skip_downstream: false,
             start_from_trigger: false,
+            start_trigger_args: None,
+            execution_timeout_secs: None,
             is_empty: false,
             has_execute_callback: false,
             has_success_callback: false,

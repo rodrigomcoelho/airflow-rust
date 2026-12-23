@@ -938,8 +938,9 @@ impl Scheduler {
     }
 
     /// `schedule_tis`: apply the ready actions with state-checked writes, short-circuiting
-    /// trivial `EmptyOperator`s to success and keeping `start_from_trigger` tasks queued with a
-    /// warning instead of deferring them.
+    /// trivial `EmptyOperator`s to success and deferring a `start_from_trigger` task (its trigger
+    /// row is created here, `start_from_trigger.rs`) instead of queueing it to a worker. The
+    /// warning stays only for a task we cannot defer.
     async fn schedule_tis(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -955,6 +956,18 @@ impl Scheduler {
                 && task.start_from_trigger
                 && !task.runs_inline()
             {
+                if crate::start_from_trigger::defer(
+                    tx,
+                    &item.id,
+                    item.old_state.as_deref(),
+                    dag_id,
+                    task,
+                )
+                .await?
+                {
+                    // The TI is deferred, not scheduled: the triggerer starts it.
+                    continue;
+                }
                 self.warn_unsupported(tx, dag_id, &item.task_id, "start_from_trigger")
                     .await?;
             }
