@@ -42,6 +42,7 @@ pub mod task_scope;
 pub mod task_settings;
 pub mod task_state_store;
 pub mod tasks;
+pub mod verify_integrity;
 pub mod xcom_write;
 pub mod xcoms;
 
