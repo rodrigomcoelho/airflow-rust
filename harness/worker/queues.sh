@@ -193,6 +193,12 @@ PINNED_VERSION=$(psql_q "select created_dag_version_id from dag_run where dag_id
   echo "bundle_pinned was created on version '$PINNED_VERSION', not the pinned '$VERSION_ID'" >&2
   exit 1
 }
+# write_dag refreshes the row in place, so the id alone would not show it: read the row back.
+PINNED_ROW=$(psql_q "select coalesce(bundle_version, 'null') || '|' || (version_data is not null) from dag_version where id = '$VERSION_ID'::uuid")
+[ "$PINNED_ROW" = "pinned-v|t" ] || {
+  echo "the pinned version row was rewritten: '$PINNED_ROW'" >&2
+  exit 1
+}
 redis_cli DEL sc1_queue_a >/dev/null
 (sh scripts/run-rust-scheduler.sh > /tmp/worker-queues-bundle.log 2>&1 &)
 for _ in $(seq 1 90); do
