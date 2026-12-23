@@ -40,4 +40,5 @@ tokio = { workspace = true, features = ["process", "io-util", "time", "net", "sy
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
 
 [dev-dependencies]
+airflow-db = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
