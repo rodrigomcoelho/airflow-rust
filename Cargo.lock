@@ -204,6 +204,9 @@ dependencies = [
 name = "airflow-dagrow"
 version = "0.2.0"
 dependencies = [
+ "airflow-config",
+ "airflow-db",
+ "airflow-fernet",
  "chrono",
  "serde",
  "serde_json",
@@ -410,6 +413,7 @@ dependencies = [
 name = "airflow-triggerer"
 version = "0.2.0"
 dependencies = [
+ "airflow-assets",
  "airflow-config",
  "airflow-dags",
  "airflow-db",

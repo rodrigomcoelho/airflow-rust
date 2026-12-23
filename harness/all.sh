@@ -318,6 +318,7 @@ step "dagproc/bundles" sh harness/dagproc/bundles.sh
 step "dagproc/discovery" sh harness/dagproc/discovery.sh
 step "dagproc/discovery-gap" sh harness/dagproc/discovery_gap.sh
 step "dagproc/write" sh harness/dagproc/write.sh
+step "dagproc/watchers" sh harness/dagproc/watchers.sh
 step "dagproc/daemon" sh harness/dagproc/daemon.sh
 callbacks_ab() {
   sh harness/dagproc/callbacks.sh original > /tmp/suite-callbacks-original.txt &&

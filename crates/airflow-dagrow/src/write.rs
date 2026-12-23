@@ -50,6 +50,8 @@ pub enum WriteError {
     Project(crate::ProjectError),
     /// An asset reference names an asset that was not collected in the same batch.
     MissingAsset(String),
+    /// A watcher trigger's kwargs could not be encrypted with `[core] fernet_key`.
+    Encrypt(String),
 }
 
 impl std::fmt::Display for WriteError {
@@ -59,6 +61,9 @@ impl std::fmt::Display for WriteError {
             WriteError::Database(err) => write!(formatter, "database error: {err}"),
             WriteError::Project(err) => write!(formatter, "cannot read asset data: {err}"),
             WriteError::MissingAsset(name) => write!(formatter, "asset {name} was not collected"),
+            WriteError::Encrypt(detail) => {
+                write!(formatter, "cannot encrypt the trigger kwargs: {detail}")
+            }
         }
     }
 }
