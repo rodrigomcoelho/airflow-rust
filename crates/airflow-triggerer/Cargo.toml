@@ -19,7 +19,14 @@ path = "src/main.rs"
 [dependencies]
 airflow-config = { workspace = true }
 airflow-db = { workspace = true }
+airflow-dags = { workspace = true }
+airflow-execution = { workspace = true }
 airflow-fernet = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
-sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "process", "io-util", "sync", "signal"] }
+uuid = { workspace = true, features = ["v4", "v7", "serde"] }
+
+[dev-dependencies]
+flate2 = { workspace = true }

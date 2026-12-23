@@ -7,12 +7,15 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: lint-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # Only the image workflow uses these files; the crates embed none of them.
+  ALSO_LIGHT: ^(dags/|harness/ui-parity/|(docker-)?compose[^/]*\.yaml$|Dockerfile$)
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -26,33 +29,50 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # A step and not a job of its own: another job would wait for a runner twice.
+      - name: Skip a light change
+        id: change
+        uses: ./.github/actions/light-change
+        with:
+          workflow: lint.yml
+          also-light: ${{ env.ALSO_LIGHT }}
+
       # The assemble-image action decides in shell which build artifacts belong to an attempt.
       - name: Test the assemble-image artifact choice
         run: bash .github/actions/assemble-image/test.sh
 
+      - name: Test the light change decision
+        run: bash .github/actions/light-change/test.sh
+
       # The toolchain the Dockerfile builds with; clippy and rustfmt match the compiler.
       - name: Install the Rust toolchain
+        if: steps.change.outputs.light != 'true'
         run: |
           rustup toolchain install 1.99.0 --profile minimal --component rustfmt --component clippy
           rustup default 1.99.0
           rustup target add wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.change.outputs.light != 'true'
         with:
           workspaces: "."
 
       - name: Check formatting
+        if: steps.change.outputs.light != 'true'
         run: cargo fmt --all --check
 
       - name: Clippy the workspace
+        if: steps.change.outputs.light != 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # The UI compiles its server and client halves under different feature sets, so a plain
       # workspace check never sees them.
       - name: Clippy the UI server
+        if: steps.change.outputs.light != 'true'
         run: cargo clippy -p airflow-ui --features server --all-targets --locked -- -D warnings
 
       - name: Clippy the UI client
+        if: steps.change.outputs.light != 'true'
         run: cargo clippy -p airflow-ui --target wasm32-unknown-unknown --locked -- -D warnings
 
   test:
@@ -64,19 +84,30 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Skip a light change
+        id: change
+        uses: ./.github/actions/light-change
+        with:
+          workflow: lint.yml
+          also-light: ${{ env.ALSO_LIGHT }}
+
       - name: Install the Rust toolchain
+        if: steps.change.outputs.light != 'true'
         run: |
           rustup toolchain install 1.99.0 --profile minimal
           rustup default 1.99.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.change.outputs.light != 'true'
         with:
           workspaces: ". -> target/ci-test"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test the workspace
+        if: steps.change.outputs.light != 'true'
         run: cargo test --workspace --locked
 
       # The UI server half is only compiled with the `server` feature.
       - name: Test the UI server
+        if: steps.change.outputs.light != 'true'
         run: cargo test -p airflow-ui --features server --locked

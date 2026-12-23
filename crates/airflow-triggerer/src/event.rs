@@ -11,7 +11,12 @@ const BASE_TASK_END_EVENT: &str = "airflow.triggers.base.BaseTaskEndEvent";
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventPayload {
     Payload(Value),
-    TaskEnd { state: String },
+    TaskEnd {
+        state: String,
+        xcoms: Value,
+        /// The XComs could not be encoded to JSON: end the task, drop them, log this.
+        xcoms_error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +33,10 @@ pub enum RunnerFrame {
     Event {
         id: i32,
         payload: EventPayload,
+        /// The same payload in the pre-serde `BaseSerialization` form, for a stored
+        /// `next_kwargs` that still uses it; `legacy_error` says it could not be encoded.
+        legacy: Option<Value>,
+        legacy_error: Option<String>,
     },
     Callback {
         id: i32,
@@ -39,6 +48,21 @@ pub enum RunnerFrame {
     },
     Finished {
         id: i32,
+    },
+    /// An SDK call made by a trigger (`airflow.sdk` through `SUPERVISOR_COMMS`): the parent answers
+    /// it from the metadata database and the runner resolves the waiting sync or async call.
+    Request {
+        id: u64,
+        /// None when the call runs outside a trigger (an executor thread, or before one starts).
+        trigger_id: Option<i32>,
+        body: Value,
+    },
+    /// The runner could not encode the event payload: the parent fails the task through
+    /// `__fail__` with `reason` and `error`.
+    EventError {
+        id: i32,
+        reason: String,
+        error: String,
     },
 }
 
@@ -84,11 +108,24 @@ pub fn parse_runner_frame(line: &str) -> Option<RunnerFrame> {
                         .and_then(Value::as_str)
                         .unwrap_or("failed")
                         .to_string(),
+                    xcoms: value.get("xcoms").cloned().unwrap_or(Value::Null),
+                    xcoms_error: value
+                        .get("xcoms_error")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                 }
             } else {
                 EventPayload::Payload(value.get("payload").cloned().unwrap_or(Value::Null))
             };
-            Some(RunnerFrame::Event { id: id()?, payload })
+            Some(RunnerFrame::Event {
+                id: id()?,
+                payload,
+                legacy: value.get("legacy_payload").cloned(),
+                legacy_error: value
+                    .get("legacy_error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
         }
         "callback" => {
             let result = if value.get("ok").and_then(Value::as_bool)? {
@@ -106,6 +143,27 @@ pub fn parse_runner_frame(line: &str) -> Option<RunnerFrame> {
                 .map(str::to_string),
         }),
         "finished" => Some(RunnerFrame::Finished { id: id()? }),
+        "request" => Some(RunnerFrame::Request {
+            id: value.get("id").and_then(Value::as_u64)?,
+            trigger_id: value
+                .get("trigger_id")
+                .and_then(Value::as_i64)
+                .and_then(|id| i32::try_from(id).ok()),
+            body: value.get("body").cloned().unwrap_or(Value::Null),
+        }),
+        "event_error" => Some(RunnerFrame::EventError {
+            id: id()?,
+            reason: value
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("Could not resume the task")
+                .to_string(),
+            error: value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error")
+                .to_string(),
+        }),
         _ => None,
     }
 }
@@ -209,7 +267,9 @@ mod tests {
             parse_runner_frame(&line),
             Some(RunnerFrame::Event {
                 id: 7,
-                payload: EventPayload::Payload(payload)
+                payload: EventPayload::Payload(payload),
+                legacy: None,
+                legacy_error: None,
             })
         );
     }
@@ -240,8 +300,12 @@ mod tests {
                 Some(RunnerFrame::Event {
                     id: 1,
                     payload: EventPayload::TaskEnd {
-                        state: state.to_string()
-                    }
+                        state: state.to_string(),
+                        xcoms: Value::Null,
+                        xcoms_error: None,
+                    },
+                    legacy: None,
+                    legacy_error: None,
                 })
             );
         }
@@ -256,7 +320,89 @@ mod tests {
             parse_runner_frame(&line),
             Some(RunnerFrame::Event {
                 id: 1,
-                payload: EventPayload::Payload(json!({"task_instance_state": "success"}))
+                payload: EventPayload::Payload(json!({"task_instance_state": "success"})),
+                legacy: None,
+                legacy_error: None,
+            })
+        );
+    }
+
+    #[test]
+    fn task_end_events_carry_their_xcoms() {
+        let line = json!({
+            "type": "event",
+            "id": 3,
+            "mro": [
+                "airflow.triggers.base.TaskSuccessEvent",
+                "airflow.triggers.base.BaseTaskEndEvent",
+            ],
+            "payload": "success",
+            "state": "success",
+            "xcoms": {"return_value": {"n": 1}},
+        })
+        .to_string();
+        assert_eq!(
+            parse_runner_frame(&line),
+            Some(RunnerFrame::Event {
+                id: 3,
+                payload: EventPayload::TaskEnd {
+                    state: "success".to_string(),
+                    xcoms: json!({"return_value": {"n": 1}}),
+                    xcoms_error: None,
+                },
+                legacy: None,
+                legacy_error: None,
+            })
+        );
+    }
+
+    #[test]
+    fn unencodable_xcoms_keep_the_task_end_and_carry_the_error() {
+        let line = json!({
+            "type": "event",
+            "id": 3,
+            "mro": [
+                "airflow.triggers.base.TaskSuccessEvent",
+                "airflow.triggers.base.BaseTaskEndEvent",
+            ],
+            "payload": "success",
+            "state": "success",
+            "xcoms_error": "TypeError: Object of type set is not JSON serializable",
+        })
+        .to_string();
+        assert_eq!(
+            parse_runner_frame(&line),
+            Some(RunnerFrame::Event {
+                id: 3,
+                payload: EventPayload::TaskEnd {
+                    state: "success".to_string(),
+                    xcoms: Value::Null,
+                    xcoms_error: Some(
+                        "TypeError: Object of type set is not JSON serializable".to_string()
+                    ),
+                },
+                legacy: None,
+                legacy_error: None,
+            })
+        );
+    }
+
+    #[test]
+    fn event_encoding_errors_become_an_event_error_frame() {
+        let line = json!({
+            "type": "event_error",
+            "id": 5,
+            "reason": "Could not resume the task: the event payload could not be serialized",
+            "error": "TypeError: boom",
+        })
+        .to_string();
+        assert_eq!(
+            parse_runner_frame(&line),
+            Some(RunnerFrame::EventError {
+                id: 5,
+                reason: "Could not resume the task: the event payload could not be serialized"
+                    .to_string(),
+                error: "TypeError: boom".to_string(),
             })
         );
     }
@@ -297,6 +443,39 @@ mod tests {
         );
         assert_eq!(parse_runner_frame(r#"{"type":"unknown","id":4}"#), None);
         assert_eq!(parse_runner_frame("not json"), None);
+    }
+
+    #[test]
+    fn sdk_requests_carry_their_id_trigger_and_body() {
+        let line = json!({
+            "type": "request",
+            "id": 9,
+            "trigger_id": 4,
+            "body": {"type": "GetVariable", "key": "k"},
+        })
+        .to_string();
+        assert_eq!(
+            parse_runner_frame(&line),
+            Some(RunnerFrame::Request {
+                id: 9,
+                trigger_id: Some(4),
+                body: json!({"type": "GetVariable", "key": "k"}),
+            })
+        );
+        // A request without an id cannot be answered: drop it instead of guessing.
+        assert_eq!(
+            parse_runner_frame(r#"{"type":"request","trigger_id":4,"body":{}}"#),
+            None
+        );
+        // Without a trigger id it is still answered (no TI scoping), and a malformed body too.
+        assert_eq!(
+            parse_runner_frame(r#"{"type":"request","id":10,"body":{"type":"GetVariable"}}"#),
+            Some(RunnerFrame::Request {
+                id: 10,
+                trigger_id: None,
+                body: json!({"type": "GetVariable"}),
+            })
+        );
     }
 
     #[test]
