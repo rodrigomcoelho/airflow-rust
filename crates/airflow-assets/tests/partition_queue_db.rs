@@ -4,6 +4,7 @@
 //! its own scratch database from `crates/airflow-db/assets/schema.sql` and drops it at the end,
 //! so the configured database is never touched.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use airflow_assets::events::{AssetChange, register_asset_change};
@@ -487,6 +488,88 @@ async fn duplicate_downstream_keys_are_not_collapsed() {
         31
     );
     assert_eq!(key_log(pool).await.len(), 62);
+}
+
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_ASSETS_DSN"]
+async fn key_log_rows_point_at_the_ids_this_event_inserted() {
+    let scratch = scratch().await;
+    let pool = scratch.pool();
+    seed(pool).await;
+    consumer(pool, "own_ids_dag", timetable(identity(), false)).await;
+    // A pending row of the same key with a higher id: to a read-back after the insert, a
+    // transaction committing one between those two statements looks exactly like this.
+    let newer: i32 = sqlx::query_scalar(
+        "insert into asset_partition_dag_run
+             (id, target_dag_id, created_dag_run_id, partition_key, pending_partition_key,
+              partition_date, rollup_fingerprint, created_at, updated_at)
+         values (2147483000, 'own_ids_dag', null, '2026-01-05', null, null, '{}', now(), now())
+         returning id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("newer pending row");
+
+    emit(pool, Some("2026-01-05"), None).await;
+
+    let logged: Vec<i32> =
+        sqlx::query_scalar("select asset_partition_dag_run_id from partitioned_asset_key_log")
+            .fetch_all(pool)
+            .await
+            .expect("key log");
+    let own: i32 = sqlx::query_scalar("select id from asset_partition_dag_run where id <> $1")
+        .bind(newer)
+        .fetch_one(pool)
+        .await
+        .expect("own row");
+    assert_eq!(
+        logged,
+        vec![own],
+        "the key log points at the row this event inserted, never at a newer one"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_ASSETS_DSN"]
+async fn a_reused_pending_row_reconciles_its_partition_date() {
+    let scratch = scratch().await;
+    let pool = scratch.pool().clone();
+    seed(&pool).await;
+    consumer(&pool, "date_dag", timetable(identity(), true)).await;
+    let date = |value: &str| {
+        DateTime::parse_from_rfc3339(value)
+            .expect("date")
+            .with_timezone(&Utc)
+    };
+    let key = "2026-01-05";
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let spawn = |value: &'static str| {
+        let pool = pool.clone();
+        let barrier = barrier.clone();
+        tokio::spawn(async move {
+            barrier.wait().await;
+            emit(&pool, Some(key), Some(date(value))).await;
+        })
+    };
+    let (first, second) = (spawn("2026-01-01T00:00:00Z"), spawn("2026-02-01T00:00:00Z"));
+    first.await.expect("first event");
+    second.await.expect("second event");
+    let rows = pending(&pool).await;
+    assert_eq!(rows.len(), 1, "both events share the pending row");
+    assert_eq!(
+        rows[0].2, None,
+        "two different carried dates suppress the stored one"
+    );
+
+    // The sequential states, which need no race: an empty date is adopted, an agreeing one
+    // kept, a disagreeing one suppressed.
+    let third = date("2026-03-01T00:00:00Z");
+    emit(&pool, Some(key), Some(third)).await;
+    assert_eq!(pending(&pool).await[0].2, Some(third));
+    emit(&pool, Some(key), Some(third)).await;
+    assert_eq!(pending(&pool).await[0].2, Some(third));
+    emit(&pool, Some(key), Some(date("2026-04-01T00:00:00Z"))).await;
+    assert_eq!(pending(&pool).await[0].2, None);
 }
 
 #[tokio::test]

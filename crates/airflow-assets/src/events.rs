@@ -384,9 +384,11 @@ fn latest_by_key(rows: Vec<PendingApdr>) -> HashMap<String, (i32, Option<DateTim
 }
 
 /// `_reconcile_partition_date` (`assets/manager.py:805-846`) for a whole key set: adopt when
-/// empty, suppress on a disagreement, keep otherwise.
+/// empty, suppress on a disagreement, keep otherwise. A suppressed date leaves one log line,
+/// like the reference's `log.warning`: it is the only trace of the conflict.
 async fn reconcile_partition_dates(
     tx: &mut Transaction<'_, Postgres>,
+    target_dag_id: &str,
     latest: &HashMap<String, (i32, Option<DateTime<Utc>>)>,
     incoming: Option<DateTime<Utc>>,
 ) -> Result<(), sqlx::Error> {
@@ -395,10 +397,17 @@ async fn reconcile_partition_dates(
     };
     let mut adopt = Vec::new();
     let mut suppress = Vec::new();
-    for (id, existing) in latest.values() {
+    for (key, (id, existing)) in latest {
         match existing {
             None => adopt.push(*id),
-            Some(date) if *date != incoming => suppress.push(*id),
+            Some(date) if *date != incoming => {
+                eprintln!(
+                    "airflow-assets: conflicting partition_date for {target_dag_id}/{key}: stored {}, incoming {}; suppressing it to null",
+                    date.to_rfc3339(),
+                    incoming.to_rfc3339()
+                );
+                suppress.push(*id);
+            }
             Some(_) => {}
         }
     }
@@ -421,6 +430,9 @@ async fn reconcile_partition_dates(
 /// The APDR insert of `_get_or_create_apdr`: one row per key, sorted so concurrent events take
 /// the pending-key unique index in the same order. A pending key is only set when batching, so
 /// two events can never create two reusable pending rows for one key.
+///
+/// Returns the rows this statement inserted: the caller owns them, a newer row another
+/// transaction commits afterwards cannot be mistaken for one of its own.
 async fn insert_apdrs(
     tx: &mut Transaction<'_, Postgres>,
     target_dag_id: &str,
@@ -428,11 +440,11 @@ async fn insert_apdrs(
     partition_date: Option<DateTime<Utc>>,
     fingerprint: &Value,
     allow_reuse: bool,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<(i32, String)>, sqlx::Error> {
     if keys.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    sqlx::query(
+    sqlx::query_as(
         r#"
         insert into asset_partition_dag_run
             (target_dag_id, created_dag_run_id, partition_key, pending_partition_key,
@@ -441,6 +453,7 @@ async fn insert_apdrs(
           from unnest($5::varchar[]) as t(key)
          order by t.key
         on conflict (target_dag_id, pending_partition_key) do nothing
+        returning id, partition_key
         "#,
     )
     .bind(target_dag_id)
@@ -448,9 +461,8 @@ async fn insert_apdrs(
     .bind(partition_date)
     .bind(fingerprint)
     .bind(keys)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+    .fetch_all(&mut **tx)
+    .await
 }
 
 /// `_get_or_create_apdr` for every occurrence of `keys` (already sorted), as a set: the
@@ -474,7 +486,7 @@ async fn apdr_ids_per_occurrence(
         .collect();
     if allow_reuse {
         let mut latest = latest_by_key(pending_apdrs(tx, target_dag_id, &unique).await?);
-        reconcile_partition_dates(tx, &latest, partition_date).await?;
+        reconcile_partition_dates(tx, target_dag_id, &latest, partition_date).await?;
         let mut missing: Vec<String> = unique
             .iter()
             .filter(|key| !latest.contains_key(*key))
@@ -493,9 +505,12 @@ async fn apdr_ids_per_occurrence(
                 true,
             )
             .await?;
-            for (key, id) in latest_by_key(pending_apdrs(tx, target_dag_id, &missing).await?) {
-                latest.insert(key, id);
-            }
+            // A conflicting insert left the winner's row: it is read again, and reconciled
+            // too, because the winner's date may disagree with this event's (3.4.1 does the
+            // same in its IntegrityError branch).
+            let winners = latest_by_key(pending_apdrs(tx, target_dag_id, &missing).await?);
+            reconcile_partition_dates(tx, target_dag_id, &winners, partition_date).await?;
+            latest.extend(winners);
             missing.retain(|key| !latest.contains_key(key));
             if attempt == 2 && !missing.is_empty() {
                 return Err(sqlx::Error::Protocol(format!(
@@ -506,22 +521,21 @@ async fn apdr_ids_per_occurrence(
         }
         Ok(keys.iter().map(|key| latest[key].0).collect())
     } else {
-        insert_apdrs(tx, target_dag_id, keys, partition_date, fingerprint, false).await?;
+        let inserted =
+            insert_apdrs(tx, target_dag_id, keys, partition_date, fingerprint, false).await?;
         let mut ids_by_key: HashMap<String, Vec<i32>> = HashMap::new();
-        for (id, key, _) in pending_apdrs(tx, target_dag_id, &unique).await? {
+        for (id, key) in inserted {
             ids_by_key.entry(key).or_default().push(id);
         }
-        // Every APDR of one key is identical; the newest `occurrences` ids are this event's.
-        let mut occurrences: HashMap<&str, usize> = HashMap::new();
-        for key in keys {
-            *occurrences.entry(key).or_default() += 1;
+        for ids in ids_by_key.values_mut() {
+            ids.sort_unstable();
         }
+        // Every APDR of one key is identical; the occurrence order is the key order.
         let mut seen: HashMap<&str, usize> = HashMap::new();
         let mut ids = Vec::with_capacity(keys.len());
         for key in keys {
-            let pending = &ids_by_key[key.as_str()];
-            let index = seen.entry(key).or_default();
-            ids.push(pending[pending.len() - occurrences[key.as_str()] + *index]);
+            let index = seen.entry(key.as_str()).or_default();
+            ids.push(ids_by_key[key.as_str()][*index]);
             *index += 1;
         }
         Ok(ids)
@@ -613,6 +627,13 @@ async fn queue_partitioned_dags(
     if dags.is_empty() {
         return Ok(());
     }
+    // The reference sorts the partitioned Dags by dag_id in `_queue_dagruns` before this call,
+    // and `register_asset_change` already hands over a BTreeMap's keys. Sorting again here makes
+    // the consumer order (and so the lock order of their APDR rows) local to this function for
+    // every caller: two events sharing several consumers take them in the same order.
+    let mut dags = dags.to_vec();
+    dags.sort();
+    let dags = dags.as_slice();
     let PartitionEvent {
         asset_id,
         asset_name,
