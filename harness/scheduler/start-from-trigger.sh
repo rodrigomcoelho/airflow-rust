@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # start_from_trigger: a ready task with start_trigger_args is deferred by the scheduler
-# (trigger row created, next_method/timeout written) instead of queued to a worker, and the
-# triggerer then starts it. A plain one, one with templated trigger kwargs, a mapped one and
-# one whose trigger times out. Runs against the reference scheduler (original) or the native
-# one (--rust); the triggerer stays the reference one.
+# (trigger row created, next_method/next_kwargs/timeout written) instead of queued to a worker,
+# and the triggerer then starts it. A plain one, one with templated trigger kwargs, a mapped
+# one, one whose trigger times out and a provider DateTimeSensor. Runs against the reference
+# scheduler (original) or the native one (--rust); the triggerer stays the reference one.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -18,7 +18,7 @@ rm -f logs/trigger_fixture/start_from_trigger.log
 cleanup() {
   pkill -f "airflow-scheduler" 2>/dev/null || true
   rm -f dags/start_from_trigger.py
-  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-triggerer >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -31,6 +31,9 @@ done
   echo "the dag-processor did not pick up the fixture" >&2; exit 1; }
 psql_q "update dag set is_paused = false where dag_id = 'start_from_trigger'" >/dev/null
 
+# The triggerer stays down until the deferred snapshot is taken: otherwise it resumes the
+# fast tasks while the loop below waits for all of them to be deferred at once.
+$COMPOSE stop airflow-triggerer >/dev/null
 if [ "$MODE" = "--rust" ]; then
   $COMPOSE stop airflow-scheduler >/dev/null
   (sh scripts/run-rust-scheduler.sh > /tmp/start-from-trigger-scheduler.log 2>&1 &)
@@ -42,22 +45,29 @@ curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type:
   http://localhost:8080/api/v2/dags/start_from_trigger/dagRuns
 
 # The deferred state of every TI, while it waits: the trigger row and what the scheduler wrote.
+# The trigger id is per run and not selected; the classpath and the kwargs are compared.
 deferred_rows() {
   psql_q "select 'deferred=' || ti.task_id || '|map=' || ti.map_index || '|try=' || ti.try_number
                  || '|next=' || coalesce(ti.next_method, '-')
+                 || '|next_kwargs=' || coalesce(ti.next_kwargs::text, '-')
                  || '|timeout=' || (ti.trigger_timeout is not null)::text
                  || '|trigger=' || coalesce(t.classpath, '-')
+                 || '|kwargs=' || coalesce(t.kwargs::jsonb::text, '-')
             from task_instance ti left join trigger t on t.id = ti.trigger_id
            where ti.dag_id = 'start_from_trigger' and ti.run_id = 'sft_1'
              and ti.state = 'deferred'
            order by ti.task_id, ti.map_index"
 }
+# plain, templated, mapped (2), timeout, date_time.
 for _ in $(seq 1 120); do
-  [ "$(psql_q "select count(*) from task_instance where dag_id = 'start_from_trigger' and run_id = 'sft_1' and state = 'deferred'")" = "5" ] && break
+  [ "$(psql_q "select count(*) from task_instance where dag_id = 'start_from_trigger' and run_id = 'sft_1' and state = 'deferred'")" = "6" ] && break
   sleep 1
 done
-# The trigger ids are per run: the shape is compared, not the number.
-deferred_rows | sed -E 's/\|trigger=[^|]*/|trigger=<classpath>/'
+[ "$(psql_q "select count(*) from task_instance where dag_id = 'start_from_trigger' and run_id = 'sft_1' and state = 'deferred'")" = "6" ] || {
+  echo "not every start_from_trigger task was deferred" >&2; exit 1; }
+deferred_rows
+# Now nothing can resume them behind the snapshot's back.
+$COMPOSE start airflow-triggerer >/dev/null
 
 state=""
 for _ in $(seq 1 240); do

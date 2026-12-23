@@ -7,8 +7,9 @@ not defer sends it to a worker, where ``execute`` raises.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
+from airflow.providers.standard.sensors.date_time import DateTimeSensor
 from airflow.sdk import DAG
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.triggers.base import BaseTrigger, StartTriggerArgs, TriggerEvent
@@ -19,16 +20,33 @@ class ValueTrigger(BaseTrigger):
 
     template_fields = ("value",)
 
-    def __init__(self, value: str = "", sleep: float = 0.0, name: str = "value"):
+    def __init__(
+        self,
+        value: str = "",
+        sleep: float = 0.0,
+        name: str = "value",
+        when: datetime | None = None,
+        delay: timedelta | None = None,
+    ):
         super().__init__()
         self.value = value
         self.sleep = sleep
         self.name = name
+        self.when = when
+        self.delay = delay
 
     def serialize(self):
+        # A datetime and a timedelta ride along: the stored kwargs must keep their
+        # serialization envelopes.
         return (
             "start_from_trigger.ValueTrigger",
-            {"value": self.value, "sleep": self.sleep, "name": self.name},
+            {
+                "value": self.value,
+                "sleep": self.sleep,
+                "name": self.name,
+                "when": self.when,
+                "delay": self.delay,
+            },
         )
 
     async def run(self):
@@ -51,7 +69,12 @@ class StartOperator(BaseOperator):
     value = ""
     start_trigger_args = StartTriggerArgs(
         trigger_cls="start_from_trigger.ValueTrigger",
-        trigger_kwargs={"value": "plain", "name": "plain"},
+        trigger_kwargs={
+            "value": "plain",
+            "name": "plain",
+            "when": datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+            "delay": timedelta(minutes=1, seconds=30),
+        },
         next_method="execute_complete",
     )
 
@@ -100,3 +123,9 @@ with DAG(
     templated = TemplatedStartOperator(task_id="templated")
     mapped = MappedStartOperator.partial(task_id="mapped").expand(value=["m0", "m1"])
     timeout = TimeoutStartOperator(task_id="timeout")
+    # A real provider sensor: its start trigger kwargs carry a datetime.
+    date_time = DateTimeSensor(
+        task_id="date_time",
+        target_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        start_from_trigger=True,
+    )
