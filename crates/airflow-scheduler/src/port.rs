@@ -9,7 +9,7 @@
 //! Scope: enough to drive a manual run with `all_success` upstreams, retries and deferred tasks to
 //! a terminal state with the Python worker. See `docs/research/scheduler.md` for what is deferred.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -89,21 +89,44 @@ fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
     })
 }
 
+/// One Dag's stored data is unusable: it did not decode, or it is not the shape the scheduler
+/// reads. Unlike a database failure this skips only that Dag for the pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DagDataError {
+    pub dag_id: String,
+    pub version: Option<String>,
+    pub reason: String,
+}
+
+impl std::fmt::Display for DagDataError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.version {
+            Some(version) => write!(
+                f,
+                "dag {} version {}: {}",
+                self.dag_id, version, self.reason
+            ),
+            None => write!(f, "dag {}: {}", self.dag_id, self.reason),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum SchedulerError {
     Database(sqlx::Error),
+    /// A Dag's data, never the database: the pass logs it and moves on to the next Dag.
+    DagData(DagDataError),
     Workload(airflow_executor::TokenError),
     Publish(airflow_executor::PublishError),
-    MissingDag(String),
 }
 
 impl std::fmt::Display for SchedulerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SchedulerError::Database(err) => write!(f, "database: {err}"),
+            SchedulerError::DagData(err) => write!(f, "{err}"),
             SchedulerError::Workload(err) => write!(f, "workload token: {err}"),
             SchedulerError::Publish(err) => write!(f, "publish: {err}"),
-            SchedulerError::MissingDag(dag_id) => write!(f, "no serialized DAG for {dag_id}"),
         }
     }
 }
@@ -114,6 +137,26 @@ impl From<sqlx::Error> for SchedulerError {
     fn from(err: sqlx::Error) -> Self {
         SchedulerError::Database(err)
     }
+}
+
+impl From<DagDataError> for SchedulerError {
+    fn from(err: DagDataError) -> Self {
+        SchedulerError::DagData(err)
+    }
+}
+
+/// One Dag's unusable data as the error the pass logs and skips.
+fn dag_data_error(
+    dag_id: &str,
+    version: Option<&str>,
+    reason: impl Into<String>,
+) -> SchedulerError {
+    DagDataError {
+        dag_id: dag_id.to_string(),
+        version: version.map(str::to_string),
+        reason: reason.into(),
+    }
+    .into()
 }
 
 #[derive(Debug, Clone)]
@@ -308,11 +351,13 @@ where
 }
 
 /// The stored document of one Dag version, read by `dag_version_id`, decoding the compressed
-/// form (`[core] compress_serialized_dags` leaves `data` JSON null).
-async fn dag_version_document<'e, E>(
+/// form (`[core] compress_serialized_dags` leaves `data` JSON null). A payload that does not
+/// decode is that Dag's problem, not the pass's: [`SchedulerError::DagData`] names it.
+async fn dag_document<'e, E>(
     executor: E,
+    dag_id: &str,
     version: &str,
-) -> Result<Option<Value>, sqlx::Error>
+) -> Result<Option<Value>, SchedulerError>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
@@ -333,10 +378,54 @@ where
             let Some(blob) = compressed else {
                 return Ok(None);
             };
-            airflow_db::decode_compressed_payload(&blob).map_err(sqlx::Error::Protocol)?
+            match airflow_db::decode_compressed_payload(&blob) {
+                Ok(data) => data,
+                Err(reason) => return Err(dag_data_error(dag_id, Some(version), reason)),
+            }
         }
     };
+    check_dag_shape(dag_id, version, &data)?;
     Ok(Some(data))
+}
+
+/// The shape every scheduler reader indexes: an object with a `dag` object whose `tasks` is a
+/// list of entries carrying a task id. Valid JSON of another shape is unreadable, never an
+/// empty Dag (which would look finished and could fail or remove its task instances).
+fn check_dag_shape(dag_id: &str, version: &str, data: &Value) -> Result<(), SchedulerError> {
+    let Some(dag) = data.get("dag") else {
+        return Err(dag_data_error(
+            dag_id,
+            Some(version),
+            "stored data has no 'dag' object",
+        ));
+    };
+    if !dag.is_object() {
+        return Err(dag_data_error(
+            dag_id,
+            Some(version),
+            "stored 'dag' is not an object",
+        ));
+    }
+    let Some(tasks) = dag.get("tasks").and_then(Value::as_array) else {
+        return Err(dag_data_error(
+            dag_id,
+            Some(version),
+            "stored Dag has no 'tasks' list",
+        ));
+    };
+    if tasks.iter().any(|task| {
+        task.get("__var")
+            .and_then(|raw| raw.get("task_id"))
+            .and_then(Value::as_str)
+            .is_none()
+    }) {
+        return Err(dag_data_error(
+            dag_id,
+            Some(version),
+            "stored Dag has a task without a task_id",
+        ));
+    }
+    Ok(())
 }
 
 /// The latest version of several Dags, one row per Dag (`distinct on`).
@@ -557,6 +646,8 @@ impl Scheduler {
     pub async fn run_once(&self) -> Result<RunActions, SchedulerError> {
         self.heartbeat().await?;
         let mut actions = 0;
+        // A Dag with unusable data is logged once and skipped for the rest of the pass.
+        let mut skipped: HashSet<String> = HashSet::new();
         let due = self
             .last_adoption
             .lock()
@@ -594,7 +685,7 @@ impl Scheduler {
                 *last = Some(std::time::Instant::now());
             }
         }
-        actions += self.create_scheduled_runs().await?;
+        actions += self.create_scheduled_runs(&mut skipped).await?;
         actions += self.check_trigger_timeouts().await?;
         actions += self.check_awaiting_input_timeouts().await?;
         actions += self.check_stuck_queued().await?;
@@ -619,8 +710,15 @@ impl Scheduler {
             cache.retain(|dag_id, _| runs.iter().any(|(active, _)| active == dag_id));
         }
         for (dag_id, run_id) in &runs {
+            if skipped.contains(dag_id) {
+                continue;
+            }
             match self.schedule_run(dag_id, run_id).await {
                 Ok(done) => actions += done,
+                Err(SchedulerError::DagData(err)) => {
+                    eprintln!("airflow-scheduler: skipping {err}");
+                    skipped.insert(dag_id.clone());
+                }
                 Err(err) => eprintln!("airflow-scheduler: scheduling {dag_id}.{run_id}: {err}"),
             }
         }
@@ -854,7 +952,10 @@ impl Scheduler {
 
     /// `_create_dagruns_for_dags` + `_create_dag_runs`: the pending slot the dag-processor left on
     /// the `dag` row becomes a queued run, then the row advances with the timetable.
-    async fn create_scheduled_runs(&self) -> Result<usize, SchedulerError> {
+    async fn create_scheduled_runs(
+        &self,
+        skipped: &mut HashSet<String>,
+    ) -> Result<usize, SchedulerError> {
         let rows = sqlx::query(
             r#"
             select dag_id, next_dagrun, next_dagrun_data_interval_start,
@@ -885,22 +986,35 @@ impl Scheduler {
             let interval_start: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_start");
             let interval_end: Option<DateTime<Utc>> = row.get("next_dagrun_data_interval_end");
 
-            let data = match latest_dag_version(self.pool, &dag_id).await? {
-                Some((version, _)) => dag_version_document(self.pool, &version).await?,
-                None => None,
+            let (data, version) = match latest_dag_version(self.pool, &dag_id).await? {
+                Some((version, _)) => {
+                    let data = match dag_document(self.pool, &dag_id, &version).await {
+                        Ok(data) => data,
+                        Err(SchedulerError::DagData(err)) => {
+                            if skipped.insert(err.dag_id.clone()) {
+                                eprintln!("airflow-scheduler: skipping {err}");
+                            }
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    (data, Some(version))
+                }
+                None => (None, None),
             };
             // The helper decodes a compressed row; a missing or empty document is skipped.
-            let Some(data) =
-                data.filter(|value| !value.get("dag").unwrap_or(&Value::Null).is_null())
-            else {
+            let Some(data) = data else {
                 println!("airflow-scheduler: skipping {dag_id}: serialized DAG data is missing");
                 continue;
             };
             let serialized = data.get("dag").cloned().unwrap_or(Value::Null);
             let timetable = match airflow_timetable::from_serialized(&serialized["timetable"]) {
                 Ok(timetable) => timetable,
-                Err(_) => {
-                    println!("airflow-scheduler: skipping {dag_id}: timetable not ported");
+                Err(err) => {
+                    println!(
+                        "airflow-scheduler: skipping dag {dag_id} version {}: {err}",
+                        version.as_deref().unwrap_or("-")
+                    );
                     continue;
                 }
             };
@@ -935,6 +1049,7 @@ impl Scheduler {
                 .await?;
                 self.advance_schedule(
                     &dag_id,
+                    version.as_deref(),
                     &serialized,
                     &timetable,
                     RunInfo {
@@ -1022,7 +1137,10 @@ impl Scheduler {
                         return Err(err.into());
                     }
                     Err(airflow_dags::CreateTaskInstancesError::ExecutorConfig(err)) => {
-                        eprintln!("airflow-scheduler: error: dag {dag_id}: {err}");
+                        eprintln!(
+                            "airflow-scheduler: skipping dag {dag_id} version {}: {err}",
+                            version.as_deref().unwrap_or("-")
+                        );
                         tx.rollback().await?;
                         continue;
                     }
@@ -1036,6 +1154,7 @@ impl Scheduler {
             created += 1;
             self.advance_schedule(
                 &dag_id,
+                version.as_deref(),
                 &serialized,
                 &timetable,
                 RunInfo {
@@ -1056,6 +1175,7 @@ impl Scheduler {
     async fn advance_schedule(
         &self,
         dag_id: &str,
+        version: Option<&str>,
         serialized: &Value,
         timetable: &airflow_timetable::Timetable,
         previous: RunInfo,
@@ -1077,9 +1197,16 @@ impl Scheduler {
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
         };
-        let next = timetable
-            .next_run_info(Some(&previous), Utc::now(), &restriction)
-            .unwrap_or(None);
+        let next = match timetable.next_run_info(Some(&previous), Utc::now(), &restriction) {
+            Ok(next) => next,
+            Err(err) => {
+                // An invalid schedule value is one Dag's problem: keep its slot and retry next
+                // pass instead of ending every Dag's scheduling.
+                let err = dag_data_error(dag_id, version, err.to_string());
+                eprintln!("airflow-scheduler: skipping {err}");
+                return Ok(());
+            }
+        };
         match next {
             Some(next) => {
                 sqlx::query(
