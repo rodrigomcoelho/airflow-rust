@@ -1,4 +1,5 @@
 //! Dag families served from the metadata database.
+#![recursion_limit = "256"]
 
 pub mod api_error;
 pub mod bulk;
@@ -42,6 +43,7 @@ pub mod task_scope;
 pub mod task_settings;
 pub mod task_state_store;
 pub mod tasks;
+pub mod ti_mutation;
 pub mod verify_integrity;
 pub mod xcom_write;
 pub mod xcoms;

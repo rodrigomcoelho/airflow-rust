@@ -75,6 +75,8 @@ fn create_task_instances_error(error: airflow_dags::CreateTaskInstancesError) ->
     match error {
         airflow_dags::CreateTaskInstancesError::Database(error) => internal(error),
         airflow_dags::CreateTaskInstancesError::ExecutorConfig(_) => BackfillError::Unsupported,
+        // The hook exception rolls the backfill back, as in 3.4.1.
+        airflow_dags::CreateTaskInstancesError::Hook(message) => BackfillError::Internal(message),
     }
 }
 
@@ -1810,6 +1812,9 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                         airflow_dags::CreateTaskInstancesError::Database(err) => err,
                         airflow_dags::CreateTaskInstancesError::ExecutorConfig(err) => {
                             sqlx::Error::Protocol(err.to_string())
+                        }
+                        airflow_dags::CreateTaskInstancesError::Hook(message) => {
+                            sqlx::Error::Protocol(message)
                         }
                     })?;
                     Ok(run_pk)

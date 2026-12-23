@@ -2,6 +2,10 @@
 
 #[tokio::main]
 async fn main() {
+    if let Err(err) = airflow_dags::ti_mutation::initialize().await {
+        eprintln!("airflow-execution: task_instance_mutation_hook: {err}");
+        std::process::exit(1);
+    }
     let pool = match airflow_db::pool().await {
         Some(pool) => pool,
         None => {

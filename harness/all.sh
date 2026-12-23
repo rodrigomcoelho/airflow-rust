@@ -102,6 +102,11 @@ mapped_creation_ab() {
     sh harness/api/mapped-creation.sh --rust > /tmp/suite-mapped-creation-rust.txt &&
     diff -q /tmp/suite-mapped-creation-original.txt /tmp/suite-mapped-creation-rust.txt
 }
+mutation_hook_ab() {
+  sh harness/api/mutation-hook.sh original > /tmp/suite-mutation-hook-original.txt &&
+    sh harness/api/mutation-hook.sh --rust > /tmp/suite-mutation-hook-rust.txt &&
+    diff -q /tmp/suite-mutation-hook-original.txt /tmp/suite-mutation-hook-rust.txt
+}
 permissions_ab() {
   sh harness/api/permissions.sh original > /tmp/suite-permissions-original.txt &&
     sh harness/api/permissions.sh --rust > /tmp/suite-permissions-rust.txt &&
@@ -421,6 +426,7 @@ step "api/xcom" xcom_ab
 step "api/list-filters" list_filters_ab
 step "api/run-delete" run_delete_ab
 step "api/mapped-creation" mapped_creation_ab
+step "api/mutation-hook" mutation_hook_ab
 step "api/permissions" permissions_ab
 step "api/warnings" warnings_ab
 step "api/favorites" favorites_ab
@@ -460,6 +466,7 @@ step "scheduler/canary" scheduler_canary
 step "scheduler/auto-pause" sh harness/scheduler/auto-pause.sh
 step "scheduler/dag-changed" sh harness/scheduler/dag-changed.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
+step "scheduler/task-limits" sh harness/scheduler/task-limits.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
