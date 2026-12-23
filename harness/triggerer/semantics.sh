@@ -154,8 +154,13 @@ trigger_run_start
 # A stopped script must not leave the tracked Dag file flipped (a no-op flip then skips the
 # version bump and the task runs in the worker). Restore it on any exit, and before the next
 # run of this worktree.
-trap 'if [ -f dags/trigger_start.py.bak ]; then mv -f dags/trigger_start.py.bak dags/trigger_start.py; fi' EXIT
-sed -i.bak 's/START_FROM_TRIGGER = False/START_FROM_TRIGGER = True/' dags/trigger_start.py
+trap 'if [ -f .trigger_start.py.bak ]; then mv -f .trigger_start.py.bak dags/trigger_start.py; fi' EXIT
+# Atomic flip: a worker parsing the file while it is briefly missing reschedules the
+# resumed task and loses its next_method, so it then runs execute() instead of
+# execute_complete.
+sed 's/START_FROM_TRIGGER = False/START_FROM_TRIGGER = True/' dags/trigger_start.py > .trigger_start.py.new
+cp dags/trigger_start.py .trigger_start.py.bak
+mv .trigger_start.py.new dags/trigger_start.py
 for _ in $(seq 1 90); do
   version_now=$(psql_q "select coalesce(max(version_number), 0) from dag_version where dag_id = 'trigger_start'")
   [ "$version_now" -gt "$version_before" ] && break
@@ -177,7 +182,7 @@ printf 'start-from-trigger: rendered=%s raw=%s\n' \
 [ "$(yes_no has template-value-tpl-template)" = "yes" ]
 [ "$(yes_no has 'template-value-tpl-{{ ti.task_id }}')" = "no" ]
 trap - EXIT
-mv dags/trigger_start.py.bak dags/trigger_start.py
+mv .trigger_start.py.bak dags/trigger_start.py
 wait_ti_state_in trigger_start template success 120
 
 # SIGTERM: graceful stop cancels with cleanup and without on_kill.
