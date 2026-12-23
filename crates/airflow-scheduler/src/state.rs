@@ -210,7 +210,7 @@ impl DagFacts {
                         airflow_dags::task_settings::expand_input(task)
                             .map(|(kind, value)| serde_json::json!({"type": kind, "value": value}))
                     }),
-                    group_inputs: context.group_inputs.clone(),
+                    groups: context.groups.clone(),
                     in_loop: context.in_loop,
                 },
             );
@@ -246,22 +246,25 @@ impl DagFacts {
         facts
     }
 
-    /// `trigger_rule_dep._evaluate_setup_constraint` for one task: every setup ancestor must
-    /// have finished successfully. A failed one fails the task upstream and a skipped one
-    /// skips it; an unfinished (or absent) one only waits.
+    /// `trigger_rule_dep._evaluate_setup_constraint` for one task: every indirect setup
+    /// ancestor must have finished successfully. A failed one fails the task upstream and a
+    /// skipped one skips it; an unfinished (or absent) one only waits.
     pub fn setup_verdict(
         &self,
-        task_id: &str,
-        states: &HashMap<String, Vec<Option<String>>>,
+        states: &HashMap<String, Vec<(i32, Option<String>)>>,
     ) -> SetupVerdict {
         let mut skipped = false;
         let mut unfinished = false;
-        for setup in self.setup_ancestors.get(task_id).into_iter().flatten() {
-            let rows = states.get(setup);
-            if rows.is_none_or(|rows| rows.is_empty()) {
-                unfinished = true;
+        for (setup, rows) in states {
+            if rows.is_empty() {
+                // The reference counts selected rows: a mapped setup with no relevant row
+                // contributes nothing, an unmapped one is still one expected upstream.
+                if !self.mapped.contains_key(setup) {
+                    unfinished = true;
+                }
+                continue;
             }
-            for state in rows.into_iter().flatten() {
+            for (_, state) in rows {
                 match state.as_deref() {
                     Some("success") => {}
                     Some("failed" | "upstream_failed") => return SetupVerdict::UpstreamFailed,
@@ -645,33 +648,28 @@ mod tests {
     fn setup_constraint_waits_for_unstarted_setups() {
         let facts = dag();
         let states = |state: Option<&str>| {
-            let mut map: HashMap<String, Vec<Option<String>>> = HashMap::new();
-            map.insert("setup".to_string(), vec![state.map(str::to_string)]);
+            let mut map: HashMap<String, Vec<(i32, Option<String>)>> = HashMap::new();
+            map.insert("setup".to_string(), vec![(0, state.map(str::to_string))]);
             map
         };
         // A setup with no state yet is unfinished: the downstream waits, never fails early.
+        assert_eq!(facts.setup_verdict(&states(None)), SetupVerdict::Wait);
+        // No indirect setup at all: no constraint.
+        assert_eq!(facts.setup_verdict(&HashMap::new()), SetupVerdict::Pass);
         assert_eq!(
-            facts.setup_verdict("work", &states(None)),
+            facts.setup_verdict(&states(Some("running"))),
             SetupVerdict::Wait
         );
         assert_eq!(
-            facts.setup_verdict("work", &HashMap::new()),
-            SetupVerdict::Wait
-        );
-        assert_eq!(
-            facts.setup_verdict("work", &states(Some("running"))),
-            SetupVerdict::Wait
-        );
-        assert_eq!(
-            facts.setup_verdict("work", &states(Some("success"))),
+            facts.setup_verdict(&states(Some("success"))),
             SetupVerdict::Pass
         );
         assert_eq!(
-            facts.setup_verdict("work", &states(Some("failed"))),
+            facts.setup_verdict(&states(Some("failed"))),
             SetupVerdict::UpstreamFailed
         );
         assert_eq!(
-            facts.setup_verdict("work", &states(Some("skipped"))),
+            facts.setup_verdict(&states(Some("skipped"))),
             SetupVerdict::Skipped
         );
     }
