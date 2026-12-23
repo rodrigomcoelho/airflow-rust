@@ -103,12 +103,68 @@ fn closest_mapped_group<'a>(facts: &'a crate::state::DagFacts, task_id: &str) ->
         .map(|group| group.group_id.as_str())
 }
 
+/// One finished `SkipMixin` decision of a mapped group.
+struct GroupSkip<'a> {
+    parent: &'a str,
+    succeeded: bool,
+    decision: state::SkipDecision,
+}
+
+/// `_mapped_group_skip_decisions`: the decisions of a mapped group's finished `SkipMixin`
+/// task instances, by map index. Built once per pass, as the reference memoizes it per run.
+type GroupSkips<'a> = HashMap<&'a str, HashMap<i32, Vec<GroupSkip<'a>>>>;
+
+/// Group the run's `skipmixin_key` XComs once: only a finished writer has a decision (clearing
+/// keeps XComs until the task runs again), and only tasks of the same mapped group share one.
+fn group_skip_decisions<'a>(
+    facts: &'a crate::state::DagFacts,
+    by_task: &HashMap<String, Vec<(i32, Option<String>)>>,
+    skip: &'a HashMap<(String, i32), (Option<String>, Value)>,
+) -> GroupSkips<'a> {
+    let mut groups: GroupSkips<'a> = HashMap::new();
+    for ((task_id, index), (_, value)) in skip {
+        let Some(task) = facts.tasks.get(task_id) else {
+            continue;
+        };
+        if !task.can_skip_downstream {
+            continue;
+        }
+        let Some(group) = closest_mapped_group(facts, task_id) else {
+            continue;
+        };
+        let writer = by_task
+            .get(task_id)
+            .into_iter()
+            .flatten()
+            .find(|(row_index, _)| row_index == index)
+            .and_then(|(_, state)| state.as_deref());
+        if !is_finished(writer) {
+            continue;
+        }
+        let Some(decision) = state::skip_decision(value) else {
+            continue;
+        };
+        groups
+            .entry(group)
+            .or_default()
+            .entry(*index)
+            .or_default()
+            .push(GroupSkip {
+                parent: task_id,
+                succeeded: writer == Some("success"),
+                decision,
+            });
+    }
+    groups
+}
+
 /// `NotPreviouslySkippedDep` (`ti_deps/deps/not_previously_skipped_dep.py`): a SkipMixin
 /// decision of the same map index, from a direct parent or from a task of the mapped group.
 fn not_previously_skipped<'a>(
     facts: &'a crate::state::DagFacts,
     by_task: &HashMap<String, Vec<(i32, Option<String>)>>,
     skip: &'a HashMap<(String, i32), (Option<String>, Value)>,
+    group_skips: &'a GroupSkips<'a>,
     task_id: &str,
     map_index: i32,
 ) -> airflow_readiness::SkipDecision<'a> {
@@ -131,14 +187,6 @@ fn not_previously_skipped<'a>(
         if mapped_group.is_some_and(|group| closest_mapped_group(facts, parent) == Some(group)) {
             continue;
         }
-        let finished = by_task
-            .get(parent)
-            .into_iter()
-            .flatten()
-            .any(|(_, state)| is_finished(state.as_deref()));
-        if !finished {
-            continue;
-        }
         // An unmapped parent writes at index -1; a mapped one is expanded like this
         // task, so its XCom carries this map index.
         let xcom_index = if facts.mapped.contains_key(parent) {
@@ -146,6 +194,15 @@ fn not_previously_skipped<'a>(
         } else {
             -1
         };
+        // A cleared task keeps its XCom: only a finished writer has a decision.
+        let finished = by_task
+            .get(parent)
+            .into_iter()
+            .flatten()
+            .any(|(index, state)| *index == xcom_index && is_finished(state.as_deref()));
+        if !finished {
+            continue;
+        }
         let Some((_, value)) = skip.get(&(parent.clone(), xcom_index)) else {
             continue;
         };
@@ -163,39 +220,32 @@ fn not_previously_skipped<'a>(
         && let Some(group) = mapped_group
     {
         // A SkipMixin task inside the group decides once per map index and may skip
-        // tasks that are not its direct downstream: honour any decision of the group
-        // for this index.
-        for ((parent, index), (state, value)) in skip {
-            if *index != map_index
-                || !facts
-                    .tasks
-                    .get(parent)
-                    .is_some_and(|task| task.can_skip_downstream)
-                || closest_mapped_group(facts, parent) != Some(group)
-            {
-                continue;
-            }
+        // tasks that are not its direct downstream: honour any finished decision of the
+        // group for this index.
+        for decision in group_skips
+            .get(group)
+            .and_then(|by_index| by_index.get(&map_index))
+            .into_iter()
+            .flatten()
+        {
             let is_direct = facts
                 .upstream
                 .get(task_id)
-                .is_some_and(|upstream| upstream.iter().any(|id| id == parent));
+                .is_some_and(|upstream| upstream.iter().any(|id| id == decision.parent));
             // A direct parent counts once finished; a task further down follows only
             // a successful writer, not a cleared try that never ran again.
-            if !is_direct && state.as_deref() != Some("success") {
+            if !is_direct && !decision.succeeded {
                 continue;
             }
-            let Some(record) = state::skip_decision(value) else {
-                continue;
-            };
             // "followed" only lists the branch's direct downstream tasks.
             let skips = if is_direct {
-                record.skips(task_id)
+                decision.decision.skips(task_id)
             } else {
-                record.skipped.iter().any(|id| id == task_id)
+                decision.decision.skipped.iter().any(|id| id == task_id)
             };
             if skips {
                 skip_decision = airflow_readiness::SkipDecision::Skip {
-                    parent: parent.as_str(),
+                    parent: decision.parent,
                 };
                 break;
             }
@@ -991,6 +1041,9 @@ impl Scheduler {
             None
         };
 
+        // The mapped groups' SkipMixin decisions, grouped once for the whole pass.
+        let group_skips = group_skip_decisions(facts, &by_task, &skip);
+
         let now = Utc::now();
         for ((task_id, region), (id, old_state, retry_at)) in &ids {
             let Some(task) = facts.tasks.get(task_id) else {
@@ -1052,7 +1105,8 @@ impl Scheduler {
             }
 
             // `NotPreviouslySkippedDep`: a SkipMixin decision decides for the same map index.
-            let skip_decision = not_previously_skipped(facts, &by_task, &skip, task_id, *region);
+            let skip_decision =
+                not_previously_skipped(facts, &by_task, &skip, &group_skips, task_id, *region);
             // Teardown scope: the indirect in-scope tasks of its setup must finish first.
             let teardown_pending =
                 teardown_pending(facts, &by_task, task_id, *region, mapped_pass.as_ref());
@@ -1871,30 +1925,31 @@ mod tests {
             "branch".to_string(),
             rows(&[(0, Some("success")), (1, Some("success"))]),
         )]);
+        let group_skips = group_skip_decisions(&facts, &by_task, &skip);
         // Index 0 follows left, index 1 follows right.
         assert_eq!(
-            not_previously_skipped(&facts, &by_task, &skip, "left", 0),
+            not_previously_skipped(&facts, &by_task, &skip, &group_skips, "left", 0),
             SkipDecision::NotSkipped
         );
         assert_eq!(
-            not_previously_skipped(&facts, &by_task, &skip, "right", 0),
+            not_previously_skipped(&facts, &by_task, &skip, &group_skips, "right", 0),
             SkipDecision::Skip { parent: "branch" }
         );
         assert_eq!(
-            not_previously_skipped(&facts, &by_task, &skip, "left", 1),
+            not_previously_skipped(&facts, &by_task, &skip, &group_skips, "left", 1),
             SkipDecision::Skip { parent: "branch" }
         );
         assert_eq!(
-            not_previously_skipped(&facts, &by_task, &skip, "right", 1),
+            not_previously_skipped(&facts, &by_task, &skip, &group_skips, "right", 1),
             SkipDecision::NotSkipped
         );
         // A task further down the group follows the skipped list of its own index.
         assert_eq!(
-            not_previously_skipped(&facts, &by_task, &skip, "second", 1),
+            not_previously_skipped(&facts, &by_task, &skip, &group_skips, "second", 1),
             SkipDecision::Skip { parent: "branch" }
         );
         assert_eq!(
-            not_previously_skipped(&facts, &by_task, &skip, "second", 0),
+            not_previously_skipped(&facts, &by_task, &skip, &group_skips, "second", 0),
             SkipDecision::NotSkipped
         );
         // A cleared try that never ran again (failed writer) decides nothing further down.
@@ -1905,10 +1960,51 @@ mod tests {
                 json!({"followed": ["right"], "skipped": ["second"]}),
             ),
         )]);
+        let failed_writer = HashMap::from([(
+            "branch".to_string(),
+            rows(&[(0, Some("success")), (1, Some("failed"))]),
+        )]);
+        let stale_skips = group_skip_decisions(&facts, &failed_writer, &stale);
         assert_eq!(
-            not_previously_skipped(&facts, &by_task, &stale, "second", 1),
+            not_previously_skipped(&facts, &failed_writer, &stale, &stale_skips, "second", 1),
             SkipDecision::NotSkipped
         );
+    }
+
+    /// A gate that was cleared and waits or runs again keeps its old XCom: it must not skip.
+    #[test]
+    fn an_unfinished_gate_decides_nothing() {
+        use airflow_readiness::SkipDecision;
+        let task = |task_id: &str| TaskFacts::from_effective(task_id, &json!({}), None).unwrap();
+        let mut facts = crate::state::DagFacts::default();
+        for task_id in ["branch", "left", "second"] {
+            facts.tasks.insert(task_id.to_string(), task(task_id));
+            facts.mapped.insert(task_id.to_string(), mapped_group("g"));
+        }
+        facts.tasks.get_mut("branch").unwrap().can_skip_downstream = true;
+        facts
+            .upstream
+            .insert("left".to_string(), vec!["branch".to_string()]);
+        facts
+            .upstream
+            .insert("second".to_string(), vec!["left".to_string()]);
+        let skip = HashMap::from([(
+            ("branch".to_string(), 0),
+            (None, json!({"followed": ["left"], "skipped": ["second"]})),
+        )]);
+        for state in [None, Some("running")] {
+            let by_task = HashMap::from([("branch".to_string(), rows(&[(0, state)]))]);
+            let group_skips = group_skip_decisions(&facts, &by_task, &skip);
+            // The direct child and the task further down both wait for the writer.
+            assert_eq!(
+                not_previously_skipped(&facts, &by_task, &skip, &group_skips, "left", 0),
+                SkipDecision::NotSkipped
+            );
+            assert_eq!(
+                not_previously_skipped(&facts, &by_task, &skip, &group_skips, "second", 0),
+                SkipDecision::NotSkipped
+            );
+        }
     }
 
     /// The old shape scanned every upstream row for every instance (5000 x 5000); the pass
