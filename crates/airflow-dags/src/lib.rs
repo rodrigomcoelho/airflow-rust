@@ -54,6 +54,7 @@ pub use clear::{
     clear_task_instances_needs_proxy, parse_bulk_clear, prepare_backfill_reprocess,
     validate_bulk_clear,
 };
+pub use clear_api::supersede_restarting_attempt;
 pub use dag_delete::{DeleteDagError, delete_dag};
 pub use dag_details::{dag_details, details, has_serialized_dag};
 pub use dag_favorite::{FavoriteError, set_favorite};
