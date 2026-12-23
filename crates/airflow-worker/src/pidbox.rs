@@ -4,6 +4,7 @@
 //! replies go to `<oid>.reply.celery.pidbox`. Only `ping` is answered: `revoke`/`shutdown`/
 //! `active_queues` are not (W4 partial).
 
+use airflow_executor::{RedisTls, keys};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
@@ -31,11 +32,11 @@ pub fn spawn(url: &str, node: String) {
 
 fn pidbox_topic(client: &redis::Client) -> String {
     let db = client.get_connection_info().redis_settings().db();
-    format!("/{db}.celery.pidbox")
+    keys::prefixed(&format!("/{db}.celery.pidbox"))
 }
 
 fn listen(url: &str, node: &str) -> Result<(), BoxError> {
-    let client = redis::Client::open(url)?;
+    let client = RedisTls::broker_client(url)?;
     let topic = pidbox_topic(&client);
     let mut subscriber = client.get_connection()?;
     let mut publisher = client.get_connection()?;
@@ -124,7 +125,7 @@ fn answer(
     let delivery_tag = format!("{}-{}", std::process::id(), clock);
     let reply =
         reply_envelope(node, ticket, clock, exchange, routing_key, delivery_tag)?.to_string();
-    let queue = format!("{routing_key}.{exchange}");
+    let queue = keys::prefixed(&format!("{routing_key}.{exchange}"));
     let _: i64 = redis::cmd("LPUSH")
         .arg(&queue)
         .arg(reply)
@@ -133,8 +134,8 @@ fn answer(
 }
 
 fn reply_queue(oid: &str) -> (String, String, String) {
-    let queue = format!("{oid}.{REPLY_EXCHANGE}");
-    let binding_key = format!("_kombu.binding.{REPLY_EXCHANGE}");
+    let queue = keys::prefixed(&format!("{oid}.{REPLY_EXCHANGE}"));
+    let binding_key = keys::prefixed(&format!("_kombu.binding.{REPLY_EXCHANGE}"));
     let member = format!("{oid}{BINDING_SEPARATOR}{BINDING_SEPARATOR}{queue}");
     (queue, binding_key, member)
 }
@@ -226,7 +227,7 @@ fn cleanup(
 /// Sends a directed pidbox `ping` and waits for the matching `pong` reply. The temporary reply
 /// binding and list are removed on every exit path, including timeout.
 pub fn check(url: &str, node: &str, timeout: Duration) -> Result<(), BoxError> {
-    let client = redis::Client::open(url)?;
+    let client = RedisTls::broker_client(url)?;
     let mut connection = client.get_connection()?;
     let topic = pidbox_topic(&client);
     let ticket = uuid::Uuid::new_v4().to_string();

@@ -304,10 +304,10 @@ fn origin() -> String {
 
 /// `LPUSH`es the envelope onto the queue, exactly as the Redis transport of kombu does.
 pub async fn publish(url: &str, queue: &str, frame: &Value) -> Result<(), PublishError> {
-    let client = redis::Client::open(url)?;
+    let client = crate::RedisTls::broker_client(url)?;
     let mut connection = client.get_multiplexed_async_connection().await?;
     redis::cmd("LPUSH")
-        .arg(queue)
+        .arg(crate::keys::prefixed(queue))
         .arg(frame.to_string())
         .query_async::<i64>(&mut connection)
         .await?;

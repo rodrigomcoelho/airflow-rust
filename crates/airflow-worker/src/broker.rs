@@ -5,6 +5,7 @@
 //! `_next_delivery_tag` (kombu 5.6.2, shipped in `apache/airflow:3.4.1`). Keys, hash fields and JSON
 //! payloads are kombu's own, so a Python Celery worker and this worker can share one broker.
 
+use airflow_executor::keys;
 use redis::Connection;
 use serde_json::Value;
 
@@ -119,11 +120,11 @@ pub fn track(connection: &mut Connection, delivery: &Delivery) -> redis::RedisRe
     let mut pipe = redis::pipe();
     pipe.atomic()
         .cmd("ZADD")
-        .arg(UNACKED_INDEX_KEY)
+        .arg(keys::prefixed(UNACKED_INDEX_KEY))
         .arg(now_score())
         .arg(&delivery.tag)
         .cmd("HSET")
-        .arg(UNACKED_KEY)
+        .arg(keys::prefixed(UNACKED_KEY))
         .arg(&delivery.tag)
         .arg(payload.to_string())
         .ignore();
@@ -135,10 +136,10 @@ pub fn ack(connection: &mut Connection, delivery: &Delivery) -> redis::RedisResu
     let mut pipe = redis::pipe();
     pipe.atomic()
         .cmd("ZREM")
-        .arg(UNACKED_INDEX_KEY)
+        .arg(keys::prefixed(UNACKED_INDEX_KEY))
         .arg(&delivery.tag)
         .cmd("HDEL")
-        .arg(UNACKED_KEY)
+        .arg(keys::prefixed(UNACKED_KEY))
         .arg(&delivery.tag)
         .ignore();
     exec(connection, &mut pipe)
@@ -171,7 +172,7 @@ pub fn restore_visible(
 ) -> redis::RedisResult<()> {
     let token = uuid::Uuid::new_v4().to_string();
     let acquired: Option<String> = redis::cmd("SET")
-        .arg(UNACKED_MUTEX_KEY)
+        .arg(keys::prefixed(UNACKED_MUTEX_KEY))
         .arg(&token)
         .arg("NX")
         .arg("PX")
@@ -184,7 +185,7 @@ pub fn restore_visible(
     let _: i64 = redis::cmd("EVAL")
         .arg(RELEASE_MUTEX)
         .arg(1)
-        .arg(UNACKED_MUTEX_KEY)
+        .arg(keys::prefixed(UNACKED_MUTEX_KEY))
         .arg(&token)
         .query(connection)
         .unwrap_or_default();
@@ -197,7 +198,7 @@ fn restore_visible_locked(
 ) -> redis::RedisResult<()> {
     let ceiling = now_score() - visibility_timeout_secs as f64;
     let tags: Vec<String> = redis::cmd("ZREVRANGEBYSCORE")
-        .arg(UNACKED_INDEX_KEY)
+        .arg(keys::prefixed(UNACKED_INDEX_KEY))
         .arg(ceiling)
         .arg(0)
         .arg("LIMIT")
@@ -222,18 +223,19 @@ pub fn restore_by_tag(
     leftmost: bool,
     requeues: Option<u32>,
 ) -> redis::RedisResult<()> {
-    redis::transaction(connection, &[UNACKED_KEY], |connection, pipe| {
+    let unacked = keys::prefixed(UNACKED_KEY);
+    redis::transaction(connection, &[unacked.as_str()], |connection, pipe| {
         let payload: Option<String> = redis::cmd("HGET")
-            .arg(UNACKED_KEY)
+            .arg(keys::prefixed(UNACKED_KEY))
             .arg(tag)
             .query(connection)?;
         let Some(payload) = payload else {
             // A stale index entry: drop both indices.
             pipe.cmd("ZREM")
-                .arg(UNACKED_INDEX_KEY)
+                .arg(keys::prefixed(UNACKED_INDEX_KEY))
                 .arg(tag)
                 .cmd("HDEL")
-                .arg(UNACKED_KEY)
+                .arg(keys::prefixed(UNACKED_KEY))
                 .arg(tag)
                 .ignore();
             return pipe.query(connection);
@@ -241,10 +243,10 @@ pub fn restore_by_tag(
         match queue_restore(connection, pipe, &payload, leftmost, requeues) {
             Ok(()) => {
                 pipe.cmd("ZREM")
-                    .arg(UNACKED_INDEX_KEY)
+                    .arg(keys::prefixed(UNACKED_INDEX_KEY))
                     .arg(tag)
                     .cmd("HDEL")
-                    .arg(UNACKED_KEY)
+                    .arg(keys::prefixed(UNACKED_KEY))
                     .arg(tag)
                     .ignore();
                 pipe.query(connection)
@@ -308,7 +310,7 @@ fn queue_restore(
         queues.push(routing_key.to_string());
     }
     for queue in queues {
-        let queue = queue_for_priority(&queue, priority);
+        let queue = keys::prefixed(&queue_for_priority(&queue, priority));
         if leftmost {
             pipe.cmd("LPUSH").arg(queue).arg(&message).ignore();
         } else {
@@ -328,7 +330,7 @@ fn lookup(
     if exchange.is_empty() {
         return Ok(vec![routing_key.to_string()]);
     }
-    let key = format!("_kombu.binding.{exchange}");
+    let key = keys::prefixed(&format!("_kombu.binding.{exchange}"));
     let entries: Vec<String> = redis::cmd("SMEMBERS").arg(&key).query(connection)?;
     Ok(entries
         .into_iter()
@@ -366,18 +368,20 @@ pub fn pop(connection: &mut Connection, order: &[String]) -> redis::RedisResult<
     let mut command = redis::cmd("BRPOP");
     for priority in PRIORITY_STEPS {
         for queue in order {
-            command.arg(queue_for_priority(queue, priority));
+            command.arg(keys::prefixed(&queue_for_priority(queue, priority)));
         }
     }
     let popped: Option<(String, String)> = command.arg(1).query(connection)?;
     let Some((queue, raw)) = popped else {
         return Ok(None);
     };
-    let delivery = Delivery::from_message(&queue, raw);
+    // `parse_response`: the BRPOP answer carries the prefix, the queue name below does not.
+    let queue = keys::stripped(&queue);
+    let delivery = Delivery::from_message(queue, raw);
     if let Err(err) = track(connection, &delivery) {
         // The message is already off the queue; put it back rather than lose it with the error.
         let _: redis::RedisResult<i64> = redis::cmd("RPUSH")
-            .arg(&queue)
+            .arg(keys::prefixed(&delivery.queue))
             .arg(&delivery.raw)
             .query(connection);
         return Err(err);
@@ -457,7 +461,7 @@ mod tests {
         track(&mut connection, &delivery).expect("track");
         assert_eq!(
             redis::cmd("HLEN")
-                .arg(UNACKED_KEY)
+                .arg(keys::prefixed(UNACKED_KEY))
                 .query::<i64>(&mut connection)
                 .expect("hlen"),
             1
@@ -473,7 +477,7 @@ mod tests {
         );
         // Backdate the delivery and restore it.
         redis::cmd("ZADD")
-            .arg(UNACKED_INDEX_KEY)
+            .arg(keys::prefixed(UNACKED_INDEX_KEY))
             .arg(0)
             .arg("tag-1")
             .exec(&mut connection)
@@ -481,7 +485,7 @@ mod tests {
         restore_visible(&mut connection, 1).expect("restore");
         assert_eq!(
             redis::cmd("HLEN")
-                .arg(UNACKED_KEY)
+                .arg(keys::prefixed(UNACKED_KEY))
                 .query::<i64>(&mut connection)
                 .expect("hlen"),
             0
@@ -505,14 +509,14 @@ mod tests {
         ack(&mut connection, &delivery).expect("ack");
         assert_eq!(
             redis::cmd("HLEN")
-                .arg(UNACKED_KEY)
+                .arg(keys::prefixed(UNACKED_KEY))
                 .query::<i64>(&mut connection)
                 .expect("hlen"),
             0
         );
         assert_eq!(
             redis::cmd("ZCARD")
-                .arg(UNACKED_INDEX_KEY)
+                .arg(keys::prefixed(UNACKED_INDEX_KEY))
                 .query::<i64>(&mut connection)
                 .expect("zcard"),
             0
@@ -549,13 +553,13 @@ mod tests {
                 .expect("connection");
             for _ in 0..500 {
                 let _: i64 = redis::cmd("HSET")
-                    .arg(UNACKED_KEY)
+                    .arg(keys::prefixed(UNACKED_KEY))
                     .arg("other")
                     .arg("x")
                     .query(&mut con)
                     .expect("hset");
                 let _: i64 = redis::cmd("HDEL")
-                    .arg(UNACKED_KEY)
+                    .arg(keys::prefixed(UNACKED_KEY))
                     .arg("other")
                     .query(&mut con)
                     .expect("hdel");
@@ -591,7 +595,7 @@ mod tests {
         assert_eq!(tags.len(), count as usize);
         assert_eq!(
             redis::cmd("HLEN")
-                .arg(UNACKED_KEY)
+                .arg(keys::prefixed(UNACKED_KEY))
                 .query::<i64>(&mut setup)
                 .expect("hlen"),
             0
@@ -626,13 +630,13 @@ mod tests {
         redis::cmd("FLUSHDB").exec(&mut connection).expect("flush");
         // A restorable tag first, the corrupt one last (higher score sorts first).
         let _: i64 = redis::cmd("HSET")
-            .arg(UNACKED_KEY)
+            .arg(keys::prefixed(UNACKED_KEY))
             .arg("corrupt")
             .arg("not a message list")
             .query(&mut connection)
             .expect("hset");
         let _: i64 = redis::cmd("ZADD")
-            .arg(UNACKED_INDEX_KEY)
+            .arg(keys::prefixed(UNACKED_INDEX_KEY))
             .arg(now_score() - 100.0)
             .arg("corrupt")
             .query(&mut connection)
@@ -641,7 +645,7 @@ mod tests {
 
         // Another slot changes the watched hash after the failed restore.
         let _: i64 = redis::cmd("HSET")
-            .arg(UNACKED_KEY)
+            .arg(keys::prefixed(UNACKED_KEY))
             .arg("other")
             .arg("x")
             .query(&mut writer)
@@ -658,14 +662,14 @@ mod tests {
         let delivery = Delivery::from_message("default", message.to_string());
         track(&mut connection, &delivery).expect("track is really applied");
         let tracked: bool = redis::cmd("HEXISTS")
-            .arg(UNACKED_KEY)
+            .arg(keys::prefixed(UNACKED_KEY))
             .arg(&delivery.tag)
             .query(&mut connection)
             .expect("hexists");
         assert!(tracked, "track was silently aborted by a leftover WATCH");
         ack(&mut connection, &delivery).expect("ack is really applied");
         let tracked: bool = redis::cmd("HEXISTS")
-            .arg(UNACKED_KEY)
+            .arg(keys::prefixed(UNACKED_KEY))
             .arg(&delivery.tag)
             .query(&mut connection)
             .expect("hexists");
