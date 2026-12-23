@@ -12,7 +12,7 @@ from airflow.sdk import DAG
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.triggers.base import StartTriggerArgs
 
-START_FROM_TRIGGER = True
+START_FROM_TRIGGER = False
 
 
 class StartTriggerOperator(BaseOperator):
@@ -20,6 +20,9 @@ class StartTriggerOperator(BaseOperator):
     # The triggerer renders only operator template fields that the trigger has and that
     # start_trigger_args passes to it.
     template_fields = ("value",)
+    # Present so the worker can render the field on a normal execution too (the happy path runs
+    # execute_complete from the triggerer's event).
+    value = ""
     start_trigger_args = StartTriggerArgs(
         trigger_cls="trigger_fixtures.TemplatedTrigger",
         trigger_kwargs={"value": "tpl-{{ ti.task_id }}"},

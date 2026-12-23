@@ -155,7 +155,7 @@ trigger_run_start
 # version bump and the task runs in the worker). Restore it on any exit, and before the next
 # run of this worktree.
 trap 'if [ -f dags/trigger_start.py.bak ]; then mv -f dags/trigger_start.py.bak dags/trigger_start.py; fi' EXIT
-sed -i.bak 's/START_FROM_TRIGGER = True/START_FROM_TRIGGER = False/' dags/trigger_start.py
+sed -i.bak 's/START_FROM_TRIGGER = False/START_FROM_TRIGGER = True/' dags/trigger_start.py
 for _ in $(seq 1 90); do
   version_now=$(psql_q "select coalesce(max(version_number), 0) from dag_version where dag_id = 'trigger_start'")
   [ "$version_now" -gt "$version_before" ] && break
@@ -163,8 +163,19 @@ for _ in $(seq 1 90); do
 done
 [ "$version_now" -gt "$version_before" ] || { echo "no new Dag version after the flip" >&2; exit 1; }
 api -X PATCH -d '{"is_paused": false}' "$BASE/api/v2/dags/trigger_start" > /dev/null
-wait_marker "template-value-tpl-{{ ti.task_id }}" 120
-printf 'start-from-trigger: rendered=%s\n' "$(yes_no has template-value-tpl-template)"
+# The run was created on the version without start_from_trigger and the latest one has it, so
+# a deferred task with a rendered template means the triggerer read the LATEST version; the raw
+# template would mean it read the run's pinned one.
+for _ in $(seq 1 120); do
+  has template-value-tpl-template && break
+  has 'template-value-tpl-{{ ti.task_id }}' && break
+  sleep 1
+done
+printf 'start-from-trigger: rendered=%s raw=%s\n' \
+  "$(yes_no has template-value-tpl-template)" \
+  "$(yes_no has 'template-value-tpl-{{ ti.task_id }}')"
+[ "$(yes_no has template-value-tpl-template)" = "yes" ]
+[ "$(yes_no has 'template-value-tpl-{{ ti.task_id }}')" = "no" ]
 trap - EXIT
 mv dags/trigger_start.py.bak dags/trigger_start.py
 wait_ti_state_in trigger_start template success 120
