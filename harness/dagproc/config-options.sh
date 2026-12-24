@@ -18,6 +18,8 @@ WANT="'config_options_owner_links','config_options_run_limit','config_options_ex
 TMP="$(mktemp -d "$WORK/.config-options.XXXXXX")"
 ROOTS=""
 NATIVE_PID=""
+SCOPED="dagproc-config-options-$$"
+NATIVE_PREFIX=()
 
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 
@@ -40,10 +42,45 @@ cleanup() {
   if [ -n "$ROOTS" ]; then rm -rf "$ROOTS"; fi
   rm -rf "$EXTRA"
   rm -f "$SAVED" dags/config_options.py dags/config_options_broken.py dags/config_options_stale.py
-  if [ "$rc" -eq 0 ]; then rm -rf "$TMP"; else echo "logs kept in $TMP (exit $rc)" >&2; fi
+  docker rm -f "$SCOPED" >/dev/null 2>&1 || true
+  if [ "$rc" -eq 0 ]; then
+    rm -rf "$TMP"
+  else
+    # The CI log has only what the step printed: keep every file the phases wrote.
+    dest="/tmp/dagproc-config-options.$$"
+    rm -rf "$dest"
+    cp -R "$TMP" "$dest" 2>/dev/null || true
+    echo "logs copied to $dest (exit $rc)" >&2
+  fi
   $COMPOSE start airflow-dag-processor >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+
+phase() { echo "phase: $*" >&2; }
+
+# Stops a native process: SIGTERM, at most 15 s, then SIGKILL with an error that names it.
+stop_native() {
+  local pid="$1" name="$2"
+  [ -n "$pid" ] || return 0
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 15); do
+    kill -0 "$pid" 2>/dev/null || { wait "$pid" 2>/dev/null || true; return 0; }
+    sleep 1
+  done
+  echo "$name did not end on SIGTERM after 15 s; killing it" >&2
+  kill -9 "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  echo "phase: $name was force-killed" >&2
+}
+
+# The end rule of a scoped processor on either side: the bundle's Dag was parsed and its bad
+# file recorded, instead of 3.4.1's `--num-runs`, which waits for every file entry to be
+# processed and never ends when one is not (manager.py:1798).
+wait_bundle_parsed() {
+  local bundle="$1" dags="$2" errors="$3" timeout="${4:-300}"
+  wait_for "select count(*) from dag where bundle_name = '$bundle' and last_parsed_time is not null and not is_stale" "$dags" "$timeout" &&
+    wait_for "select count(*) from import_error where bundle_name = '$bundle'" "$errors" "$timeout"
+}
 
 # ---- the configuration and the fixture Dags ------------------------------------------------
 [ -f "$SAVED" ] || cp "$CFG" "$SAVED"
@@ -156,6 +193,7 @@ dump_scope() {
 }
 
 # ---- reference run --------------------------------------------------------------------------
+phase "reference parse"
 sh scripts/db-reset.sh >/dev/null
 wait_for "select count(*) from dag where dag_id in ($WANT) and last_parsed_time is not null and not is_stale" 4 "${DAGPROC_REFERENCE_WAIT:-600}"
 wait_for "select count(*) from import_error where filename in ('config_options_broken.py', 'broken.py')" 2 300
@@ -173,13 +211,21 @@ wait_for "select is_stale from dag where dag_id = 'config_options_stale'" t 300
 psql_q "update dag set is_paused = false" >/dev/null
 dump_rows "$TMP/reference"
 
+phase "reference scoped run"
 $COMPOSE stop airflow-dag-processor >/dev/null
-$COMPOSE run --rm -T --no-deps airflow-dag-processor dag-processor --num-runs 1 --bundle-name config-options \
-  > "$TMP/reference-scope.log" 2>&1
+# Clear the markers so the wait below proves this scoped processor parsed the bundle.
+psql_q "update dag set last_parsed_time = null where bundle_name = 'config-options'" >/dev/null
+psql_q "delete from import_error where bundle_name = 'config-options'" >/dev/null
+$COMPOSE run --rm -d --no-deps --name "$SCOPED" airflow-dag-processor \
+  dag-processor --bundle-name config-options >/dev/null
+wait_bundle_parsed config-options 1 1 300
+docker logs "$SCOPED" > "$TMP/reference-scope.log" 2>&1 || true
+docker rm -f "$SCOPED" >/dev/null
 dump_scope "$TMP/reference-scope.json"
 $COMPOSE start airflow-dag-processor >/dev/null
 
 # ---- native run -----------------------------------------------------------------------------
+phase "native parse"
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE stop airflow-dag-processor >/dev/null
 write_stale
@@ -194,7 +240,7 @@ native() {
   RUST_DAGPROC_WORKDIR="$TMP" \
   RUST_DAGPROC_CHILD_WORK=/work \
   AIRFLOW_CONFIG="$PWD/$CFG" \
-    target/debug/airflow-dagproc "$@"
+    ${NATIVE_PREFIX[@]+"${NATIVE_PREFIX[@]}"} target/debug/airflow-dagproc "$@"
 }
 
 native > "$TMP/native.log" 2>&1 &
@@ -205,45 +251,42 @@ rm dags/config_options_stale.py
 wait_for "select is_stale from dag where dag_id = 'config_options_stale'" t 300
 psql_q "update dag set is_paused = false" >/dev/null
 dump_rows "$TMP/native"
-kill "$NATIVE_PID" 2>/dev/null || true
-wait "$NATIVE_PID" 2>/dev/null || true
+stop_native "$NATIVE_PID" "native full run"
 NATIVE_PID=""
 
+phase "native scoped run"
+psql_q "update dag set last_parsed_time = null where bundle_name = 'config-options'" >/dev/null
+psql_q "delete from import_error where bundle_name = 'config-options'" >/dev/null
 native --bundle-name config-options > "$TMP/native-scope.log" 2>&1 &
 NATIVE_PID=$!
-for _ in $(seq 1 300); do
-  grep -q "file(s) parsed in" "$TMP/native-scope.log" 2>/dev/null && break
-  kill -0 "$NATIVE_PID" 2>/dev/null || { tail -30 "$TMP/native-scope.log" >&2; exit 1; }
-  sleep 1
-done
-grep -q "file(s) parsed in" "$TMP/native-scope.log" || {
-  echo "the scoped native processor did not finish a pass" >&2
-  tail -30 "$TMP/native-scope.log" >&2
-  exit 1
-}
+wait_bundle_parsed config-options 1 1 300
 dump_scope "$TMP/native-scope.json"
-kill "$NATIVE_PID" 2>/dev/null || true
-wait "$NATIVE_PID" 2>/dev/null || true
+stop_native "$NATIVE_PID" "native scoped run"
 NATIVE_PID=""
 
 # ---- unknown bundle name: both refuse before parsing -----------------------------------------
-if $COMPOSE run --rm -T --no-deps airflow-dag-processor dag-processor --bundle-name does-not-exist \
+phase "unknown bundle and invalid integer"
+if timeout 120 $COMPOSE run --rm -T --no-deps airflow-dag-processor dag-processor --bundle-name does-not-exist \
   > "$TMP/reference-unknown.log" 2>&1; then
   echo "the reference dag-processor accepted an unknown bundle name" >&2
   exit 1
 fi
 grep -q "Bundles not found: does-not-exist" "$TMP/reference-unknown.log"
+NATIVE_PREFIX=(timeout 120)
 if native --bundle-name does-not-exist > "$TMP/native-unknown.log" 2>&1; then
   echo "the native dag-processor accepted an unknown bundle name" >&2
   exit 1
 fi
 grep -q "Bundles not found: does-not-exist" "$TMP/native-unknown.log"
+NATIVE_PREFIX=()
 
 # A wrong integer default stops the service with the option name (3.4.1 raises from conf.getint).
+NATIVE_PREFIX=(timeout 120)
 if AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG=abc native --num-runs 1 > "$TMP/native-invalid.log" 2>&1; then
   echo "the native dag-processor accepted max_active_runs_per_dag = abc" >&2
   exit 1
 fi
+NATIVE_PREFIX=()
 grep -q "max_active_runs_per_dag" "$TMP/native-invalid.log"
 
 # ---- compare --------------------------------------------------------------------------------
