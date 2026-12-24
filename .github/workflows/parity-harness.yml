@@ -127,7 +127,8 @@ jobs:
       - name: Build
         run: |
           cargo build --locked --bin run-original-stack --bin airflow --bin airflow-scheduler \
-            --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc --bin airflow-execution
+            --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc --bin airflow-execution \
+            --bin airflow-serialize-ir
           mkdir out
           find target/debug -maxdepth 1 -type f -executable -exec cp {} out/ \;
           # An archive keeps the executable bit, which the artifact upload drops.
