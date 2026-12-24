@@ -1742,4 +1742,115 @@ mod tests {
             ]
         );
     }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn two_mapped_tasks_in_one_region_revise_independently() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // Two mapped tasks, both expanded to 4, in the nil region (DB_REGION would be regional;
+        // use the sentinel region id to mimic the nil region).
+        let nil_region = "00000000-0000-0000-0000-000000000000";
+        // Task A: current instance index 0, plus indexes 0..4 expanded.
+        for i in 0..4 {
+            ti_task(
+                pool,
+                "a",
+                &format!("00000000-0000-0000-0000-000000000a{:02}", i),
+                nil_region,
+                i,
+                Some("success"),
+                0,
+                Some(true),
+            )
+            .await;
+        }
+        ti_task(
+            pool,
+            "a",
+            "00000000-0000-0000-0000-000000000a99",
+            nil_region,
+            -1,
+            Some("up_for_retry"),
+            0,
+            Some(true),
+        )
+        .await;
+        // Task B: same.
+        for i in 0..4 {
+            ti_task(
+                pool,
+                "b",
+                &format!("00000000-0000-0000-0000-000000000b{:02}", i),
+                nil_region,
+                i,
+                Some("success"),
+                0,
+                Some(true),
+            )
+            .await;
+        }
+        ti_task(
+            pool,
+            "b",
+            "00000000-0000-0000-0000-000000000b99",
+            nil_region,
+            -1,
+            Some("up_for_retry"),
+            0,
+            Some(true),
+        )
+        .await;
+
+        // Pass: A shrinks to 3, B keeps 4.
+        let mut tx = pool.begin().await.expect("transaction");
+        let pass = MappedPass::with_counts(
+            HashMap::new(),
+            HashMap::from([("a".to_string(), Some(3)), ("b".to_string(), Some(4))]),
+        );
+
+        // Revise A.
+        let revised_a = revise_map_indexes(
+            &mut tx,
+            DB_DAG,
+            DB_RUN,
+            "a",
+            "00000000-0000-0000-0000-000000000a99",
+            &pass,
+        )
+        .await
+        .expect("a");
+        assert_eq!(revised_a.removed, vec![3]);
+        // Revise B.
+        let revised_b = revise_map_indexes(
+            &mut tx,
+            DB_DAG,
+            DB_RUN,
+            "b",
+            "00000000-0000-0000-0000-000000000b99",
+            &pass,
+        )
+        .await
+        .expect("b");
+        assert!(revised_b.removed.is_empty());
+
+        // Each revised once: calling again with the same region returns no new removed (idempotent on already-removed).
+        // Index 3 of A removed, B's index 3 still success.
+        let states: Vec<(String, i32, Option<String>)> = sqlx::query_as(
+            "select task_id, region_index, state from task_instance               where dag_id = $1 and run_id = $2 and task_id in ('a','b') and region_index = 3 and working_set               order by task_id",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("states");
+        assert_eq!(
+            states,
+            vec![
+                ("a".to_string(), 3, Some("removed".to_string())),
+                ("b".to_string(), 3, Some("success".to_string()))
+            ]
+        );
+    }
 }
