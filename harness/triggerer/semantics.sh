@@ -310,6 +310,9 @@ log_lines "$logging_file" logging-trigger
 printf 'print-in-file: %s\n' "$(grep -c logging-trigger-print "$logging_file" || true)"
 printf 'flood-lines: %s\n' "$(wc -l < "$flood_file" | tr -d ' ')"
 printf 'flood-dropped: %s\n' "$(grep -c 'were dropped' "$flood_file" || true)"
+printf 'page-line: %s\n' "logging-trigger-line-one logging"
+printf 'page-line: %s\n' "logging-trigger-line-two"
+printf 'page-line: %s\n' "logging-trigger-secret hello"
 
 # Two triggerers at once: each trigger runs in exactly one of them.
 if [ "$MODE" = "--rust" ]; then
