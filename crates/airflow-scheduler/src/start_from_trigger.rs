@@ -125,12 +125,13 @@ pub async fn defer(
         trigger_timeout = Some(trigger_timeout.map_or(deadline, |timeout| timeout.min(deadline)));
     }
     let kwargs = stored_kwargs(&args.trigger_kwargs);
-    let encoded_kwargs =
-        match airflow_config::get("core", "fernet_key").filter(|keys| !keys.trim().is_empty()) {
-            Some(keys) => airflow_fernet::encrypt_new(kwargs.to_string().as_bytes(), &keys)
-                .map_err(|err| sqlx::Error::Protocol(format!("{err:?}")))?,
-            None => kwargs.to_string(),
-        };
+    let encoded_kwargs = encode_kwargs(
+        &kwargs,
+        airflow_config::get("core", "fernet_key")
+            .as_deref()
+            .filter(|keys| !keys.trim().is_empty()),
+    )
+    .map_err(|err| sqlx::Error::Protocol(err))?;
     let trigger_id: i32 = sqlx::query_scalar(
         "insert into trigger (classpath, kwargs, team_name, created_date)
          values ($1, $2, $3, $4) returning id",
@@ -184,6 +185,17 @@ fn duration(secs: f64) -> Duration {
     Duration::milliseconds((secs * 1000.0) as i64)
 }
 
+/// Encode trigger kwargs for storage: Fernet-encrypted JSON when a key is configured,
+/// plain JSON when not. An invalid key is an error (never silent plaintext).
+fn encode_kwargs(kwargs: &Value, fernet_key: Option<&str>) -> Result<String, String> {
+    let plaintext = kwargs.to_string();
+    match fernet_key {
+        Some(keys) => airflow_fernet::encrypt_new(plaintext.as_bytes(), keys)
+            .map_err(|err| format!("cannot encrypt trigger kwargs: {err:?}")),
+        None => Ok(plaintext),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +240,30 @@ mod tests {
         );
         assert_eq!(stored_kwargs(&json!(null)), json!({}));
         assert_eq!(stored_kwargs(&json!({"a": 1})), json!({"a": 1}));
+    }
+
+    #[test]
+    fn trigger_kwargs_encrypted_when_key_configured() {
+        let key = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=";
+        let kwargs = json!({"__type": "dict", "__var": {"x": 1}});
+        let encoded = encode_kwargs(&kwargs, Some(key)).expect("encoded");
+        assert_ne!(encoded, kwargs.to_string());
+        assert!(!encoded.starts_with('{'));
+        let decrypted = airflow_fernet::decrypt(&encoded, key).expect("decrypt");
+        assert_eq!(decrypted, kwargs.to_string().into_bytes());
+    }
+
+    #[test]
+    fn trigger_kwargs_plain_when_no_key() {
+        let kwargs = json!({"__type": "dict", "__var": {"x": 1}});
+        let encoded = encode_kwargs(&kwargs, None).expect("encoded");
+        assert_eq!(encoded, kwargs.to_string());
+    }
+
+    #[test]
+    fn trigger_kwargs_invalid_key_is_error() {
+        let kwargs = json!({"__type": "dict", "__var": {"x": 1}});
+        let err = encode_kwargs(&kwargs, Some("not-a-valid-fernet-key")).unwrap_err();
+        assert!(err.contains("cannot encrypt trigger kwargs"));
     }
 }
