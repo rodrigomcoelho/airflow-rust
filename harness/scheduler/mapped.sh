@@ -47,19 +47,31 @@ INDEX_PROBES=(
   mapped_setup_runtime_probe:mapped_setup_runtime_manual_1
   mapped_nested_runtime_probe:mapped_nested_runtime_manual_1
   mapped_summary_runtime_probe:mapped_summary_runtime_manual_1
+  mapped_branch_probe:mapped_branch_manual_1
+  mapped_real_branch_probe:mapped_real_branch_manual_1
+  mapped_outside_branch_probe:mapped_outside_branch_manual_1
+  mapped_stale_branch_probe:mapped_stale_branch_manual_1
+  mapped_nested_branch_probe:mapped_nested_branch_manual_1
 )
 DAGS="('$SUCCESS_DAG', '$FAIL_DAG', '$ZERO_DAG', '$RUNTIME_DAG',
   'mapped_index_fail_probe', 'mapped_index_skip_probe', 'mapped_nested_probe',
   'mapped_all_done_probe', 'mapped_one_failed_probe', 'mapped_setup_probe',
   'mapped_summary_probe', 'mapped_index_runtime_probe', 'mapped_setup_runtime_probe',
-  'mapped_nested_runtime_probe', 'mapped_summary_runtime_probe')"
+  'mapped_nested_runtime_probe', 'mapped_summary_runtime_probe',
+  'mapped_branch_probe', 'mapped_real_branch_probe', 'mapped_outside_branch_probe',
+  'mapped_stale_branch_probe', 'mapped_nested_branch_probe')"
 RUNS="(('$SUCCESS_DAG', '$SUCCESS_RUN'), ('$FAIL_DAG', '$FAIL_RUN'), ('$ZERO_DAG', '$ZERO_RUN'), ('$RUNTIME_DAG', '$RUNTIME_RUN'),
   ('mapped_index_fail_probe', 'mapped_index_fail_manual_1'), ('mapped_index_skip_probe', 'mapped_index_skip_manual_1'),
   ('mapped_nested_probe', 'mapped_nested_manual_1'), ('mapped_all_done_probe', 'mapped_all_done_manual_1'),
   ('mapped_one_failed_probe', 'mapped_one_failed_manual_1'), ('mapped_setup_probe', 'mapped_setup_manual_1'),
   ('mapped_summary_probe', 'mapped_summary_manual_1'), ('mapped_index_runtime_probe', 'mapped_index_runtime_manual_1'),
   ('mapped_setup_runtime_probe', 'mapped_setup_runtime_manual_1'), ('mapped_nested_runtime_probe', 'mapped_nested_runtime_manual_1'),
-  ('mapped_summary_runtime_probe', 'mapped_summary_runtime_manual_1'))"
+  ('mapped_summary_runtime_probe', 'mapped_summary_runtime_manual_1'),
+  ('mapped_branch_probe', 'mapped_branch_manual_1'),
+  ('mapped_real_branch_probe', 'mapped_real_branch_manual_1'),
+  ('mapped_outside_branch_probe', 'mapped_outside_branch_manual_1'),
+  ('mapped_stale_branch_probe', 'mapped_stale_branch_manual_1'),
+  ('mapped_nested_branch_probe', 'mapped_nested_branch_manual_1'))"
 BASE="http://localhost:8080"
 TOKEN="$(cat .dev-token)"
 SCHED=""
@@ -77,10 +89,10 @@ rm -f "dags/$PROBE_FILE.py"
 cp "harness/scheduler/fixtures/$PROBE_FILE.py" "dags/$PROBE_FILE.py"
 $COMPOSE restart airflow-dag-processor >/dev/null
 for _ in $(seq 1 90); do
-  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "15" ] && break
+  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "20" ] && break
   sleep 2
 done
-[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "15" ] || {
+[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "20" ] || {
   echo "$PROBE_FILE was not parsed" >&2
   P "select filename || '|' || coalesce(stacktrace, '') from import_error" >&2 || true
   exit 1
@@ -176,11 +188,51 @@ fi
 
 echo "scheduler_job=$(P "select hostname || '|' || job_type || '|' || state from job where job_type = 'SchedulerJob' order by id desc limit 1")" >&2
 
+# A probe that never branches proves nothing even when both sides agree: require the state each
+# one exists to test, on the original side first. `try` is checked only when given.
+expect_ti() {
+  local dag="$1" run="$2" task="$3" index="$4" state="$5" try="${6:-}" actual actual_state actual_try
+  actual=$(P "select coalesce(state, 'null') || ':' || try_number from task_instance \
+     where dag_id = '$dag' and run_id = '$run' and task_id = '$task' \
+       and region_index = $index and working_set")
+  actual_state="${actual%%:*}"
+  actual_try="${actual#*:}"
+  [ "$actual_state" = "$state" ] && [ -z "$try" -o "$actual_try" = "$try" ] || {
+    echo "expected $dag/$run $task[$index] '$state' try '${try:-any}', got '$actual'" >&2
+    exit 1
+  }
+}
+
+# mapped_real_branch_probe: index 0 (number 1) follows left, index 1 follows right.
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 0 success
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 0 skipped
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.right 1 success
+expect_ti mapped_real_branch_probe mapped_real_branch_manual_1 group.left 1 skipped
+# mapped_nested_branch_probe: each expand input resolves its own field from the flat index
+# (index % length), so n is 1 at indexes 1 and 3: neighbours in one outer group decide
+# differently, right at 0 and 2, left at 1 and 3.
+for index in 0 2; do
+  expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.right "$index" success
+  expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.left "$index" skipped
+done
+for index in 1 3; do
+  expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.left "$index" success
+  expect_ti mapped_nested_branch_probe mapped_nested_branch_manual_1 outer.inner.right "$index" skipped
+done
+# mapped_stale_branch_probe: the retried gate finished and the second answer decided.
+expect_ti mapped_stale_branch_probe mapped_stale_branch_manual_1 group.gate 0 success 2
+expect_ti mapped_stale_branch_probe mapped_stale_branch_manual_1 group.right 0 success
+expect_ti mapped_stale_branch_probe mapped_stale_branch_manual_1 group.left 0 skipped
+# mapped_outside_branch_probe: the unmapped branch follows elsewhere, the in-group rows skip.
+expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 elsewhere -1 success
+expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 group.inside 0 skipped
+expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 group.inside 1 skipped
+
 dump() {
   local dag="$1" run="$2"
   printf '### %s/%s\n' "$dag" "$run"
   echo "run=$(P "select coalesce(state, 'null') || '|' || run_type from dag_run where dag_id = '$dag' and run_id = '$run'")"
-  echo "tis=$(P "select string_agg(task_id || ':' || region_index || ':' || coalesce(state, 'null') || ':' || try_number || ':' || (end_date is not null), ',' order by task_id, region_index) from task_instance where dag_id = '$dag' and run_id = '$run'")"
+  echo "tis=$(P "select string_agg(task_id || ':' || region_index || ':' || coalesce(state, 'null') || ':' || try_number || ':' || (end_date is not null), ',' order by task_id, region_index, try_number) from task_instance where dag_id = '$dag' and run_id = '$run'")"
   echo "regions=$(P "select string_agg(node_id || ':' || coalesce(parent_region_index::text, '-'), ',' order by node_id) from dynamic_region where dag_id = '$dag' and run_id = '$run'")"
   echo "xcom=$(P "select string_agg(key || '=' || value::text, ',' order by key) from xcom_v2 x join task_instance t on t.id = x.task_instance_id where t.dag_id = '$dag' and t.run_id = '$run' and t.task_id like 'consume%'")"
   # Column by column: the promoted placeholder (index 0) and a created instance (index 1) of a
@@ -206,7 +258,7 @@ dump() {
                 'carrier_typed', ti.context_carrier ? '__type',
                 'hostname_set', ti.hostname is not null and ti.hostname <> '',
                 'unixname_set', ti.unixname is not null and ti.unixname <> ''))::text,
-        E'\n' order by region_index)
+        E'\n' order by region_index, try_number)
       from task_instance ti
       where dag_id = '$dag' and run_id = '$run' and task_id = 'value' and region_index in (0, 1)")
     printf 'full=%s\n' "$full"

@@ -525,7 +525,8 @@ async fn next_attempt(
                                when start_date is not null
                                then extract(epoch from (coalesce(end_date, now()) - start_date))
                                else duration end,
-               trigger_id = null
+               trigger_id = null,
+               updated_at = now()
          where id = $1::uuid
         "#,
     )
@@ -747,7 +748,7 @@ async fn clear_selected(
                 .await?;
                 if let Some(version) = options.run_version_id {
                     sqlx::query(
-                        "update task_instance set dag_version_id = $3::uuid where dag_id = $1 and run_id = $2 and dag_version_id is null and working_set",
+                        "update task_instance set dag_version_id = $3::uuid, updated_at = now() where dag_id = $1 and run_id = $2 and dag_version_id is null and working_set",
                     )
                     .bind(options.dag_id)
                     .bind(&run_id)
