@@ -1323,31 +1323,37 @@ impl Scheduler {
             return Ok(());
         }
         let ids: Vec<String> = retried.iter().map(|item| item.id.clone()).collect();
-        // The version the run executes: the TI's, the run's created one, or the latest.
-        let version: Option<String> = sqlx::query_scalar(
+        let version_rows = sqlx::query(
             r#"
-            select coalesce(
+            select ti.id::text as id,
+                   coalesce(
                        ti.dag_version_id,
                        dr.created_dag_version_id,
                        (select id from dag_version where dag_id = ti.dag_id
                          order by version_number desc limit 1)
-                   )::text
+                   )::text as version
               from task_instance ti
               join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-             where ti.id = $1::uuid
+             where ti.id::text = any($1::text[])
             "#,
         )
-        .bind(&ids[0])
-        .fetch_one(&mut **tx)
+        .bind(&ids)
+        .fetch_all(&mut **tx)
         .await?;
-        let version = version.unwrap_or_default();
-        let Some(data) = super::dag_document(&mut **tx, dag_id, &version).await? else {
-            return Err(super::dag_data_error(
-                dag_id,
-                Some(&version),
-                "serialized DAG data is missing",
-            ));
-        };
+        let mut version_by_id: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for row in version_rows {
+            let id: String = row.get("id");
+            let version: Option<String> = row.try_get("version")?;
+            let version = version.filter(|value| !value.is_empty()).ok_or_else(|| {
+                super::dag_data_error(
+                    dag_id,
+                    None,
+                    "dag version is missing for retried task instance",
+                )
+            })?;
+            version_by_id.insert(id, version);
+        }
         let run = ti_mutation::run_payload(tx, dag_id, run_id).await?;
         let rows: Vec<Value> = sqlx::query_scalar(
             "select to_jsonb(ti) from task_instance ti where ti.id::text = any($1::text[])",
@@ -1355,39 +1361,88 @@ impl Scheduler {
         .bind(&ids)
         .fetch_all(&mut **tx)
         .await?;
-        let by_id: std::collections::HashMap<String, Value> = rows
-            .into_iter()
-            .filter_map(|row| Some((row.get("id")?.as_str()?.to_string(), row)))
-            .collect();
-        let payloads: Vec<ti_mutation::TiPayload> = retried
-            .iter()
-            .filter_map(|item| {
-                let row = by_id.get(&item.id)?.clone();
-                Some(ti_mutation::TiPayload {
+        let mut by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str) else {
+                return Err(super::dag_data_error(
+                    dag_id,
+                    None,
+                    "task instance row is missing id",
+                ));
+            };
+            by_id.insert(id.to_string(), row);
+        }
+        let mut grouped: std::collections::BTreeMap<String, Vec<ti_mutation::TiPayload>> =
+            std::collections::BTreeMap::new();
+        for item in &retried {
+            let Some(version) = version_by_id.get(&item.id).cloned() else {
+                return Err(super::dag_data_error(
+                    dag_id,
+                    None,
+                    format!(
+                        "dag version is missing for retried task instance {}",
+                        item.id
+                    ),
+                ));
+            };
+            let Some(row) = by_id.get(&item.id).cloned() else {
+                return Err(super::dag_data_error(
+                    dag_id,
+                    Some(&version),
+                    format!("task instance row is missing for {}", item.id),
+                ));
+            };
+            let Some(region_id) = row.get("region_id").and_then(Value::as_str) else {
+                return Err(super::dag_data_error(
+                    dag_id,
+                    Some(&version),
+                    format!("task instance row is missing region_id for {}", item.id),
+                ));
+            };
+            let Some(region_index) = row.get("region_index").and_then(Value::as_i64) else {
+                return Err(super::dag_data_error(
+                    dag_id,
+                    Some(&version),
+                    format!("task instance row is missing region_index for {}", item.id),
+                ));
+            };
+            grouped
+                .entry(version.clone())
+                .or_default()
+                .push(ti_mutation::TiPayload {
                     id: item.id.clone(),
                     task_id: item.task_id.clone(),
                     run_id: run_id.to_string(),
-                    region_id: row.get("region_id")?.as_str()?.to_string(),
-                    region_index: row.get("region_index")?.as_i64()? as i32,
-                    dag_version_id: Some(version.clone()),
+                    region_id: region_id.to_string(),
+                    region_index: region_index as i32,
+                    dag_version_id: Some(version),
                     row,
-                })
-            })
-            .collect();
-        let document = ti_mutation::DagDocument {
-            version_id: &version,
-            data: &data,
-        };
-        let results = ti_mutation::mutate(ti_mutation::Mode::Refresh, &document, &run, &payloads)
-            .await
-            .map_err(|error| {
-                SchedulerError::DagData(DagDataError {
-                    dag_id: dag_id.to_string(),
-                    version: Some(version.clone()),
-                    reason: error.to_string(),
-                })
-            })?;
-        ti_mutation::apply_changes(tx, &by_id, &results).await?;
+                });
+        }
+        for (version, payloads) in grouped {
+            let Some(data) = super::dag_document(&mut **tx, dag_id, &version).await? else {
+                return Err(super::dag_data_error(
+                    dag_id,
+                    Some(&version),
+                    "serialized DAG data is missing",
+                ));
+            };
+            let document = ti_mutation::DagDocument {
+                version_id: &version,
+                data: &data,
+            };
+            let results =
+                ti_mutation::mutate(ti_mutation::Mode::Refresh, &document, &run, &payloads)
+                    .await
+                    .map_err(|error| {
+                        SchedulerError::DagData(DagDataError {
+                            dag_id: dag_id.to_string(),
+                            version: Some(version.clone()),
+                            reason: error.to_string(),
+                        })
+                    })?;
+            ti_mutation::apply_changes(tx, &by_id, &results).await?;
+        }
         Ok(())
     }
 
@@ -2585,6 +2640,154 @@ mod tests {
 
     /// 100k earlier task instances: the prior-TI read is one `exists` per task (index-backed),
     /// and it is skipped entirely when no task needs it.
+
+    /// Two retried instances of one run can belong to different Dag versions; refresh must read
+    /// each version's document, not reuse the first instance's version for the whole batch.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn retry_hook_groups_retried_instances_by_dag_version() {
+        use crate::port::SchedulerConfig;
+        use std::sync::Mutex;
+
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&dsn)
+            .await
+            .expect("connect");
+        let pool: &'static sqlx::PgPool = Box::leak(Box::new(pool));
+        let mut tx = pool.begin().await.expect("transaction");
+        sqlx::raw_sql(
+            r#"
+            create temp table dag_version (
+                id uuid primary key,
+                dag_id varchar(250),
+                version_number integer
+            );
+            create temp table serialized_dag (
+                dag_id varchar(250),
+                dag_version_id uuid,
+                dag_hash varchar(64),
+                data jsonb,
+                data_compressed bytea
+            );
+            create temp table dag_run (
+                id integer primary key,
+                dag_id varchar(250),
+                run_id varchar(250),
+                queued_at timestamptz,
+                logical_date timestamptz,
+                start_date timestamptz,
+                end_date timestamptz,
+                state varchar(50),
+                run_type varchar(50),
+                conf jsonb,
+                data_interval_start timestamptz,
+                data_interval_end timestamptz,
+                run_after timestamptz,
+                triggered_by varchar(50),
+                triggering_user_name varchar(250),
+                partition_key varchar(250),
+                bundle_version varchar(250),
+                clear_number integer,
+                created_dag_version_id uuid
+            );
+            create temp table task_instance (
+                id uuid primary key,
+                dag_id varchar(250),
+                run_id varchar(250),
+                task_id varchar(250),
+                region_id varchar(250),
+                region_index integer,
+                dag_version_id uuid,
+                state varchar(50),
+                try_number integer,
+                max_tries integer,
+                queue varchar(256),
+                pool varchar(256),
+                priority_weight integer,
+                operator varchar(250),
+                executor_config jsonb,
+                updated_at timestamptz
+            );
+            insert into dag_version values
+                ('00000000-0000-0000-0000-000000000001', 'd', 1),
+                ('00000000-0000-0000-0000-000000000002', 'd', 2);
+            insert into serialized_dag (dag_id, dag_version_id, dag_hash, data, data_compressed) values
+                ('d', '00000000-0000-0000-0000-000000000001', 'h1',
+                 '{"dag": {"tasks": [{"__var": {"task_id": "t1"}}]}}', null),
+                ('d', '00000000-0000-0000-0000-000000000002', 'h2',
+                 '{"dag": {"tasks": [{"__var": {"task_id": "t2"}}]}}', null);
+            insert into dag_run (id, dag_id, run_id, state, run_type, conf, clear_number, created_dag_version_id)
+            values (1, 'd', 'run1', 'running', 'manual', '{}'::jsonb, 0, '00000000-0000-0000-0000-000000000002');
+            insert into task_instance (id, dag_id, run_id, task_id, region_id, region_index, dag_version_id, state, try_number, max_tries, queue, pool, priority_weight, operator, executor_config)
+            values
+                ('00000000-0000-0000-0000-000000000101', 'd', 'run1', 't1', 'r', 0,
+                 '00000000-0000-0000-0000-000000000001', 'up_for_retry', 1, 1, 'default', 'default_pool', 1, 'BashOperator', '{}'::jsonb),
+                ('00000000-0000-0000-0000-000000000102', 'd', 'run1', 't2', 'r', 0,
+                 '00000000-0000-0000-0000-000000000002', 'up_for_retry', 1, 1, 'default', 'default_pool', 1, 'BashOperator', '{}'::jsonb);
+            "#,
+        )
+        .execute(&mut *tx)
+        .await
+        .expect("fixture");
+
+        let scheduler = Scheduler {
+            pool,
+            job_id: 0,
+            config: SchedulerConfig {
+                redis_url: String::new(),
+                heartbeat_secs: 1.0,
+                idle_sleep_secs: 0.1,
+                parallel_slots: 1,
+                max_dagruns_per_loop: 1,
+                max_dagruns_per_loop_to_schedule: 1,
+                max_tis_per_query: 1,
+                orphaned_check_interval_secs: 300.0,
+                task_queued_timeout_secs: 600.0,
+                stuck_retries: 2,
+                num_runs: 1,
+                only_idle: false,
+                max_consecutive_failed_dag_runs: 0,
+            },
+            last_adoption: Mutex::new(None),
+            last_drain: Mutex::new(None),
+            last_heartbeat_check: Mutex::new(None),
+            last_orphanage: Mutex::new(None),
+            last_executor_events: Mutex::new(None),
+            executor_events_down: Mutex::new(None),
+            result_source: crate::executor_events::ResultSource::Unsupported,
+            warned_asset_timetables: Mutex::new(std::collections::HashSet::new()),
+            partition_unreachable_seen: Mutex::new(std::collections::HashSet::new()),
+            dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
+            run_failures: Mutex::new(std::collections::HashMap::new()),
+            effective: Mutex::new(std::collections::HashMap::new()),
+            executors: Vec::new(),
+            warned_pool_lines: Mutex::new(std::collections::HashSet::new()),
+            last_pool_warning: Mutex::new(None),
+        };
+        let ready = ReadyOutcome {
+            ready: vec![
+                ReadyTi {
+                    id: "00000000-0000-0000-0000-000000000101".to_string(),
+                    task_id: "t1".to_string(),
+                    old_state: Some("up_for_retry".to_string()),
+                    action: ReadyAction::Schedule,
+                },
+                ReadyTi {
+                    id: "00000000-0000-0000-0000-000000000102".to_string(),
+                    task_id: "t2".to_string(),
+                    old_state: Some("up_for_retry".to_string()),
+                    action: ReadyAction::Schedule,
+                },
+            ],
+            ..ReadyOutcome::default()
+        };
+        scheduler
+            .retry_hook(&mut tx, "d", "run1", &ready)
+            .await
+            .expect("retry hook");
+    }
     #[tokio::test]
     #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
     async fn prior_tis_cost_does_not_grow_with_history() {

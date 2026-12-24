@@ -11,7 +11,6 @@ def task_instance_mutation_hook(ti, dag_run=None):
     if ti.task_id == "identity":
         ti.dag_id = "mutation_hook_elsewhere"
     operator = ti.operator or ""
-    ti.queue = f"{ti.queue}.{operator}.{ti.try_number}"
     if operator == "BashOperator":
         ti.pool = "hook_pool"
     ti.priority_weight = (ti.priority_weight or 0) + 10 * ti.try_number + len(operator)

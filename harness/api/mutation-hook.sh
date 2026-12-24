@@ -193,13 +193,20 @@ else
 fi
 status=$(trigger "$RETRY" mh_retry_1 2026-12-01T00:00:00Z)
 [ "$status" = "200" ] || { echo "retry trigger failed: $status" >&2; exit 1; }
+seen_try2=
 for _ in $(seq 1 120); do
-  [ "$(P "select count(*) from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky' and try_number = 2")" != "0" ] && break
+  [ "$(P "select count(*) from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky' and try_number = 2")" != "0" ] && { seen_try2=1; break; }
   sleep 2
 done
+if [ -z "$seen_try2" ]; then
+  echo "retry try_number=2 never appeared" >&2
+  P "select 'retry-state|' || try_number || '|' || coalesce(state,'null') || '|' || coalesce(queue,'null') from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky' order by try_number" >&2
+  exit 1
+fi
 $COMPOSE stop airflow-worker >/dev/null 2>&1 || true
+seen_ready=
 for _ in $(seq 1 60); do
-  [ "$(P "select count(*) from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky' and try_number = 2 and state in ('scheduled', 'queued')")" != "0" ] && break
+  [ "$(P "select count(*) from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky' and try_number = 2 and state in ('scheduled', 'queued')")" != "0" ] && { seen_ready=1; break; }
   sleep 2
 done
 if [ "$MODE" = "--rust" ]; then
@@ -209,11 +216,16 @@ if [ "$MODE" = "--rust" ]; then
 else
   $COMPOSE stop airflow-scheduler >/dev/null
 fi
+if [ -z "$seen_ready" ]; then
+  echo "retry try_number=2 never became scheduled/queued" >&2
+  P "select 'retry-state|' || try_number || '|' || coalesce(state,'null') || '|' || coalesce(queue,'null') from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky' order by try_number" >&2
+  exit 1
+fi
 echo "### retry rows"
 P "
   select 'retry|' || try_number || '|' || coalesce(state, 'null') || '|' || coalesce(queue, 'null')
     from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky'
-   order by try_number"
+   order by try_number\"
 
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ]; then
   if grep -Eq 'mutation_hook|/backfills' "$FALLBACK_LOG"; then
