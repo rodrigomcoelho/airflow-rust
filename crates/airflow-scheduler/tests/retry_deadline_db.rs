@@ -15,6 +15,7 @@ async fn run_once_computes_retry_deadlines_like_airflow_341() {
     let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
     unsafe {
         std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn());
+        std::env::set_var("AIRFLOW__CORE__EXECUTOR", "CeleryExecutor");
     }
     let pool = scratch.pool().clone();
 
@@ -154,8 +155,8 @@ async fn run_once_computes_retry_deadlines_like_airflow_341() {
             "00000000-0000-4000-8000-000000000011",
             "00000000-0000-4000-8000-000000000010",
             3,
-            "2026-01-01T00:10:00Z",
-            "2026-01-01T00:10:05Z",
+            "2099-01-01T00:00:00Z",
+            "2099-01-01T00:00:05Z",
             None,
         ),
         (
@@ -163,8 +164,8 @@ async fn run_once_computes_retry_deadlines_like_airflow_341() {
             "00000000-0000-4000-8000-000000000021",
             "00000000-0000-4000-8000-000000000020",
             2,
-            "2026-01-01T00:05:00Z",
-            "2026-01-01T00:05:05Z",
+            "2099-01-01T00:00:00Z",
+            "2099-01-01T00:00:05Z",
             None,
         ),
         (
@@ -172,8 +173,8 @@ async fn run_once_computes_retry_deadlines_like_airflow_341() {
             "00000000-0000-4000-8000-000000000031",
             "00000000-0000-4000-8000-000000000030",
             4,
-            "2026-01-01T00:20:00Z",
-            "2026-01-01T00:20:05Z",
+            "2099-01-01T00:00:00Z",
+            "2099-01-01T00:00:05Z",
             None,
         ),
         (
@@ -181,8 +182,8 @@ async fn run_once_computes_retry_deadlines_like_airflow_341() {
             "00000000-0000-4000-8000-000000000041",
             "00000000-0000-4000-8000-000000000040",
             2,
-            "2026-01-01T00:30:00Z",
-            "2026-01-01T00:30:05Z",
+            "2099-01-01T00:00:00Z",
+            "2099-01-01T00:00:05Z",
             Some(42.5),
         ),
         (
@@ -190,8 +191,8 @@ async fn run_once_computes_retry_deadlines_like_airflow_341() {
             "00000000-0000-4000-8000-000000000051",
             "00000000-0000-4000-8000-000000000050",
             2,
-            "2026-01-01T00:40:00Z",
-            "2026-01-01T00:40:05Z",
+            "2099-01-01T00:00:00Z",
+            "2099-01-01T00:00:05Z",
             None,
         ),
     ];
@@ -242,7 +243,7 @@ async fn run_once_computes_retry_deadlines_like_airflow_341() {
         redis_url: String::new(),
         heartbeat_secs: 1.0,
         idle_sleep_secs: 0.1,
-        parallel_slots: 0,
+        parallel_slots: 32,
         max_dagruns_per_loop: 10,
         max_dagruns_per_loop_to_schedule: 20,
         max_tis_per_query: 1,
@@ -257,12 +258,13 @@ async fn run_once_computes_retry_deadlines_like_airflow_341() {
     .expect("scheduler");
     scheduler.run_once().await.expect("run_once");
 
+    // 3.4.1 _compute_retry_deadline (same formula inputs, same hash).
     let expected: Vec<(&str, &str)> = vec![
-        ("backoff_task", "2026-01-01T00:13:30+00:00"),
-        ("mapped_backoff", "2026-01-01T00:05:48+00:00"),
-        ("capped_task", "2026-01-01T00:21:30+00:00"),
-        ("override_task", "2026-01-01T00:30:42.500000+00:00"),
-        ("plain_task", "2026-01-01T00:45:00+00:00"),
+        ("backoff_task", "2099-01-01T00:03:30+00:00"),
+        ("mapped_backoff", "2099-01-01T00:00:48+00:00"),
+        ("capped_task", "2099-01-01T00:01:30+00:00"),
+        ("override_task", "2099-01-01T00:00:42.500000+00:00"),
+        ("plain_task", "2099-01-01T00:05:00+00:00"),
     ];
     for (task_id, want) in expected {
         let got: Option<DateTime<Utc>> = sqlx::query_scalar(
