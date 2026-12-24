@@ -565,11 +565,13 @@ pub async fn expand_placeholder(
     if region_id == airflow_dags::task_scope::SENTINEL.to_string() {
         region_id =
             airflow_dags::dags_write::ensure_original_region(tx, dag_id, run_id, task_id).await?;
-        sqlx::query("update task_instance set region_id = $2::uuid where id = $1::uuid")
-            .bind(ti_id)
-            .bind(&region_id)
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query(
+            "update task_instance set region_id = $2::uuid, updated_at = now() where id = $1::uuid",
+        )
+        .bind(ti_id)
+        .bind(&region_id)
+        .execute(&mut **tx)
+        .await?;
     }
 
     let lengths = producer_lengths(tx, dag_id, run_id, facts, dag).await?;

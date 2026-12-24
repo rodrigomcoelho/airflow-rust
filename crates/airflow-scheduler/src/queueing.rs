@@ -14,6 +14,7 @@ use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
+use airflow_config::executor::{CELERY_EXECUTOR_PATH, resolve_executor_name};
 use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, token};
 
 use super::{
@@ -199,6 +200,8 @@ struct Candidate {
     dag_version_id: String,
     region_index: i32,
     queue: Option<String>,
+    /// The task's `executor` setting: `None` is the executor default.
+    executor: Option<String>,
     pool: String,
     pool_slots: i64,
     priority_weight: i64,
@@ -228,6 +231,7 @@ impl Candidate {
             dag_version_id: row.get("dag_version_id"),
             region_index: row.get("region_index"),
             queue: row.get("queue"),
+            executor: row.get("executor"),
             pool: row.get("pool"),
             pool_slots: row.get::<Option<i32>, _>("pool_slots").unwrap_or(1).max(1) as i64,
             priority_weight: row.get::<Option<i32>, _>("priority_weight").unwrap_or(1) as i64,
@@ -470,6 +474,7 @@ async fn queue_candidates(
         )
         select ti.id::text as id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number,
                ti.dag_version_id::text as dag_version_id, ti.region_index, ti.queue,
+               ti.executor,
                ti.pool, ti.pool_slots, ti.priority_weight, ti.hostname,
                ti.context_carrier, ti.state,
                dr.logical_date, dr.data_interval_start, dr.data_interval_end,
@@ -672,6 +677,38 @@ impl Scheduler {
                         )
                         .await?
                 {
+                    continue;
+                }
+                // `_try_to_load_executor` (`SJR:4608-4664`): a task or callback naming an
+                // executor this scheduler does not run is starved (left scheduled), never
+                // failed and never published to another executor's queue.
+                let executor = match resolve_executor_name(
+                    candidate.executor.as_deref(),
+                    None,
+                    &self.executors,
+                ) {
+                    Ok(executor) => executor,
+                    Err(_) => {
+                        println!(
+                            "airflow-scheduler: Executor, {}, was not found but a Task or Callback was configured to use it",
+                            candidate.executor.as_deref().unwrap_or("None")
+                        );
+                        starved
+                            .tasks
+                            .insert((candidate.dag_id.clone(), candidate.task_id.clone()));
+                        continue;
+                    }
+                };
+                if executor.module_path != CELERY_EXECUTOR_PATH {
+                    println!(
+                        "airflow-scheduler: executor {} cannot run {}.{} yet; leaving it scheduled",
+                        executor.display_name(),
+                        candidate.dag_id,
+                        candidate.task_id
+                    );
+                    starved
+                        .tasks
+                        .insert((candidate.dag_id.clone(), candidate.task_id.clone()));
                     continue;
                 }
                 if let Some(slots) = pools.get_mut(&candidate.pool) {
@@ -1042,6 +1079,8 @@ mod tests {
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
             result_source: crate::executor_events::ResultSource::Metadata,
+            executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
+                .expect("valid executor config"),
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         }
