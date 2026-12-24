@@ -67,6 +67,8 @@ for _ in $(seq 1 20); do
   [ "$(psql_q "select count(*) from hitl_detail h join task_instance ti on ti.id = h.ti_id where ti.dag_id='hitl' and ti.run_id='hitl_1'")" = "3" ] && break
   sleep 0.2
 done
+hitl_rows=$(psql_q "select count(*) from hitl_detail h join task_instance ti on ti.id = h.ti_id where ti.dag_id='hitl' and ti.run_id='hitl_1'")
+[ "$hitl_rows" = "3" ] || { echo "the three HITL detail rows did not appear ($hitl_rows)" >&2; exit 1; }
 printf 'parked=%s|%s\n' "$state" "$(psql_q "select options::text || '|' || subject from hitl_detail h join task_instance ti on ti.id = h.ti_id where ti.dag_id='hitl' and ti.run_id='hitl_1' order by ti.task_id")"
 
 TI=$(psql_q "select id from task_instance where dag_id='hitl' and run_id='hitl_1' and task_id='approve'")
