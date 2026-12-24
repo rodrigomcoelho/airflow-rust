@@ -37,15 +37,19 @@ cleanup() {
   kill_own "target/debug/airflow-worker"
   kill_own "target/debug/airflow-scheduler"
   kill_own airflow-execution
-  docker rm -f "$NAME" "$REF_WORKER" "$REF_SCHEDULER" >/dev/null 2>&1 || true
-  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
-  rm -rf "$CERTS" "$HOME_DIR" dags/redis_tls.py
   if [ "$rc" -ne 0 ]; then
+    echo "--- reference worker log ---" >&2
+    docker logs "$REF_WORKER" 2>&1 | tail -60 >&2 || true
+    echo "--- reference scheduler log ---" >&2
+    docker logs "$REF_SCHEDULER" 2>&1 | tail -60 >&2 || true
     echo "--- scheduler log ---" >&2
     tail -30 /tmp/redis-tls-scheduler.log >&2 2>/dev/null || true
     echo "--- worker log ---" >&2
     tail -30 /tmp/redis-tls-worker.log >&2 2>/dev/null || true
   fi
+  docker rm -f "$NAME" "$REF_WORKER" "$REF_SCHEDULER" >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+  rm -rf "$CERTS" "$HOME_DIR" dags/redis_tls.py
 }
 trap cleanup EXIT
 
@@ -120,6 +124,7 @@ start_native() {
     env AIRFLOW_HOME="$HOME_DIR" AIRFLOW__CORE__DAGS_FOLDER="$PWD/dags" \
       AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
       AIRFLOW__CORE__EXECUTION_API_SERVER_URL="http://localhost:18093/execution/" \
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:15432/airflow" \
       RUST_WORKER_PYTHON="$PWD/.venv/bin/python" \
       RUST_WORKER_EXECUTION_URL="http://localhost:18093/execution/" \
       RUST_WORKER_REDIS_URL="rediss://localhost:$PORT/0" RUST_WORKER_CONCURRENCY=2 \
