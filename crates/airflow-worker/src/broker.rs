@@ -376,12 +376,12 @@ pub fn pop(connection: &mut Connection, order: &[String]) -> redis::RedisResult<
         return Ok(None);
     };
     // `parse_response`: the BRPOP answer carries the prefix, the queue name below does not.
-    let queue = keys::stripped(&queue);
-    let delivery = Delivery::from_message(queue, raw);
+    let queue = keys::stripped(&queue).to_string();
+    let delivery = Delivery::from_message(&queue, raw);
     if let Err(err) = track(connection, &delivery) {
-        // The message is already off the queue; put it back rather than lose it with the error.
+        // The message is already off the queue; put it back to the same list (priority kept).
         let _: redis::RedisResult<i64> = redis::cmd("RPUSH")
-            .arg(keys::prefixed(&delivery.queue))
+            .arg(keys::prefixed(&queue))
             .arg(&delivery.raw)
             .query(connection);
         return Err(err);

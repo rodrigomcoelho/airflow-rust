@@ -393,9 +393,8 @@ fn main() {
         std::process::exit(2);
     }
     airflow_executor::keys::set_prefix(
-        airflow_config::get("celery_broker_transport_options", "global_keyprefix")
-            .unwrap_or_default()
-            .trim(),
+        &airflow_config::get("celery_broker_transport_options", "global_keyprefix")
+            .unwrap_or_default(),
     );
     let url = match airflow_config::celery_broker_url(
         "RUST_WORKER_REDIS_URL",

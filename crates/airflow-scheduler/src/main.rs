@@ -27,9 +27,8 @@ async fn main() {
         exit(2);
     }
     airflow_executor::keys::set_prefix(
-        airflow_config::get("celery_broker_transport_options", "global_keyprefix")
-            .unwrap_or_default()
-            .trim(),
+        &airflow_config::get("celery_broker_transport_options", "global_keyprefix")
+            .unwrap_or_default(),
     );
     let config = match SchedulerConfig::from_config() {
         Ok(config) => config,

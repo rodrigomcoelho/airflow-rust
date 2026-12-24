@@ -27,7 +27,7 @@ WORKER_PID=""
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
 redis_cli() {
   docker exec "$NAME" redis-cli --tls --cacert /tls/ca.crt --cert /tls/client.crt --key /tls/client.key \
-    -h localhost -p 6380 "$@" < /dev/null 2>/dev/null || true
+    -h localhost -p 6380 "$@" < /dev/null
 }
 
 cleanup() {
@@ -108,6 +108,8 @@ for _ in $(seq 1 30); do
   curl -s -o /dev/null -m 1 http://localhost:18093/execution/health && break
   sleep 1
 done
+curl -s -o /dev/null -m 1 http://localhost:18093/execution/health || {
+  echo "the execution API did not become healthy" >&2; exit 1; }
 
 # ---- native processes on the TLS broker ------------------------------------------------------
 # The TLS options every native process gets; the container side uses the same ones.
@@ -167,10 +169,16 @@ wait_success() {
 
 check_keys() {
   [ "$(redis_cli EXISTS default)" = 0 ] || { echo "a key without the prefix exists" >&2; exit 1; }
+  [ "$(redis_cli EXISTS unacked)" = 0 ] || { echo "unacked exists without the prefix" >&2; exit 1; }
+  [ "$(redis_cli EXISTS unacked_index)" = 0 ] || { echo "unacked_index exists without the prefix" >&2; exit 1; }
+  [ "$(redis_cli EXISTS _kombu.binding.celery)" = 0 ] || { echo "binding key exists without the prefix" >&2; exit 1; }
   [ "$(redis_cli EXISTS "${PREFIX}unacked")" = 0 ] || { echo "the unacked hash was not acked" >&2; exit 1; }
   if redis_cli --scan | grep -q "${PREFIX}${PREFIX}"; then
     echo "a key was prefixed twice" >&2; redis_cli --scan >&2; exit 1
   fi
+  local bad
+  bad=$(redis_cli --scan | grep -v "^${PREFIX}" || true)
+  [ -z "$bad" ] || { echo "broker keys without the prefix: $bad" >&2; exit 1; }
 }
 
 # ---- mutual TLS: both native processes ---------------------------------------
