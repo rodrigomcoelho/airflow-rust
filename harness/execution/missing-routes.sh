@@ -108,9 +108,23 @@ CT_NATIVE="0199c1f0-0000-7000-8000-000000000094"
 CT_COMMIT_ORIG="0199c1f0-0000-7000-8000-000000000095"
 CT_COMMIT_NATIVE="0199c1f0-0000-7000-8000-000000000096"
 
-psql_q "insert into callback (id, type, fetch_method, data, state, priority_weight, created_at, bundle_name) values
-  ('$CB_ORIG','executor','import_path','{}'::jsonb,'queued',1,now(),null),
-  ('$CB_NATIVE','executor','import_path','{}'::jsonb,'queued',1,now(),null)" >/dev/null
+$COMPOSE exec -T airflow-apiserver python3 - <<PY
+from uuid import UUID
+from airflow.models.callback import Callback
+from airflow.utils.session import create_session
+from airflow.utils.state import CallbackState
+ids = ["$CB_ORIG", "$CB_NATIVE"]
+with create_session() as s:
+    for i in ids:
+        c = Callback()
+        c.id = UUID(i)
+        c.type = "executor"
+        c.fetch_method = "import_path"
+        c.data = {"path": "x.y", "kwargs": {}}
+        c.state = CallbackState.QUEUED
+        c.priority_weight = 1
+        s.add(c)
+PY
 psql_q "insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at, commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted) values
   ('$CT_ORIG','tok-orig','conn_x','pending','generic',now(),now(),false,false,false,false),
   ('$CT_NATIVE','tok-native','conn_x','pending','generic',now(),now(),false,false,false,false),
@@ -127,10 +141,17 @@ rs=$(cat "$t/ref.status"); ns=$(cat "$t/nat.status")
 echo "CASE callback-exchange status ref=$rs native=$ns"
 grep -qi 'Refreshed-API-Token:' "$t/ref.headers" && echo "ref has refresh header"
 grep -qi 'Refreshed-API-Token:' "$t/nat.headers" && echo "native has refresh header"
-if [ "$ns" != "204" ]; then echo "MISMATCH callback-exchange native status" >&2; fail=1; fi
-if ! grep -qi 'Refreshed-API-Token:' "$t/nat.headers"; then echo "MISMATCH callback-exchange missing native header" >&2; fail=1; fi
-# original should be 204; if it is 500 record body for diagnosis but don't fake a match
-if [ "$rs" != "204" ]; then echo "WARN callback-exchange original status=$rs body=$(cat "$t/ref.body")" >&2; fi
+if [ "$rs" != "$ns" ] || [ "$(cat "$t/ref.body")" != "$(cat "$t/nat.body")" ]; then
+  echo "MISMATCH callback-exchange" >&2
+  echo " ref body: $(cat "$t/ref.body")" >&2
+  echo " nat body: $(cat "$t/nat.body")" >&2
+  $COMPOSE logs --tail 60 airflow-apiserver >&2 || true
+  fail=1
+fi
+if ! grep -qi 'Refreshed-API-Token:' "$t/ref.headers" || ! grep -qi 'Refreshed-API-Token:' "$t/nat.headers"; then
+  echo "MISMATCH callback-exchange missing header" >&2
+  fail=1
+fi
 rm -rf "$t"
 psql_q "select id,state from callback where id in ('$CB_ORIG','$CB_NATIVE') order by id"
 
