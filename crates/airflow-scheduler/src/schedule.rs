@@ -41,7 +41,7 @@ async fn load_ti_rows(
 ) -> Result<Vec<sqlx::postgres::PgRow>, SchedulerError> {
     Ok(sqlx::query(
         r#"
-        select id::text as id, task_id, region_index, state, retry_at
+        select id::text as id, task_id, region_index, state, retry_at, region_id::text as region_id
           from task_instance
          where dag_id = $1 and run_id = $2 and working_set
          order by task_id, region_index
@@ -78,7 +78,12 @@ fn grouped_rows(rows: &[sqlx::postgres::PgRow], facts: &crate::state::DagFacts) 
             .push((region, state.clone()));
         ids.insert(
             (task_id, region),
-            (row.get("id"), state, row.get("retry_at")),
+            (
+                row.get("id"),
+                state,
+                row.get("retry_at"),
+                row.get("region_id"),
+            ),
         );
     }
     (by_task, ids)
@@ -540,7 +545,12 @@ async fn has_any_prior_tis(
 }
 
 /// `(task_instance.id, state, retry_at)` of one `(task_id, region_index)`.
-type TiRow = (String, Option<String>, Option<DateTime<Utc>>);
+type TiRow = (
+    String,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<String>,
+);
 
 /// One state-checked action for a TI, applied after the whole run was evaluated.
 struct ReadyTi {
@@ -1045,10 +1055,10 @@ impl Scheduler {
         let group_skips = group_skip_decisions(facts, &by_task, &skip);
         // `revised_expansion_keys`: the removed indexes of every `(task, region)` already
         // revised in this pass, so a task with many indexes is revised once.
-        let mut revised_regions: HashMap<(String, i32), Vec<i32>> = HashMap::new();
+        let mut revised_regions: HashMap<String, Vec<i32>> = HashMap::new();
 
         let now = Utc::now();
-        for ((task_id, region), (id, old_state, retry_at)) in &ids {
+        for ((task_id, region), (id, old_state, retry_at, region_id)) in &ids {
             let Some(task) = facts.tasks.get(task_id) else {
                 continue;
             };
@@ -1198,7 +1208,7 @@ impl Scheduler {
                             // expanded length may have changed after a producer re-ran. It can
                             // mark this very instance removed, so check before scheduling it.
                             if facts.mapped.contains_key(task_id) {
-                                let key = (task_id.clone(), *region);
+                                let key = region_id.clone().unwrap_or_default();
                                 if !revised_regions.contains_key(&key) {
                                     let mapped_pass =
                                         mapped_pass.as_ref().expect("loaded when a task is mapped");
