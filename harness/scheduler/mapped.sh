@@ -216,12 +216,12 @@ wait_revise() {
   }
 }
 # Case 3: clear index 0 of grow_cleared_out before the producer grows.
-revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":[["grow_cleared_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+revise_clear '{"dry_run":false,"only_failed":false,"dag_run_id":"mapped_revise_manual_1","task_ids":[["grow_cleared_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
 wait_revise
 # Clear each producer together with one mapped index so the scheduler revises (not a whole-task expansion).
-revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["shrink_src",["shrink_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
-revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["grow_src",["grow_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
-revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["grow_cleared_src",["grow_cleared_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+revise_clear '{"dry_run":false,"only_failed":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["shrink_src",["shrink_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+revise_clear '{"dry_run":false,"only_failed":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["grow_src",["grow_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+revise_clear '{"dry_run":false,"only_failed":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["grow_cleared_src",["grow_cleared_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
 wait_revise
 
 # A probe that never branches proves nothing even when both sides agree: require the state each
