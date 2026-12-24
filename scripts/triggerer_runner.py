@@ -32,8 +32,10 @@ _current_trigger_id = contextvars.ContextVar("trigger_id", default=None)
 # A busy triggerer may log far faster than its disk writes: lines wait in this queue
 # (thread, not the event loop) and are dropped with a count once the bounds are reached.
 # The per-trigger bound keeps one noisy trigger from pushing out the lines of the others.
-LOG_QUEUE_LIMIT = int(os.environ.get("RUST_TRIGGERER_LOG_QUEUE_LIMIT", "8192"))
-LOG_PER_TRIGGER_LIMIT = int(os.environ.get("RUST_TRIGGERER_LOG_PER_TRIGGER_LIMIT", "256"))
+LOG_QUEUE_BYTES_LIMIT = int(os.environ.get("RUST_TRIGGERER_LOG_QUEUE_BYTES_LIMIT", str(32 * 1024 * 1024)))
+LOG_PER_TRIGGER_BYTES_LIMIT = int(
+    os.environ.get("RUST_TRIGGERER_LOG_PER_TRIGGER_BYTES_LIMIT", str(4 * 1024 * 1024))
+)
 
 
 class TriggerLogRouter:
@@ -53,8 +55,8 @@ class TriggerLogRouter:
         self.send_lock = threading.Lock()
         self.local = threading.local()
         self.queue = queue.Queue()
-        self.queued = 0
-        self.pending = {}
+        self.queued_bytes = 0
+        self.pending_bytes = {}
         self.dropped = {}
         self.sock = None
         self.writer = None
@@ -112,50 +114,49 @@ class TriggerLogRouter:
             # triggerer's own log, never the file of some other trigger.
             sys.stderr.write(line.decode("utf-8", "replace") + "\n")
             return
+        size = len(line)
         with self.lock:
             if (
-                self.queued >= LOG_QUEUE_LIMIT
-                or self.pending.get(trigger_id, 0) >= LOG_PER_TRIGGER_LIMIT
+                self.queued_bytes + size > LOG_QUEUE_BYTES_LIMIT
+                or self.pending_bytes.get(trigger_id, 0) + size > LOG_PER_TRIGGER_BYTES_LIMIT
             ):
                 self.dropped[trigger_id] = self.dropped.get(trigger_id, 0) + 1
                 return
-            self.queued += 1
-            self.pending[trigger_id] = self.pending.get(trigger_id, 0) + 1
-        self.queue.put((trigger_id, line))
+            self.queued_bytes += size
+            self.pending_bytes[trigger_id] = self.pending_bytes.get(trigger_id, 0) + size
+        self.queue.put((trigger_id, line, size))
 
     def close(self, trigger_id):
         """The trigger is over: every line before this marker is written, then the file."""
         if self.writer is None:
             return
-        with self.lock:
-            self.queued += 1
-        self.queue.put((trigger_id, None))
+        self.queue.put((trigger_id, None, 0))
 
     def _drain(self):
         while True:
             item = self.queue.get()
             if item is None:
                 return
-            trigger_id, line = item
+            trigger_id, line, size = item
             try:
                 if line is None:
                     self._close(trigger_id)
                 else:
                     self._send({"id": trigger_id, "line": line.decode("utf-8", "replace")})
             finally:
-                with self.lock:
-                    self.queued -= 1
-                    if line is not None:
-                        left = self.pending.get(trigger_id, 1) - 1
+                if size:
+                    with self.lock:
+                        self.queued_bytes -= size
+                        left = self.pending_bytes.get(trigger_id, size) - size
                         if left > 0:
-                            self.pending[trigger_id] = left
+                            self.pending_bytes[trigger_id] = left
                         else:
-                            self.pending.pop(trigger_id, None)
+                            self.pending_bytes.pop(trigger_id, None)
 
     def _close(self, trigger_id):
         with self.lock:
             dropped = self.dropped.pop(trigger_id, 0)
-            self.pending.pop(trigger_id, None)
+            self.pending_bytes.pop(trigger_id, None)
         if dropped:
             self._render_dropped(trigger_id, dropped)
         self._send({"id": trigger_id, "close": True})

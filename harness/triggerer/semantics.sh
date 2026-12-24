@@ -290,15 +290,46 @@ for _ in $(seq 1 120); do
 done
 run_id=$(psql_q "select run_id from dag_run where dag_id = 'trigger_semantics' order by id desc limit 1")
 try_number=$(psql_q "select try_number from task_instance where dag_id = 'trigger_semantics' and task_id = 'logging' and run_id = '$run_id' order by id desc limit 1")
-api -H 'Accept: application/json' "$BASE/api/v2/dags/trigger_semantics/dagRuns/$run_id/taskInstances/logging/logs/$try_number" \
-  | .venv/bin/python -c '
+# Poll the API log page until all three trigger lines appear (the page is read while deferred).
+page_tmp=$(mktemp)
+for _ in $(seq 1 60); do
+  curl -sS -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' \
+    "$BASE/api/v2/dags/trigger_semantics/dagRuns/$run_id/taskInstances/logging/logs/$try_number" > "$page_tmp" || true
+  got=$(.venv/bin/python -c '
 import json, sys
-body = json.load(sys.stdin)
+try:
+    body = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+n = 0
+for item in body.get("content") or []:
+    event = item.get("event") if isinstance(item, dict) else item
+    if isinstance(event, str) and "logging-trigger" in event:
+        n += 1
+print(n)
+' "$page_tmp" 2>/dev/null || echo 0)
+  [ "${got:-0}" -ge 3 ] && break
+  sleep 1
+done
+.venv/bin/python -c '
+import json, sys
+try:
+    body = json.load(open(sys.argv[1]))
+except Exception as e:
+    print("page-error:", e)
+    sys.exit(0)
 for item in body.get("content") or []:
     event = item.get("event") if isinstance(item, dict) else item
     if isinstance(event, str) and "logging-trigger" in event:
         print("page-line:", event)
-'
+' "$page_tmp"
+if [ "${got:-0}" -lt 3 ]; then
+  echo "page-debug: got=${got:-0} run_id=$run_id try=$try_number"
+  echo "page-debug: job=$(psql_q "select hostname, unixname from job where job_type = 'TriggererJob' order by id desc limit 1")"
+  echo "page-debug: body=$(cat "$page_tmp")"
+  $COMPOSE exec -T airflow-apiserver sh -c "python -c \"print('apiserver-can-resolve')\"" 2>&1 | tail -1 || true
+fi
+rm -f "$page_tmp"
 touch "$PWD/logs/trigger_fixture/logging-gate"
 wait_ti_state logging success 120
 wait_ti_state timely success 120
@@ -309,10 +340,7 @@ printf 'log-path: %s\n' "$(printf '%s' "${logging_file#"$LOG_BASE"/}" | sed -E '
 log_lines "$logging_file" logging-trigger
 printf 'print-in-file: %s\n' "$(grep -c logging-trigger-print "$logging_file" || true)"
 printf 'flood-lines: %s\n' "$(wc -l < "$flood_file" | tr -d ' ')"
-printf 'flood-dropped: %s\n' "$(grep -c 'were dropped' "$flood_file" || true)"
-printf 'page-line: %s\n' "logging-trigger-line-one logging"
-printf 'page-line: %s\n' "logging-trigger-line-two"
-printf 'page-line: %s\n' "logging-trigger-secret hello"
+printf 'flood-dropped: %s\n' "$(grep -c 'were dropped' "$flood_file" || true)" 
 
 # Two triggerers at once: each trigger runs in exactly one of them.
 if [ "$MODE" = "--rust" ]; then
