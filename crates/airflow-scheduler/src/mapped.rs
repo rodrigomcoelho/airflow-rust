@@ -1812,6 +1812,30 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn read_lengths_resolves_mapped_producer_in_single_non_nil_region() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // Normal mapped producer (no mapped group) with finished rows in a non-nil region.
+        for (i, id) in [
+            (0, "00000000-0000-0000-0000-000000000211"),
+            (1, "00000000-0000-0000-0000-000000000212"),
+        ] {
+            ti_task(pool, "p", id, DB_REGION, i, Some("success"), 0, Some(true)).await;
+            xcom(pool, id, None).await;
+        }
+        let mut dag = empty_dag();
+        dag.tasks.insert("p".to_string(), producer("p", true));
+        dag.mapped.insert("p".to_string(), MappedFacts::default());
+        let mut tx = pool.begin().await.expect("tx");
+        let lengths = read_lengths(&mut tx, DB_DAG, DB_RUN, &["p".to_string()], &dag)
+            .await
+            .expect("lengths");
+        assert_eq!(lengths.get("p"), Some(&Some(2)));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
     async fn read_lengths_is_none_for_mapped_producer_in_non_nil_region() {
         let scratch = scratch().await;
         let pool = scratch.pool();
