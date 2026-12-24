@@ -47,7 +47,7 @@ if [ "$MODE" = "--rust" ]; then
     sleep 1
   done
   (sh scripts/run-rust-scheduler.sh > /tmp/task-callback-scheduler.log 2>&1 &)
-  (RUST_WORKER_EXECUTION_URL="http://host.docker.internal:18093/execution/" \
+  (RUST_WORKER_EXECUTION_URL="http://localhost:18093/execution/" \
     target/debug/airflow-worker > /tmp/task-callback-worker.log 2>&1 &)
   (sh scripts/run-rust-triggerer.sh > /tmp/task-callback-triggerer.log 2>&1 &)
   sleep 3
