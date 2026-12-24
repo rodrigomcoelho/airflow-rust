@@ -61,6 +61,45 @@ function artifactStem(route: RouteSpec, variant: RouteVariant): string {
 // The reference UI can finish a deferred reflow (font load, editor width feedback) after
 // `networkidle` and the style tag. Poll the geometry the comparison reads and require it to hold
 // for half a second, failing loudly instead of screenshotting a page mid-reflow.
+// The JSON blocks of the details pages are Monaco editors: the editor measures its model after
+// mounting, and again when the code font is in, so its final height can land after network idle
+// and after `document.fonts.ready` (a local font). Hold the capture until every editor keeps its
+// size for two seconds, so it cannot land on the intermediate layout.
+async function waitForEditorsToSettle(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const editors = [...document.querySelectorAll<HTMLElement>(".monaco-editor")];
+        if (editors.length === 0) {
+          resolve();
+          return;
+        }
+        const started = performance.now();
+        let last = "";
+        let since = started;
+        const poll = () => {
+          const now = performance.now();
+          const sizes = editors
+            .map((editor) => {
+              const rect = editor.getBoundingClientRect();
+              return `${rect.width}x${rect.height}`;
+            })
+            .join(",");
+          if (sizes !== last) {
+            last = sizes;
+            since = now;
+          }
+          if (now - since >= 2_000 || now - started >= 20_000) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(poll);
+        };
+        poll();
+      }),
+  );
+}
+
 async function waitForStableLayout(page: Page, masks: string[]): Promise<void> {
   const result = await page.evaluate(
     ({ selectors, masks, stableFrames, timeoutMs }) =>
@@ -294,6 +333,7 @@ export async function capture(
       timeout: 30_000,
     });
     await page.evaluate(() => document.fonts.ready.then(() => true));
+    await waitForEditorsToSettle(page);
     await page.addStyleTag({ content: STABILIZE_CSS });
     await page.mouse.move(1, 1);
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
