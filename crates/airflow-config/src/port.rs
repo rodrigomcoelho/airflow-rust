@@ -266,8 +266,8 @@ pub fn get(section: &str, key: &str) -> Option<String> {
     if let Ok(value) = std::env::var(env_name(section, key)) {
         return Some(value);
     }
-    if let Some(value) = cfg_values().get(&(section.to_string(), key.to_string())) {
-        return Some(expand(value));
+    if let Some(value) = file_value(section, key) {
+        return Some(value);
     }
     let option = defaults().get(section)?.get(key)?;
     match option.get("default") {
@@ -275,6 +275,28 @@ pub fn get(section: &str, key: &str) -> Option<String> {
         Some(serde_json::Value::Null) | None => Some(String::new()),
         Some(other) => Some(other.to_string()),
     }
+}
+
+/// A value from `airflow.cfg` only: no environment, no defaults.
+fn file_value(section: &str, key: &str) -> Option<String> {
+    cfg_values()
+        .get(&(section.to_string(), key.to_string()))
+        .map(|value| expand(value))
+}
+
+/// Where [`get`] reads `[section] key` from: `"environment"`, `"airflow.cfg"` or `"default"`.
+/// `None` when the option is unknown. For an error that must say why a value is what it is.
+pub fn source(section: &str, key: &str) -> Option<&'static str> {
+    let section = section.to_lowercase();
+    let key = key.to_lowercase();
+    if std::env::var(env_name(&section, &key)).is_ok() {
+        return Some("environment");
+    }
+    if file_value(&section, &key).is_some() {
+        return Some("airflow.cfg");
+    }
+    defaults().get(&section)?.get(&key)?;
+    Some("default")
 }
 
 /// `conf.getboolean` (`airflow_shared/configuration/parser.py`): `t`/`true`/`1` and
@@ -302,6 +324,232 @@ pub fn secret(section: &str, key: &str) -> Option<String> {
     get(section, key)
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty() && !is_placeholder(value))
+}
+
+/// The Redis broker for the scheduler and worker: the service's `RUST_*` override first, then
+/// `[celery] broker_url` with Airflow's `_cmd`/`_secret` variants, then `fallback`.
+///
+/// A broker that is not Redis is an error: the Rust services speak the Redis transport only. The
+/// error never repeats the URL, which can carry a password.
+pub fn celery_broker_url(override_var: &str, fallback: &str) -> Result<String, String> {
+    let non_empty = |value: String| {
+        let value = value.trim().to_string();
+        (!value.is_empty()).then_some(value)
+    };
+    let url = std::env::var(override_var)
+        .ok()
+        .and_then(non_empty)
+        .or(sensitive("celery", "broker_url")?)
+        .unwrap_or_else(|| fallback.to_string());
+    validate_redis_broker(&url)?;
+    Ok(url)
+}
+
+/// A configuration value with Airflow's `_cmd` and `_secret` variants resolved, for sensitive
+/// options such as `[celery] broker_url`, `[database] sql_alchemy_conn` or `result_backend`.
+///
+/// Order (`airflow_shared/configuration/parser.py:305-330`): environment value, environment
+/// `_cmd`, environment `_secret`, `airflow.cfg` value, `airflow.cfg` `_cmd`, `airflow.cfg`
+/// `_secret`. The caller applies its own default. A `_cmd` that fails and a `_secret` that cannot
+/// be resolved are errors: the reference raises and the service stops.
+pub fn sensitive(section: &str, key: &str) -> Result<Option<String>, String> {
+    let section = section.to_lowercase();
+    let key = key.to_lowercase();
+    let section = section.as_str();
+    let key = key.as_str();
+    let non_empty = |value: String| {
+        let value = value.trim().to_string();
+        (!value.is_empty()).then_some(value)
+    };
+    let cmd_key = format!("{key}_cmd");
+    let secret_key = format!("{key}_secret");
+    let env = |name: &str| {
+        std::env::var(env_name(section, name))
+            .ok()
+            .and_then(non_empty)
+    };
+    let file = |name: &str| file_value(section, name).and_then(non_empty);
+    if let Some(value) = env(key) {
+        return Ok(Some(value));
+    }
+    if let Some(command) = env(&cmd_key) {
+        return command_value(section, &cmd_key, &command).map(Some);
+    }
+    if env(&secret_key).is_some() {
+        return Err(no_secrets_backend(section, &secret_key));
+    }
+    if let Some(value) = file(key) {
+        return Ok(Some(value));
+    }
+    if let Some(command) = file(&cmd_key) {
+        return command_value(section, &cmd_key, &command).map(Some);
+    }
+    if file(&secret_key).is_some() {
+        return Err(no_secrets_backend(section, &secret_key));
+    }
+    Ok(None)
+}
+
+fn no_secrets_backend(section: &str, key: &str) -> String {
+    format!("[{section}] {key} is set but no secrets backend is configured; set the value directly")
+}
+
+/// `_get_cmd_option`: `shlex.split` and run the words directly (no shell), stdout is the value.
+fn command_value(section: &str, key: &str, command: &str) -> Result<String, String> {
+    let words =
+        shlex_split(command).map_err(|err| format!("cannot parse [{section}] {key}: {err}"))?;
+    let Some((program, args)) = words.split_first() else {
+        return Err(format!("[{section}] {key} is empty"));
+    };
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|err| format!("cannot run [{section}] {key}: {err}"))?;
+    if !output.status.success() {
+        // The command may have printed a secret: only the exit status is reported.
+        return Err(format!("[{section}] {key} exited with {}", output.status));
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if value.is_empty() {
+        return Err(format!("[{section}] {key} printed an empty value"));
+    }
+    Ok(value)
+}
+
+/// POSIX `shlex.split`: whitespace separates words, quotes group, a backslash escapes.
+fn shlex_split(command: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = command.chars();
+    while let Some(next) = chars.next() {
+        match next {
+            '\\' => {
+                in_word = true;
+                match chars.next() {
+                    Some(escaped) => word.push(escaped),
+                    None => return Err("no escaped character".into()),
+                }
+            }
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => word.push(c),
+                        None => return Err("no closing quotation".into()),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            // Python's shlex escapes only the quote and the backslash here.
+                            Some(c @ ('"' | '\\')) => word.push(c),
+                            Some(c) => {
+                                word.push('\\');
+                                word.push(c);
+                            }
+                            None => return Err("no escaped character".into()),
+                        },
+                        Some(c) => word.push(c),
+                        None => return Err("no closing quotation".into()),
+                    }
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    Ok(words)
+}
+
+/// Whether the Rust services can use this broker URL. `rediss://`, the `ssl_*` options and
+/// `global_keyprefix` are refused at start: connecting without TLS or publishing to unprefixed
+/// keys would leave the tasks queued forever, which is worse than a clear failure.
+pub fn validate_redis_broker(url: &str) -> Result<(), String> {
+    let scheme = url
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase())
+        .unwrap_or_default();
+    match scheme.as_str() {
+        "redis" => {}
+        "rediss" => {
+            return Err(
+                "the broker URL uses rediss:// (TLS), which this build does not support for \
+                 Redis; use redis:// or terminate TLS in front of Redis"
+                    .to_string(),
+            );
+        }
+        "" => {
+            return Err(format!(
+                "the broker URL is not a Redis URL (no scheme); expected redis://host:port/db ({})",
+                redact_broker(url)
+            ));
+        }
+        other => {
+            return Err(format!(
+                "unsupported Celery broker scheme '{other}': the Rust scheduler and worker speak \
+                 Redis only. Set [celery] broker_url or RUST_*_REDIS_URL to a Redis broker."
+            ));
+        }
+    }
+    // `ssl_cert`/`ssl_key`/`ssl_cacert` only matter when `ssl_active` is true
+    // (`default_celery.py:230-275`); a leftover certificate must not stop a plain Redis start.
+    let ssl = get("celery", "ssl_active")
+        .and_then(|value| parse_bool(&value))
+        .unwrap_or(false);
+    if ssl {
+        return Err(
+            "[celery] ssl_active = true requests TLS, which this build does not support for \
+             Redis; use a plain redis:// broker"
+                .to_string(),
+        );
+    }
+    if get("celery_broker_transport_options", "global_keyprefix")
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Err(
+            "[celery_broker_transport_options] global_keyprefix is not supported: the Rust \
+             services would publish to keys no Python worker reads"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// A broker URL with the password replaced, for messages that must show it at all.
+fn redact_broker(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "<redacted>".to_string();
+    };
+    let (authority, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let authority = match authority.rsplit_once('@') {
+        Some((userinfo, host)) => {
+            let user = userinfo.split_once(':').map_or("", |(user, _)| user);
+            format!("{user}:***@{host}")
+        }
+        None => authority.to_string(),
+    };
+    if tail.is_empty() {
+        format!("{scheme}://{authority}")
+    } else {
+        format!("{scheme}://{authority}/{tail}")
+    }
 }
 
 fn is_placeholder(value: &str) -> bool {
@@ -406,6 +654,19 @@ mod tests {
     #[test]
     fn unknown_option_is_none() {
         assert_eq!(get("core", "does_not_exist"), None);
+    }
+
+    #[test]
+    fn shlex_splits_like_python() {
+        assert_eq!(shlex_split("printf 'a b'").unwrap(), ["printf", "a b"]);
+        // Inside double quotes only the quote and the backslash are escapes.
+        assert_eq!(
+            shlex_split(r#"cmd "a\$b" c\ d"#).unwrap(),
+            ["cmd", r"a\$b", "c d"]
+        );
+        assert_eq!(shlex_split("a\\ b").unwrap(), ["a b"]);
+        assert!(shlex_split("'open").is_err());
+        assert!(shlex_split("\\").is_err());
     }
 
     #[test]

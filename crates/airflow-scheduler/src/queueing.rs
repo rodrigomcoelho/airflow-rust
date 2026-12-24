@@ -14,6 +14,7 @@ use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
+use airflow_config::executor::{CELERY_EXECUTOR_PATH, resolve_executor_name};
 use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, token};
 
 use super::{
@@ -199,6 +200,8 @@ struct Candidate {
     dag_version_id: String,
     region_index: i32,
     queue: Option<String>,
+    /// The task's `executor` setting: `None` is the executor default.
+    executor: Option<String>,
     pool: String,
     pool_slots: i64,
     priority_weight: i64,
@@ -213,6 +216,8 @@ struct Candidate {
     created_version_data: Option<Value>,
     created_bundle_version: Option<String>,
     run_version: RunVersion,
+    /// Rendered from the run's pinned `log_template` by `port::workload_log_path`.
+    log_path: String,
 }
 
 impl Candidate {
@@ -226,6 +231,7 @@ impl Candidate {
             dag_version_id: row.get("dag_version_id"),
             region_index: row.get("region_index"),
             queue: row.get("queue"),
+            executor: row.get("executor"),
             pool: row.get("pool"),
             pool_slots: row.get::<Option<i32>, _>("pool_slots").unwrap_or(1).max(1) as i64,
             priority_weight: row.get::<Option<i32>, _>("priority_weight").unwrap_or(1) as i64,
@@ -246,6 +252,7 @@ impl Candidate {
                 id: row.get("run_version_id"),
                 hash: row.get("run_version_hash"),
             },
+            log_path: crate::port::workload_log_path(row)?,
         })
     }
 }
@@ -467,10 +474,14 @@ async fn queue_candidates(
         )
         select ti.id::text as id, ti.dag_id, ti.run_id, ti.task_id, ti.try_number,
                ti.dag_version_id::text as dag_version_id, ti.region_index, ti.queue,
-               ti.pool, ti.pool_slots, ti.priority_weight,
+               ti.executor,
+               ti.pool, ti.pool_slots, ti.priority_weight, ti.hostname,
                ti.context_carrier, ti.state,
+               dr.logical_date, dr.data_interval_start, dr.data_interval_end,
+               dr.run_after,
                d.relative_fileloc, d.bundle_name, d.max_active_tasks,
                d.has_task_concurrency_limits,
+               lt.filename as log_template,
                dr.bundle_version as run_bundle_version,
                dv.version_data as created_version_data,
                dv.bundle_version as created_bundle_version,
@@ -481,6 +492,7 @@ async fn queue_candidates(
           join dag d on d.dag_id = ti.dag_id
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
           left join dag_version dv on dv.id = dr.created_dag_version_id
+          left join log_template lt on lt.id = dr.log_template_id
           left join lateral (
               select v.id, s.dag_hash
                 from dag_version v
@@ -665,6 +677,38 @@ impl Scheduler {
                         )
                         .await?
                 {
+                    continue;
+                }
+                // `_try_to_load_executor` (`SJR:4608-4664`): a task or callback naming an
+                // executor this scheduler does not run is starved (left scheduled), never
+                // failed and never published to another executor's queue.
+                let executor = match resolve_executor_name(
+                    candidate.executor.as_deref(),
+                    None,
+                    &self.executors,
+                ) {
+                    Ok(executor) => executor,
+                    Err(_) => {
+                        println!(
+                            "airflow-scheduler: Executor, {}, was not found but a Task or Callback was configured to use it",
+                            candidate.executor.as_deref().unwrap_or("None")
+                        );
+                        starved
+                            .tasks
+                            .insert((candidate.dag_id.clone(), candidate.task_id.clone()));
+                        continue;
+                    }
+                };
+                if executor.module_path != CELERY_EXECUTOR_PATH {
+                    println!(
+                        "airflow-scheduler: executor {} cannot run {}.{} yet; leaving it scheduled",
+                        executor.display_name(),
+                        candidate.dag_id,
+                        candidate.task_id
+                    );
+                    starved
+                        .tasks
+                        .insert((candidate.dag_id.clone(), candidate.task_id.clone()));
                     continue;
                 }
                 if let Some(slots) = pools.get_mut(&candidate.pool) {
@@ -853,7 +897,9 @@ impl Scheduler {
                 priority_weight: candidate.priority_weight,
             };
             let workload = Workload {
-                token: token(&ti, 600).map_err(SchedulerError::Workload)?,
+                // `valid_for=[scheduler] task_queued_timeout` (`workloads/base.py:118-126`).
+                token: token(&ti, self.config.task_queued_timeout_secs.max(1.0) as i64)
+                    .map_err(SchedulerError::Workload)?,
                 dag_rel_path: candidate.relative_fileloc.clone().unwrap_or_default(),
                 bundle_info: BundleInfo {
                     name: candidate.bundle_name.clone(),
@@ -864,10 +910,7 @@ impl Scheduler {
                         candidate.created_version_data.clone(),
                     ),
                 },
-                log_path: Some(format!(
-                    "dag_id={}/run_id={}/task_id={}/attempt={}.log",
-                    candidate.dag_id, candidate.run_id, candidate.task_id, candidate.try_number
-                )),
+                log_path: Some(candidate.log_path.clone()),
                 ti,
                 sentry_integration: "sentry_sdk.integrations.celery.CeleryIntegration".to_string(),
                 type_: WorkloadType::ExecuteTask,
@@ -1016,7 +1059,7 @@ mod tests {
     }
 
     fn scheduler_at(pool: &'static PgPool) -> Scheduler {
-        let mut config = SchedulerConfig::from_config();
+        let mut config = SchedulerConfig::from_config().expect("config");
         config.redis_url = String::new();
         config.parallel_slots = 32;
         config.max_tis_per_query = 16;
@@ -1036,6 +1079,8 @@ mod tests {
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
             result_source: crate::executor_events::ResultSource::Metadata,
+            executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
+                .expect("valid executor config"),
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         }
