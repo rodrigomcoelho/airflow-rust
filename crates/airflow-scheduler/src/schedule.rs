@@ -568,6 +568,20 @@ struct ReadyOutcome {
     leaf_states: Vec<Option<String>>,
 }
 
+fn parse_max_task_retry_delay(value: Option<String>) -> Result<f64, SchedulerError> {
+    match value {
+        None => Ok(airflow_dags::task_settings::DEFAULT_MAX_TASK_RETRY_DELAY),
+        Some(value) => {
+            let trimmed = value.trim();
+            trimmed.parse::<i64>().map(|v| v as f64).map_err(|_| {
+                SchedulerError::Config(format!(
+                    "[core] max_task_retry_delay is not an integer: {trimmed:?}"
+                ))
+            })
+        }
+    }
+}
+
 /// Previous-attempt info needed to compute `retry_at` for a newly up-for-retry TI.
 struct RetryBase {
     try_number: i32,
@@ -639,9 +653,8 @@ async fn compute_retry_deadlines(
         );
     }
 
-    let max_task_retry_delay = airflow_config::get("core", "max_task_retry_delay")
-        .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(airflow_dags::task_settings::DEFAULT_MAX_TASK_RETRY_DELAY);
+    let max_task_retry_delay =
+        parse_max_task_retry_delay(airflow_config::get("core", "max_task_retry_delay"))?;
 
     let mut out = HashMap::new();
     for ((task_id, _), (id, state, retry_at)) in ids {
@@ -2577,6 +2590,23 @@ mod tests {
             );
         }
         tx.rollback().await.expect("rollback");
+    }
+
+    #[test]
+    fn max_task_retry_delay_must_be_integer() {
+        assert_eq!(
+            parse_max_task_retry_delay(None).unwrap(),
+            airflow_dags::task_settings::DEFAULT_MAX_TASK_RETRY_DELAY
+        );
+        assert_eq!(
+            parse_max_task_retry_delay(Some("120".into())).unwrap(),
+            120.0
+        );
+        let err = parse_max_task_retry_delay(Some("nan".into())).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("[core] max_task_retry_delay is not an integer")
+        );
     }
 
     /// 100k earlier task instances: the prior-TI read is one `exists` per task (index-backed),
