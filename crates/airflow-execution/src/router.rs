@@ -1503,9 +1503,9 @@ struct PreviousDagRunQuery {
     state: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Default)]
 struct PreviousDagRunCompatQuery {
-    logical_date: chrono::DateTime<chrono::Utc>,
+    logical_date: Option<chrono::DateTime<chrono::Utc>>,
     state: Option<String>,
 }
 
@@ -2345,7 +2345,10 @@ async fn clear_dag_run(
                 return (
                     StatusCode::BAD_REQUEST,
                     [(header::CONTENT_TYPE, "application/json")],
-                    format!(r#"{{"detail":{{"reason":"import_errors","message":"Dag with dag_id: '{dag_id}' has import errors and cannot be triggered"}}}}"#),
+                    {
+                        let msg = format!("Dag with dag_id '{dag_id}' has import errors and cannot be triggered");
+                        serde_json::json!({"detail": {"reason": "import_errors", "message": msg}}).to_string()
+                    },
                 )
                     .into_response();
             }
@@ -2396,15 +2399,15 @@ async fn clear_dag_run(
                 .into_response();
         }
     }
-    let body_bytes = if body.is_empty() {
-        format!(
-            r#"{{"dry_run":false,"dag_run_id":"{}","only_failed":false,"only_running":false,"reset_dag_runs":true}}"#,
-            run_id
-        )
-        .into_bytes()
-    } else {
-        body.to_vec()
-    };
+    let _ = body;
+    let body_value = serde_json::json!({
+        "dry_run": false,
+        "dag_run_id": run_id,
+        "only_failed": false,
+        "only_running": false,
+        "reset_dag_runs": true,
+    });
+    let body_bytes = serde_json::to_vec(&body_value).unwrap_or_default();
     // resolve_run_on_latest_version handled inside clear; pass through.
     match airflow_dags::clear::clear(app.pool, &dag_id, &body_bytes, None).await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
@@ -2428,7 +2431,7 @@ async fn clear_dag_run(
 async fn get_previous_dag_run_compat(
     State(app): State<std::sync::Arc<App>>,
     Path(dag_id): Path<String>,
-    Query(query): Query<PreviousDagRunCompatQuery>,
+    Query(q): Query<PreviousDagRunCompatQuery>,
     Extension(api_version): Extension<ApiVersion>,
 ) -> Response {
     // exists only from 2025-08-10 until 2026-04-06
@@ -2446,11 +2449,22 @@ async fn get_previous_dag_run_compat(
             Err(err) => execution_error(err),
         }
     } else {
+        let parsed_ld = match q.logical_date {
+            Some(v) => v,
+            None => {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"detail":"logical_date is required"}"#.to_string(),
+                )
+                    .into_response();
+            }
+        };
         match crate::runtime::previous_dag_run(
             app.pool,
             &dag_id,
-            query.logical_date,
-            query.state.as_deref(),
+            parsed_ld,
+            q.state.as_deref(),
         )
         .await
         {

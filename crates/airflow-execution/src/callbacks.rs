@@ -13,6 +13,14 @@ pub async fn run(
     let callback_id = uuid::Uuid::parse_str(id)
         .map_err(|_| ExecutionError::NotFound(serde_json::json!({ "reason": "not_found", "message": format!("Callback {id} not found") })))?;
 
+    // mint the token before touching the row, so a mint failure does not burn the single-use exchange
+    let refresh = refresh.ok_or_else(|| {
+        ExecutionError::Internal("execution token refresh is not configured".into())
+    })?;
+    let now = crate::token_refresh::now();
+    let token = execution_token(id, refresh, now)
+        .map_err(|err| ExecutionError::Internal(format!("cannot mint execution token: {err}")))?;
+
     let mut tx = pool.begin().await.map_err(ExecutionError::Database)?;
     let row = sqlx::query("select state from callback where id = $1 for update")
         .bind(callback_id)
@@ -44,12 +52,5 @@ pub async fn run(
         .await
         .map_err(ExecutionError::Database)?;
     tx.commit().await.map_err(ExecutionError::Database)?;
-
-    let refresh = refresh.ok_or_else(|| {
-        ExecutionError::Internal("execution token refresh is not configured".into())
-    })?;
-    let now = crate::token_refresh::now();
-    let token = execution_token(id, refresh, now)
-        .map_err(|err| ExecutionError::Internal(format!("cannot mint execution token: {err}")))?;
     Ok(token)
 }
