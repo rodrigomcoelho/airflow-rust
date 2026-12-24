@@ -133,11 +133,12 @@ pub async fn defer(
         };
     let trigger_id: i32 = sqlx::query_scalar(
         "insert into trigger (classpath, kwargs, team_name, created_date)
-         values ($1, $2, $3, now()) returning id",
+         values ($1, $2, $3, $4) returning id",
     )
     .bind(classpath)
     .bind(&encoded_kwargs)
     .bind(team)
+    .bind(now)
     .fetch_one(&mut **tx)
     .await?;
     let next_kwargs = stored_kwargs(&args.next_kwargs);
@@ -148,20 +149,21 @@ pub async fn defer(
                trigger_id = $2,
                next_method = $3,
                next_kwargs = $4,
-               start_date = now(),
-               trigger_timeout = $5,
+               start_date = $5,
+               trigger_timeout = $6,
                retry_reason = null,
                retry_delay_override = null,
                retry_at = null,
                try_number = greatest(try_number, 1),
-               updated_at = now()
-         where id = $1::uuid and state is not distinct from $6
+               updated_at = $5
+         where id = $1::uuid and state is not distinct from $7
         "#,
     )
     .bind(ti_id)
     .bind(trigger_id)
     .bind(args.next_method.as_deref())
     .bind(next_kwargs)
+    .bind(now)
     .bind(trigger_timeout)
     .bind(old_state)
     .execute(&mut **tx)
