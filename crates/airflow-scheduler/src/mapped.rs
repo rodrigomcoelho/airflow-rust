@@ -803,7 +803,10 @@ pub async fn revise_map_indexes(
     ti_id: &str,
     mapped_pass: &MappedPass,
 ) -> Result<Revised, sqlx::Error> {
-    // NotFullyPopulated: the length is not known yet, so there is nothing to revise.
+    // NotFullyPopulated or a region-dependent length: the port resolves one length per task
+    // per pass, so a task whose producer runs in a mapped region has no single global length to
+    // revise against. `MappedPass::ti_count` is `None` for both, and we leave it untouched here
+    // (the same as the other region-dependent paths that are still deferred).
     let Some(total) = mapped_pass.ti_count(task_id) else {
         return Ok(Revised::default());
     };
