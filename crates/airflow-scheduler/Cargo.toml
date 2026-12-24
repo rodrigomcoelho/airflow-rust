@@ -22,6 +22,7 @@ airflow-config = { workspace = true }
 airflow-db = { workspace = true }
 airflow-execution = { workspace = true }
 airflow-executor = { workspace = true }
+airflow-worker = { workspace = true }
 airflow-fernet = { workspace = true }
 airflow-readiness = { workspace = true }
 airflow-timetable = { workspace = true }

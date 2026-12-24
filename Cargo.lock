@@ -384,6 +384,7 @@ dependencies = [
  "airflow-fernet",
  "airflow-readiness",
  "airflow-timetable",
+ "airflow-worker",
  "chrono",
  "serde_json",
  "sqlx",
