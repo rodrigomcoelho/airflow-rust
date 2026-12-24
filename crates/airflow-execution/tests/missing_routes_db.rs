@@ -1,6 +1,7 @@
 //! DB-backed tests for the routes ported in this PR.
 
 use airflow_db::scratch::ScratchDatabase;
+use airflow_execution::ExecutionError;
 use airflow_execution::callback;
 use airflow_execution::connection_tests;
 use sqlx::PgPool;
@@ -13,10 +14,12 @@ async fn seed(pool: &PgPool) {
         r#"
         insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
         insert into callback (id, type, fetch_method, data, state, priority_weight, created_at, bundle_name)
-        values ('{CB}'::uuid, 'executor', 'import_path', '{{}}'::jsonb, 'queued', 1, now(), null);
+        values ('{CB}'::uuid, 'executor', 'import_path', '{{}}'::jsonb, 'queued', 1, now(), null)
+        on conflict (id) do nothing;
         insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at,
                                             commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted)
-        values ('{CT}'::uuid, 'tok', 'conn_x', 'pending', 'generic', now(), now(), true, false, false, false);
+        values ('{CT}'::uuid, 'tok', 'conn_x', 'pending', 'generic', now(), now(), true, false, false, false)
+        on conflict (id) do nothing;
         insert into connection (conn_id, conn_type) values ('conn_x', 'generic') on conflict do nothing;
         "#
     )))
@@ -33,13 +36,36 @@ async fn callback_exchange_is_single_use() {
     let pool = scratch.pool();
     seed(pool).await;
 
-    // mint not needed; pass None refresh -> should error, so use a dummy? We only check state transition.
-    // First exchange succeeds (refresh None -> Internal error in our impl). Instead test state directly:
-    // Call run with refresh None expects error (no token configured).
-    let r1 = callback::run(pool, None, CB).await;
-    assert!(r1.is_err(), "without refresh config the exchange must fail");
-}
+    // refresh None gives an error AND the row stays queued
+    let err = callback::run(pool, None, CB).await.unwrap_err();
+    assert!(matches!(err, ExecutionError::Internal(_)));
+    let state: String = sqlx::query_scalar("select state from callback where id = $1::uuid")
+        .bind(CB)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "queued");
 
+    let refresh = airflow_execution::Refresh {
+        secret: "test-secret".to_string(),
+        issuer: Some("airflow".to_string()),
+        audience: "urn:airflow.apache.org:task".to_string(),
+        ttl_secs: 600,
+    };
+    let token = callback::run(pool, Some(&refresh), CB)
+        .await
+        .expect("first exchange");
+    assert!(!token.is_empty());
+
+    let second = callback::run(pool, Some(&refresh), CB).await.unwrap_err();
+    match second {
+        ExecutionError::Conflict(v) => {
+            assert_eq!(v["reason"], "invalid_state");
+            assert_eq!(v["previous_state"], "running");
+        }
+        other => panic!("expected conflict, got {other:?}"),
+    }
+}
 
 #[tokio::test]
 #[ignore = "needs a PostgreSQL server in AIRFLOW_EXECUTION_DSN"]
@@ -47,7 +73,6 @@ async fn callback_concurrent_exchange_one_wins() {
     let dsn = std::env::var("AIRFLOW_EXECUTION_DSN").expect("AIRFLOW_EXECUTION_DSN");
     let scratch = ScratchDatabase::migrated(&dsn).await;
     let pool = scratch.pool();
-    // seed a fresh callback
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"insert into callback (id, type, fetch_method, data, state, priority_weight, created_at, bundle_name)
            values ('{CB}'::uuid, 'executor', 'import_path', '{{}}'::jsonb, 'queued', 1, now(), null)
@@ -70,10 +95,20 @@ async fn callback_concurrent_exchange_one_wins() {
     let h2 = tokio::spawn(async move { callback::run(&pool2, Some(refresh2.as_ref()), CB).await });
     let r1 = h1.await.unwrap();
     let r2 = h2.await.unwrap();
-    let oks = [r1.is_ok(), r2.is_ok()].iter().filter(|x| **x).count();
-    let errs = 2 - oks;
-    assert_eq!(oks, 1, "exactly one exchange should succeed");
-    assert_eq!(errs, 1, "the other should be 409");
+    let mut ok = 0;
+    let mut conflict = 0;
+    for r in [r1, r2] {
+        match r {
+            Ok(_) => ok += 1,
+            Err(ExecutionError::Conflict(v)) => {
+                assert_eq!(v["reason"], "invalid_state");
+                conflict += 1;
+            }
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
+    }
+    assert_eq!(ok, 1);
+    assert_eq!(conflict, 1);
 }
 
 #[tokio::test]
@@ -84,21 +119,28 @@ async fn commit_on_success_with_existing_connection_ends_failed() {
     let pool = scratch.pool();
     seed(pool).await;
 
-    // mark running (as GET does) by calling get_connection? Use patch path: first fetch connection
-    let _ = connection_tests::get_connection(pool, CT).await.expect("get connection");
+    let _ = connection_tests::get_connection(pool, CT)
+        .await
+        .expect("get connection");
     connection_tests::patch(pool, CT, "success", None)
         .await
         .expect("patch");
-    let state: String = sqlx::query_scalar("select state from connection_test_request where id = $1::uuid")
-        .bind(CT)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    let msg: Option<String> = sqlx::query_scalar("select result_message from connection_test_request where id = $1::uuid")
-        .bind(CT)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let state: String =
+        sqlx::query_scalar("select state from connection_test_request where id = $1::uuid")
+            .bind(CT)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let msg: Option<String> = sqlx::query_scalar(
+        "select result_message from connection_test_request where id = $1::uuid",
+    )
+    .bind(CT)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!(state, "failed");
-    assert!(msg.unwrap_or_default().contains("was created by another request"));
+    assert!(
+        msg.unwrap_or_default()
+            .contains("was created by another request")
+    );
 }

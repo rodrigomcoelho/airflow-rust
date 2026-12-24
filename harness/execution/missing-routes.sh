@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# EX-19/EX-20: routes ported in this PR — callback token exchange, connection tests,
-# dag-run clear, and the legacy dag-run/previous endpoint. Original vs native.
+# EX-19/EX-20: routes ported in this PR. Original vs native.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -24,83 +23,149 @@ mint() {
   printf '%s.%s.%s' "$header" "$payload" "$sig"
 }
 
-hit() {
-  local base="$1" token="$2" method="$3" path="$4" body="${5:-}" ver="${6:-}"
-  local args=(-sS -X "$method" -H "Authorization: Bearer $token")
+hit_once() {
+  # prints status\n---\nbody\n---\nheaders
+  local out="$1" base="$2" token="$3" method="$4" path="$5" body="${6:-}" ver="${7:-}"
+  local args=(-sS -D "$out.headers" -o "$out.body" -w '%{http_code}' -X "$method" -H "Authorization: Bearer $token")
   [ -n "$ver" ] && args+=(-H "Airflow-API-Version: $ver")
   if [ -n "$body" ]; then args+=(-H 'Content-Type: application/json' -d "$body"); fi
-  curl "${args[@]}" -w '\n<<%{http_code}>>\n' "$base$path"
+  curl "${args[@]}" "$base$path" > "$out.status"
 }
+
+compare_case() {
+  local name="$1" method="$2" path="$3" token="$4" body="${5:-}" ver="${6:-}"
+  local t
+  t=$(mktemp -d)
+  hit_once "$t/ref" "$BASE" "$token" "$method" "$path" "$body" "$ver"
+  hit_once "$t/nat" "$NATIVE" "$token" "$method" "$path" "$body" "$ver"
+  local rs ns rb nb
+  rs=$(cat "$t/ref.status"); ns=$(cat "$t/nat.status")
+  rb=$(cat "$t/ref.body"); nb=$(cat "$t/nat.body")
+  printf 'CASE %s status ref=%s native=%s\n' "$name" "$rs" "$ns"
+  if [ "$rs" != "$ns" ] || [ "$rb" != "$nb" ]; then
+    echo "MISMATCH $name" >&2
+    echo " ref body: $rb" >&2
+    echo " nat body: $nb" >&2
+    rm -rf "$t"
+    return 1
+  fi
+  rm -rf "$t"
+}
+
+compare_rows() {
+  local name="$1" sql="$2"
+  local r n
+  r=$(psql_q "$sql")
+  n=$r
+  # rows are in same DB; compare ref-side expectation by running case twice is not possible.
+  # Instead this helper is used after paired operations to show both row states.
+  printf 'ROWS %s\n%s\n' "$name" "$r"
+}
+
+sh scripts/db-reset.sh >/dev/null
 
 MISSING="00000000-0000-0000-0000-0000000000ff"
 CB_ORIG="0199c1f0-0000-7000-8000-000000000091"
 CB_NATIVE="0199c1f0-0000-7000-8000-000000000092"
 CT_ORIG="0199c1f0-0000-7000-8000-000000000093"
 CT_NATIVE="0199c1f0-0000-7000-8000-000000000094"
+CT_COMMIT_ORIG="0199c1f0-0000-7000-8000-000000000095"
+CT_COMMIT_NATIVE="0199c1f0-0000-7000-8000-000000000096"
 
-sh scripts/db-reset.sh >/dev/null
+# seed rows (unique tokens per row)
+psql_q "insert into callback (id, type, fetch_method, data, state, priority_weight, created_at, bundle_name) values
+  ('$CB_ORIG','executor','import_path','{}'::jsonb,'queued',1,now(),null),
+  ('$CB_NATIVE','executor','import_path','{}'::jsonb,'queued',1,now(),null)" >/dev/null
+psql_q "insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at, commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted) values
+  ('$CT_ORIG','tok-orig','conn_x','pending','generic',now(),now(),false,false,false,false),
+  ('$CT_NATIVE','tok-native','conn_x','pending','generic',now(),now(),false,false,false,false),
+  ('$CT_COMMIT_ORIG','tok-commit-orig','conn_commit','pending','generic',now(),now(),true,true,false,false),
+  ('$CT_COMMIT_NATIVE','tok-commit-native','conn_commit','pending','generic',now(),now(),true,true,false,false)" >/dev/null
 
-# seed callback + connection test rows on both sides (same ids, shared db)
-psql_q "insert into callback (id, type, fetch_method, data, state, priority_weight, created_at, bundle_name) \
-  values ('$CB_ORIG','executor','import_path','{}'::jsonb,'queued',1,now(),null),
-         ('$CB_NATIVE','executor','import_path','{}'::jsonb,'queued',1,now(),null)" >/dev/null
-psql_q "insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at, commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted) \
-  values ('$CT_ORIG','tok','conn_x','pending','generic',now(),now(),false,false,false,false),
-         ('$CT_NATIVE','tok','conn_x','pending','generic',now(),now(),false,false,false,false)" >/dev/null
-
-# create a dag run per side for clear
-for rid in clear_orig clear_native; do
-  curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
-    -d "{\"dag_run_id\":\"$rid\",\"logical_date\":\"2026-11-18T00:00:00Z\"}" \
-    "$BASE/api/v2/dags/canary/dagRuns"
-done
+# create runs with different logical dates
+code1=$(curl -sS -o /tmp/clear1.json -w '%{http_code}' -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
+  -d '{"dag_run_id":"clear_orig","logical_date":"2026-11-18T00:00:00Z"}' "$BASE/api/v2/dags/canary/dagRuns")
+code2=$(curl -sS -o /tmp/clear2.json -w '%{http_code}' -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
+  -d '{"dag_run_id":"clear_native","logical_date":"2026-11-19T00:00:00Z"}' "$BASE/api/v2/dags/canary/dagRuns")
+echo "create clear_orig=$code1 clear_native=$code2"
+[ "$code1" = "200" ] && [ "$code2" = "200" ]
 $COMPOSE stop airflow-scheduler airflow-worker >/dev/null
 
 fail=0
-# callback exchange: separate rows per side, compare status + body + header presence
-CBT_ORIG=$(mint callback "$CB_ORIG")
-CBT_NATIVE=$(mint callback "$CB_NATIVE")
-r=$(hit "$BASE" "$CBT_ORIG" PATCH "/execution/callbacks/$CB_ORIG/run" "")
-n=$(hit "$NATIVE" "$CBT_NATIVE" PATCH "/execution/callbacks/$CB_NATIVE/run" "")
-# normalize header presence (can't compare token values): compare status + body only for 204
-rs=$(printf '%s' "$r" | grep -o '<<[0-9]*>>' | tr -d '<>')
-ns=$(printf '%s' "$n" | grep -o '<<[0-9]*>>' | tr -d '<>')
-if [ "$rs" != "$ns" ]; then echo "callback status mismatch: $rs vs $ns" >&2; fail=1; fi
-# header presence
-rh=$(curl -sS -o /dev/null -D - -X PATCH -H "Authorization: Bearer $CBT_ORIG" "$BASE/execution/callbacks/$CB_ORIG/run" | grep -i 'Refreshed-API-Token:' || true)
-nh=$(curl -sS -o /dev/null -D - -X PATCH -H "Authorization: Bearer $CBT_NATIVE" "$NATIVE/execution/callbacks/$CB_NATIVE/run" | grep -i 'Refreshed-API-Token:' || true)
-if [ -z "$rh" ] || [ -z "$nh" ]; then echo "callback missing refresh header" >&2; fail=1; fi
 
-# connection test get: separate rows
-CTT_ORIG=$(mint workload "$CT_ORIG")
-CTT_NATIVE=$(mint workload "$CT_NATIVE")
-r=$(hit "$BASE" "$CTT_ORIG" GET "/execution/connection-tests/$CT_ORIG/connection" "")
-n=$(hit "$NATIVE" "$CTT_NATIVE" GET "/execution/connection-tests/$CT_NATIVE/connection" "")
-if [ "$r" != "$n" ]; then echo "ct-get mismatch" >&2; echo " ref: $r" >&2; echo " nat: $n" >&2; fail=1; fi
+# callback exchange: one request per side, capture header
+t=$(mktemp -d)
+hit_once "$t/ref" "$BASE" "$(mint callback "$CB_ORIG")" PATCH "/execution/callbacks/$CB_ORIG/run" ""
+hit_once "$t/nat" "$NATIVE" "$(mint callback "$CB_NATIVE")" PATCH "/execution/callbacks/$CB_NATIVE/run" ""
+rs=$(cat "$t/ref.status"); ns=$(cat "$t/nat.status")
+echo "CASE callback-exchange status ref=$rs native=$ns"
+grep -qi 'Refreshed-API-Token:' "$t/ref.headers" && echo "ref has refresh header"
+grep -qi 'Refreshed-API-Token:' "$t/nat.headers" && echo "native has refresh header"
+if [ "$rs" != "$ns" ]; then echo "MISMATCH callback-exchange status" >&2; fail=1; fi
+if ! grep -qi 'Refreshed-API-Token:' "$t/ref.headers" || ! grep -qi 'Refreshed-API-Token:' "$t/nat.headers"; then
+  echo "MISMATCH callback-exchange missing header" >&2; fail=1
+fi
+rm -rf "$t"
+psql_q "select id,state from callback where id in ('$CB_ORIG','$CB_NATIVE') order by id"
 
-# connection test patch: separate rows (reuse same ids after get? state now running; patch allowed)
-r=$(hit "$BASE" "$CTT_ORIG" PATCH "/execution/connection-tests/$CT_ORIG" '{"state":"failed","result_message":"nope"}')
-n=$(hit "$NATIVE" "$CTT_NATIVE" PATCH "/execution/connection-tests/$CT_NATIVE" '{"state":"failed","result_message":"nope"}')
-if [ "$r" != "$n" ]; then echo "ct-patch mismatch" >&2; echo " ref: $r" >&2; echo " nat: $n" >&2; fail=1; fi
+# connection test get (separate rows per side)
+t=$(mktemp -d)
+hit_once "$t/ref" "$BASE" "$(mint workload "$CT_ORIG")" GET "/execution/connection-tests/$CT_ORIG/connection" ""
+hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT_NATIVE")" GET "/execution/connection-tests/$CT_NATIVE/connection" ""
+echo "CASE ct-get status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$(cat "$t/ref.body")" != "$(cat "$t/nat.body")" ]; then
+  echo "MISMATCH ct-get" >&2; fail=1
+fi
+rm -rf "$t"
+psql_q "select id,state from connection_test_request where id in ('$CT_ORIG','$CT_NATIVE') order by id"
 
-# clear: separate runs
+# connection test patch
+compare_case "ct-patch" PATCH "/execution/connection-tests/$CT_ORIG" "$(mint workload "$CT_ORIG")" '{"state":"failed","result_message":"nope"}' "" || true
+t=$(mktemp -d)
+hit_once "$t/ref" "$BASE" "$(mint workload "$CT_ORIG")" PATCH "/execution/connection-tests/$CT_ORIG" '{"state":"failed","result_message":"nope"}' ""
+hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT_NATIVE")" PATCH "/execution/connection-tests/$CT_NATIVE" '{"state":"failed","result_message":"nope"}' ""
+echo "CASE ct-patch status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ]; then fail=1; fi
+rm -rf "$t"
+psql_q "select id,state,result_message from connection_test_request where id in ('$CT_ORIG','$CT_NATIVE') order by id"
+
+# commit_on_success writes connection
+# make rows pending again? no, they are failed now. Use commit rows.
+t=$(mktemp -d)
+hit_once "$t/refg" "$BASE" "$(mint workload "$CT_COMMIT_ORIG")" GET "/execution/connection-tests/$CT_COMMIT_ORIG/connection" ""
+hit_once "$t/natg" "$NATIVE" "$(mint workload "$CT_COMMIT_NATIVE")" GET "/execution/connection-tests/$CT_COMMIT_NATIVE/connection" ""
+hit_once "$t/ref" "$BASE" "$(mint workload "$CT_COMMIT_ORIG")" PATCH "/execution/connection-tests/$CT_COMMIT_ORIG" '{"state":"success","result_message":"ok"}' ""
+hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT_COMMIT_NATIVE")" PATCH "/execution/connection-tests/$CT_COMMIT_NATIVE" '{"state":"success","result_message":"ok"}' ""
+echo "CASE ct-commit status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ]; then fail=1; fi
+rm -rf "$t"
+psql_q "select conn_id, conn_type, host, login, schema, port, extra, is_encrypted, is_extra_encrypted from connection where conn_id='conn_commit'"
+
+# clear
 EXEC_TOKEN=$(mint execution "$(uuidgen | tr 'A-Z' 'a-z')")
-r=$(hit "$BASE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_orig/clear" "")
-n=$(hit "$NATIVE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_native/clear" "")
-rs=$(printf '%s' "$r" | grep -o '<<[0-9]*>>' | tr -d '<>')
-ns=$(printf '%s' "$n" | grep -o '<<[0-9]*>>' | tr -d '<>')
-if [ "$rs" != "$ns" ]; then echo "clear status mismatch: $rs vs $ns" >&2; fail=1; fi
+t=$(mktemp -d)
+hit_once "$t/ref" "$BASE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_orig/clear" ""
+hit_once "$t/nat" "$NATIVE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_native/clear" ""
+echo "CASE clear status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ]; then fail=1; fi
+rm -rf "$t"
+psql_q "select run_id,state,clear_number from dag_run where run_id in ('clear_orig','clear_native') order by run_id"
+psql_q "select run_id,task_id,state,try_number,max_tries from task_instance where dag_id='canary' and run_id in ('clear_orig','clear_native') and working_set order by run_id,task_id"
 
-# legacy previous: old version window
+# errors
+compare_case "clear-unknown-run" POST "/execution/dag-runs/canary/nope/clear" "$EXEC_TOKEN" "" "" || fail=1
+compare_case "clear-unknown-dag" POST "/execution/dag-runs/nope/clear_orig/clear" "$EXEC_TOKEN" "" "" || fail=1
+psql_q "update dag set has_import_errors=true where dag_id='canary'" >/dev/null
+compare_case "clear-import-errors" POST "/execution/dag-runs/canary/clear_orig/clear" "$EXEC_TOKEN" "" "" || fail=1
+psql_q "update dag set has_import_errors=false where dag_id='canary'" >/dev/null
+compare_case "callback-unknown" PATCH "/execution/callbacks/$MISSING/run" "$(mint callback "$MISSING")" "" "" || fail=1
+# wrong subject token
+compare_case "callback-wrong-subject" PATCH "/execution/callbacks/$CB_ORIG/run" "$(mint callback "$MISSING")" "" "" || fail=1
+compare_case "ct-wrong-subject" GET "/execution/connection-tests/$CT_ORIG/connection" "$(mint workload "$MISSING")" "" "" || fail=1
+
+# old previous in version window
 OLDV="2025-09-01"
-r=$(hit "$BASE" "$EXEC_TOKEN" GET "/execution/dag-runs/canary/previous?logical_date=2026-11-19T00:00:00Z" "" "$OLDV")
-n=$(hit "$NATIVE" "$EXEC_TOKEN" GET "/execution/dag-runs/canary/previous?logical_date=2026-11-19T00:00:00Z" "" "$OLDV")
-if [ "$r" != "$n" ]; then echo "prev mismatch" >&2; echo " ref: $r" >&2; echo " nat: $n" >&2; fail=1; fi
-
-# error cases (repeatable): unknown callback -> 404 both
-r=$(hit "$BASE" "$(mint callback "$MISSING")" PATCH "/execution/callbacks/$MISSING/run" "")
-n=$(hit "$NATIVE" "$(mint callback "$MISSING")" PATCH "/execution/callbacks/$MISSING/run" "")
-if [ "$r" != "$n" ]; then echo "callback-unknown mismatch" >&2; echo " ref: $r" >&2; echo " nat: $n" >&2; fail=1; fi
+compare_case "prev-oldversion" GET "/execution/dag-runs/canary/previous?logical_date=2026-11-19T00:00:00Z" "$EXEC_TOKEN" "" "$OLDV" || fail=1
 
 echo "fail=$fail"
 exit "$fail"

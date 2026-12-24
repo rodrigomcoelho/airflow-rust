@@ -2346,8 +2346,11 @@ async fn clear_dag_run(
                     StatusCode::BAD_REQUEST,
                     [(header::CONTENT_TYPE, "application/json")],
                     {
-                        let msg = format!("Dag with dag_id '{dag_id}' has import errors and cannot be triggered");
-                        serde_json::json!({"detail": {"reason": "import_errors", "message": msg}}).to_string()
+                        let msg = format!(
+                            "Dag with dag_id '{dag_id}' has import errors and cannot be triggered"
+                        );
+                        serde_json::json!({"detail": {"reason": "import_errors", "message": msg}})
+                            .to_string()
                     },
                 )
                     .into_response();
@@ -2382,10 +2385,11 @@ async fn clear_dag_run(
     match run_exists {
         Ok(true) => {}
         Ok(false) => {
+            let msg = format!("Dag run with run_id: '{run_id}' not found");
             return (
                 StatusCode::NOT_FOUND,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":{{"reason":"not_found","message":"Dag run with run_id: '{run_id}' not found"}}}}"#),
+                serde_json::json!({"detail": {"reason": "not_found", "message": msg}}).to_string(),
             )
                 .into_response();
         }
@@ -2460,13 +2464,8 @@ async fn get_previous_dag_run_compat(
                     .into_response();
             }
         };
-        match crate::runtime::previous_dag_run(
-            app.pool,
-            &dag_id,
-            parsed_ld,
-            q.state.as_deref(),
-        )
-        .await
+        match crate::runtime::previous_dag_run(app.pool, &dag_id, parsed_ld, q.state.as_deref())
+            .await
         {
             Ok(Some(dag_run)) => (
                 StatusCode::OK,
