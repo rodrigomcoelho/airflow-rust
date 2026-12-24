@@ -21,7 +21,8 @@ use axum::extract::{DefaultBodyLimit, Extension, MatchedPath, Path, Query, Reque
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, put};
+use axum::routing::{delete, get, patch, post, put};
+use sqlx::Row;
 
 /// `bundle.versions[0].value` in Airflow 3.4.1 (`execution_api/versions/__init__.py:73-121`).
 pub(crate) const HEAD_VERSION: &str = "2026-12-01";
@@ -110,6 +111,10 @@ enum SelfScope {
     None,
     /// `ti:self`, checked against `{id}` (the reference's `{task_instance_id}`).
     TaskInstance,
+    /// `cb:self`, checked against `{callback_id}`.
+    Callback,
+    /// `ct:self`, checked against `{connection_test_id}`.
+    ConnectionTest,
 }
 
 /// What `require_auth` does about a mutation's attempt, per route (`security.py:261-278`).
@@ -155,12 +160,24 @@ fn policy(path: &str, method: &axum::http::Method) -> RoutePolicy {
     if path == "/execution/task-instances/{id}/run" {
         policy.token_types = TokenTypes::ExecutionOrWorkload;
     }
+    if path == "/execution/callbacks/{callback_id}/run" {
+        policy.token_types = TokenTypes::Callback;
+    }
+    if path.starts_with("/execution/connection-tests/") {
+        policy.token_types = TokenTypes::Workload;
+    }
     if path.starts_with("/execution/task-instances/{id}/")
         || path.starts_with("/execution/store/ti/{id}")
         || path.starts_with("/execution/hitlDetails/{id}")
         || path == "/execution/task-reschedules/{id}/start_date"
     {
         policy.self_scope = SelfScope::TaskInstance;
+    }
+    if path == "/execution/callbacks/{callback_id}/run" {
+        policy.self_scope = SelfScope::Callback;
+    }
+    if path.starts_with("/execution/connection-tests/{connection_test_id}") {
+        policy.self_scope = SelfScope::ConnectionTest;
     }
     if read {
         policy.liveness = Liveness::Read;
@@ -373,6 +390,22 @@ fn admit(
             "detail": "Token subject does not match task instance ID"
         })));
     }
+    if policy.self_scope == SelfScope::Callback
+        && let Some(id) = path_param(template, path, "callback_id")
+        && !same_id(subject, id)
+    {
+        return Err(forbidden(serde_json::json!({
+            "detail": "Token subject does not match callback ID"
+        })));
+    }
+    if policy.self_scope == SelfScope::ConnectionTest
+        && let Some(id) = path_param(template, path, "connection_test_id")
+        && !same_id(subject, id)
+    {
+        return Err(forbidden(serde_json::json!({
+            "detail": "Token subject does not match connection test ID"
+        })));
+    }
     Ok(())
 }
 
@@ -489,6 +522,26 @@ pub fn router(pool: &'static sqlx::PgPool, refresh: Option<Refresh>) -> Router {
             get(get_variable).put(put_variable).delete(delete_variable),
         )
         .route("/execution/connections/{*id}", get(get_connection))
+        .route(
+            "/execution/callbacks/{callback_id}/run",
+            patch(run_callback),
+        )
+        .route(
+            "/execution/connection-tests/{connection_test_id}/connection",
+            get(get_connection_test_connection),
+        )
+        .route(
+            "/execution/connection-tests/{connection_test_id}",
+            patch(patch_connection_test),
+        )
+        .route(
+            "/execution/dag-runs/{dag_id}/{run_id}/clear",
+            post(clear_dag_run),
+        )
+        .route(
+            "/execution/dag-runs/{dag_id}/previous",
+            get(get_previous_dag_run_compat),
+        )
         .layer(middleware::from_fn_with_state(
             app.clone(),
             crate::token_refresh::reissue,
@@ -2173,6 +2226,224 @@ async fn get_connection(
     }
 }
 
+async fn run_callback(
+    State(app): State<std::sync::Arc<App>>,
+    Path(callback_id): Path<String>,
+    Extension(claims): Extension<airflow_auth::Claims>,
+) -> Response {
+    let _ = claims;
+    match crate::callback::run(app.pool, app.refresh.as_ref(), &callback_id).await {
+        Ok(Some(token)) => {
+            let mut response = StatusCode::NO_CONTENT.into_response();
+            if let Ok(value) = token.parse() {
+                response.headers_mut().insert("Refreshed-API-Token", value);
+            }
+            response
+        }
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => execution_error(err),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ConnectionTestPatchBody {
+    state: String,
+    #[serde(default)]
+    result_message: Option<String>,
+}
+
+async fn get_connection_test_connection(
+    State(app): State<std::sync::Arc<App>>,
+    Path(connection_test_id): Path<String>,
+    Extension(claims): Extension<airflow_auth::Claims>,
+) -> Response {
+    let _ = claims;
+    match crate::connection_tests::get_connection(app.pool, &connection_test_id).await {
+        Ok(data) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::to_string(&data).unwrap_or_default(),
+        )
+            .into_response(),
+        Err(err) => execution_error(err),
+    }
+}
+
+async fn patch_connection_test(
+    State(app): State<std::sync::Arc<App>>,
+    Path(connection_test_id): Path<String>,
+    Extension(claims): Extension<airflow_auth::Claims>,
+    body: Bytes,
+) -> Response {
+    let _ = claims;
+    let body: ConnectionTestPatchBody = match serde_json::from_slice(&body) {
+        Ok(body) => body,
+        Err(err) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                [(header::CONTENT_TYPE, "application/json")],
+                serde_json::json!({"detail": err.to_string()}).to_string(),
+            )
+                .into_response();
+        }
+    };
+    // validate terminal state
+    if body.state != "success" && body.state != "failed" {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::json!({"detail": [{"type":"enum","loc":["body","state"],"msg":"Input should be a valid enum","input":body.state}]}).to_string(),
+        )
+            .into_response();
+    }
+    match crate::connection_tests::patch(
+        app.pool,
+        &connection_test_id,
+        &body.state,
+        body.result_message.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => execution_error(err),
+    }
+}
+
+async fn clear_dag_run(
+    State(app): State<std::sync::Arc<App>>,
+    Path((dag_id, run_id)): Path<(String, String)>,
+    Extension(claims): Extension<airflow_auth::Claims>,
+    body: Bytes,
+) -> Response {
+    let _ = claims;
+    // pre-checks: DagModel (not stale), import errors, run existence
+    let dag_row =
+        sqlx::query("select has_import_errors from dag where dag_id = $1 and not is_stale limit 1")
+            .bind(&dag_id)
+            .fetch_optional(app.pool)
+            .await;
+    match dag_row {
+        Ok(Some(row)) => {
+            let has_import_errors: bool = row.try_get("has_import_errors").unwrap_or(false);
+            if has_import_errors {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    format!(r#"{{"detail":{{"reason":"import_errors","message":"Dag with dag_id: '{dag_id}' has import errors and cannot be triggered"}}}}"#),
+                )
+                    .into_response();
+            }
+        }
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CONTENT_TYPE, "application/json")],
+                format!(r#"{{"detail":{{"reason":"not_found","message":"Dag with dag_id: '{dag_id}' not found"}}}}"#),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            eprintln!("airflow-execution: db error: {err}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONTENT_TYPE, "application/json")],
+                serde_json::json!({"detail": "Internal Server Error"}).to_string(),
+            )
+                .into_response();
+        }
+    }
+    // run existence
+    let run_exists: bool = sqlx::query_scalar(
+        "select exists(select 1 from dag_run where dag_id = $1 and run_id = $2)",
+    )
+    .bind(&dag_id)
+    .bind(&run_id)
+    .fetch_one(app.pool)
+    .await
+    .unwrap_or(false);
+    if !run_exists {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "application/json")],
+            format!(r#"{{"detail":{{"reason":"not_found","message":"Dag run with run_id: '{run_id}' not found"}}}}"#),
+        )
+            .into_response();
+    }
+    let body_bytes = if body.is_empty() {
+        format!(
+            r#"{{"dry_run":false,"dag_run_id":"{}","only_failed":false,"only_running":false,"reset_dag_runs":true}}"#,
+            run_id
+        )
+        .into_bytes()
+    } else {
+        body.to_vec()
+    };
+    // resolve_run_on_latest_version handled inside clear; pass through.
+    match airflow_dags::clear::clear(app.pool, &dag_id, &body_bytes, None).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => {
+            if err.status() == 501 {
+                eprintln!(
+                    "airflow-execution: clear shape not ported, proxied/501: {:?}",
+                    err
+                );
+            }
+            (
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                [(header::CONTENT_TYPE, "application/json")],
+                err.body(),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn get_previous_dag_run_compat(
+    State(app): State<std::sync::Arc<App>>,
+    Path(dag_id): Path<String>,
+    Query(query): Query<PreviousDagRunQuery>,
+    Extension(api_version): Extension<ApiVersion>,
+) -> Response {
+    // exists only from 2025-08-10 until 2026-04-06
+    let version = api_version.0;
+    let in_window = ("2025-08-10".."2026-04-06").contains(&version);
+    if !in_window {
+        // fall through to GET /{dag_id}/{run_id} with run_id "previous"
+        match crate::runtime::dag_run(app.pool, &dag_id, "previous").await {
+            Ok(dag) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                dag.to_string(),
+            )
+                .into_response(),
+            Err(err) => execution_error(err),
+        }
+    } else {
+        match crate::runtime::previous_dag_run(
+            app.pool,
+            &dag_id,
+            query.logical_date,
+            query.state.as_deref(),
+        )
+        .await
+        {
+            Ok(Some(dag_run)) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                dag_run.to_string(),
+            )
+                .into_response(),
+            Ok(None) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                "null",
+            )
+                .into_response(),
+            Err(err) => execution_error(err),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2615,6 +2886,41 @@ mod tests {
             ),
             (
                 "/execution/dags/{dag_id}",
+                Method::GET,
+                TokenTypes::Execution,
+                SelfScope::None,
+                Liveness::Read,
+            ),
+            (
+                "/execution/callbacks/{callback_id}/run",
+                Method::PATCH,
+                TokenTypes::Callback,
+                SelfScope::Callback,
+                Liveness::Automatic,
+            ),
+            (
+                "/execution/connection-tests/{connection_test_id}/connection",
+                Method::GET,
+                TokenTypes::Workload,
+                SelfScope::ConnectionTest,
+                Liveness::Read,
+            ),
+            (
+                "/execution/connection-tests/{connection_test_id}",
+                Method::PATCH,
+                TokenTypes::Workload,
+                SelfScope::ConnectionTest,
+                Liveness::Automatic,
+            ),
+            (
+                "/execution/dag-runs/{dag_id}/{run_id}/clear",
+                Method::POST,
+                TokenTypes::Execution,
+                SelfScope::None,
+                Liveness::Automatic,
+            ),
+            (
+                "/execution/dag-runs/{dag_id}/previous",
                 Method::GET,
                 TokenTypes::Execution,
                 SelfScope::None,
