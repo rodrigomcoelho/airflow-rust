@@ -2638,9 +2638,6 @@ mod tests {
         tx.rollback().await.expect("rollback");
     }
 
-    /// 100k earlier task instances: the prior-TI read is one `exists` per task (index-backed),
-    /// and it is skipped entirely when no task needs it.
-
     /// Two retried instances of one run can belong to different Dag versions; refresh must read
     /// each version's document, not reuse the first instance's version for the whole batch.
     #[tokio::test]
