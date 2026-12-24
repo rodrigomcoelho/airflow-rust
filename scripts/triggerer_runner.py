@@ -30,8 +30,8 @@ _protocol_lock = threading.Lock()
 _current_trigger_id = contextvars.ContextVar("trigger_id", default=None)
 
 # A busy triggerer may log far faster than its disk writes: lines wait in this queue
-# (thread, not the event loop) and are dropped with a count once the bounds are reached.
-# The per-trigger bound keeps one noisy trigger from pushing out the lines of the others.
+# (thread, not the event loop). Memory is bounded by bytes; when the bound is reached
+# writers block until the disk catches up, so lines are not dropped.
 LOG_QUEUE_BYTES_LIMIT = int(os.environ.get("RUST_TRIGGERER_LOG_QUEUE_BYTES_LIMIT", str(32 * 1024 * 1024)))
 LOG_PER_TRIGGER_BYTES_LIMIT = int(
     os.environ.get("RUST_TRIGGERER_LOG_PER_TRIGGER_BYTES_LIMIT", str(4 * 1024 * 1024))
@@ -58,6 +58,7 @@ class TriggerLogRouter:
         self.queued_bytes = 0
         self.pending_bytes = {}
         self.dropped = {}
+        self.space = threading.Condition(self.lock)
         self.sock = None
         self.writer = None
         self.render_trigger = None
@@ -114,14 +115,17 @@ class TriggerLogRouter:
             # triggerer's own log, never the file of some other trigger.
             sys.stderr.write(line.decode("utf-8", "replace") + "\n")
             return
+        if self.writer is None:
+            sys.stderr.write(line.decode("utf-8", "replace") + "\n")
+            return
         size = len(line)
-        with self.lock:
-            if (
+        with self.space:
+            while (
                 self.queued_bytes + size > LOG_QUEUE_BYTES_LIMIT
                 or self.pending_bytes.get(trigger_id, 0) + size > LOG_PER_TRIGGER_BYTES_LIMIT
             ):
-                self.dropped[trigger_id] = self.dropped.get(trigger_id, 0) + 1
-                return
+                # Bounded by bytes: wait for the writer to drain instead of dropping lines.
+                self.space.wait(timeout=1)
             self.queued_bytes += size
             self.pending_bytes[trigger_id] = self.pending_bytes.get(trigger_id, 0) + size
         self.queue.put((trigger_id, line, size))
@@ -145,13 +149,14 @@ class TriggerLogRouter:
                     self._send({"id": trigger_id, "line": line.decode("utf-8", "replace")})
             finally:
                 if size:
-                    with self.lock:
+                    with self.space:
                         self.queued_bytes -= size
                         left = self.pending_bytes.get(trigger_id, size) - size
                         if left > 0:
                             self.pending_bytes[trigger_id] = left
                         else:
                             self.pending_bytes.pop(trigger_id, None)
+                        self.space.notify_all()
 
     def _close(self, trigger_id):
         with self.lock:

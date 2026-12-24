@@ -1,34 +1,55 @@
 import importlib
 import os
 import sys
+import threading
+import time
 
 
 def _load():
     sys.path.insert(0, "scripts")
     os.environ["RUST_TRIGGERER_LOG_QUEUE_BYTES_LIMIT"] = "100"
-    os.environ["RUST_TRIGGERER_LOG_PER_TRIGGER_BYTES_LIMIT"] = "50"
+    os.environ["RUST_TRIGGERER_LOG_PER_TRIGGER_BYTES_LIMIT"] = "80"
     import triggerer_runner as m
 
     return importlib.reload(m)
 
 
-def test_per_trigger_byte_limit_drops_excess():
+def test_backpressure_blocks_instead_of_dropping():
     m = _load()
-    router = m.TriggerLogRouter(None)
-    m._current_trigger_id.set(1)
-    router._enqueue(b"123456789012345678901234567890")  # 30 bytes
-    router._enqueue(b"123456789012345678901234567890")  # 60 > 50, dropped
-    assert router.dropped.get(1) == 1
-    assert router.pending_bytes.get(1) == 30
+    router = m.TriggerLogRouter.__new__(m.TriggerLogRouter)
+    router.path = None
+    router.lock = threading.Lock()
+    router.send_lock = threading.Lock()
+    router.local = threading.local()
+    router.queue = m.queue.Queue()
+    router.queued_bytes = 0
+    router.pending_bytes = {}
+    router.dropped = {}
+    router.space = threading.Condition(router.lock)
+    router.sock = None
+    router.writer = object()  # present: do not fall back to stderr
+    router.render_trigger = None
 
-
-def test_total_byte_limit_drops_excess():
-    m = _load()
-    router = m.TriggerLogRouter(None)
     m._current_trigger_id.set(1)
-    router._enqueue(b"123456789012345678901234567890")  # 30
-    m._current_trigger_id.set(2)
-    router._enqueue(b"123456789012345678901234567890")  # 30
-    router._enqueue(b"12345678901234567890123456789012345678901234567890")  # 50, total 110 > 100
-    assert router.dropped.get(2) == 1
-    assert router.queued_bytes == 60
+    for _ in range(5):
+        router._enqueue(b"x" * 15)  # 75 bytes queued, no drain thread
+
+    blocked = {"done": False}
+
+    def add_one_more():
+        router._enqueue(b"y" * 20)
+        blocked["done"] = True
+
+    t = threading.Thread(target=add_one_more)
+    t.start()
+    time.sleep(0.2)
+    assert not blocked["done"]
+
+    with router.space:
+        router.queued_bytes -= 30
+        router.pending_bytes[1] -= 30
+        router.space.notify_all()
+
+    t.join(timeout=2)
+    assert blocked["done"]
+    assert router.dropped == {}

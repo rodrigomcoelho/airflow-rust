@@ -325,9 +325,12 @@ for item in body.get("content") or []:
 ' "$page_tmp"
 if [ "${got:-0}" -lt 3 ]; then
   echo "page-debug: got=${got:-0} run_id=$run_id try=$try_number"
-  echo "page-debug: job=$(psql_q "select hostname, unixname from job where job_type = 'TriggererJob' order by id desc limit 1")"
+  job_host=$(psql_q "select hostname from job where job_type = 'TriggererJob' order by id desc limit 1")
+  job_port=$(psql_q "select 1" >/dev/null && echo 8794)
+  echo "page-debug: job=$(psql_q "select id, hostname, unixname from job where job_type = 'TriggererJob' order by id desc limit 1")"
   echo "page-debug: body=$(cat "$page_tmp")"
-  $COMPOSE exec -T airflow-apiserver sh -c "python -c \"print('apiserver-can-resolve')\"" 2>&1 | tail -1 || true
+  echo "page-debug: log_file=$logging_file"
+  $COMPOSE exec -T airflow-apiserver sh -c "curl -sS -o /tmp/logprobe.txt -w 'http=%{http_code}' http://${job_host}:8794/log/nope 2>&1; echo; head -c 200 /tmp/logprobe.txt 2>/dev/null; echo" 2>&1 | tail -5 || true
 fi
 rm -f "$page_tmp"
 touch "$PWD/logs/trigger_fixture/logging-gate"
