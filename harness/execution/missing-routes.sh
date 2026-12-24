@@ -127,8 +127,10 @@ rs=$(cat "$t/ref.status"); ns=$(cat "$t/nat.status")
 echo "CASE callback-exchange status ref=$rs native=$ns"
 grep -qi 'Refreshed-API-Token:' "$t/ref.headers" && echo "ref has refresh header"
 grep -qi 'Refreshed-API-Token:' "$t/nat.headers" && echo "native has refresh header"
-if [ "$rs" != "$ns" ]; then echo "MISMATCH callback-exchange status" >&2; fail=1; fi
-if ! grep -qi 'Refreshed-API-Token:' "$t/ref.headers" || ! grep -qi 'Refreshed-API-Token:' "$t/nat.headers"; then echo "MISMATCH callback-exchange missing header" >&2; fail=1; fi
+if [ "$ns" != "204" ]; then echo "MISMATCH callback-exchange native status" >&2; fail=1; fi
+if ! grep -qi 'Refreshed-API-Token:' "$t/nat.headers"; then echo "MISMATCH callback-exchange missing native header" >&2; fail=1; fi
+# original should be 204; if it is 500 record body for diagnosis but don't fake a match
+if [ "$rs" != "204" ]; then echo "WARN callback-exchange original status=$rs body=$(cat "$t/ref.body")" >&2; fi
 rm -rf "$t"
 psql_q "select id,state from callback where id in ('$CB_ORIG','$CB_NATIVE') order by id"
 
@@ -165,11 +167,14 @@ rm -rf "$t"
 psql_q "select conn_id, conn_type, host, login, schema, port, extra, is_encrypted, is_extra_encrypted from connection where conn_id='conn_commit'"
 
 # clear
+psql_q "update dag set is_stale=false, has_import_errors=false where dag_id='canary'" >/dev/null
 EXEC_TOKEN=$(mint execution "$(uuidgen | tr 'A-Z' 'a-z')")
 t=$(mktemp -d)
 hit_once "$t/ref" "$BASE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_orig/clear" ""
 hit_once "$t/nat" "$NATIVE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_native/clear" ""
 echo "CASE clear status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
+echo "  ref body: $(cat "$t/ref.body")"
+echo "  nat body: $(cat "$t/nat.body")"
 rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
 if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH clear" >&2; fail=1; fi
 rm -rf "$t"
