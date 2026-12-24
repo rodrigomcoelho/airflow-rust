@@ -88,6 +88,12 @@ pub struct Config {
     pub custom_might_contain_dag: bool,
     pub stale_dag_threshold: f64,
     pub parsing_cleanup_interval: f64,
+    /// Limits of one bundle child call (ours, not the reference's): a first clone may take
+    /// minutes, a refresh is bounded tighter.
+    pub bundle_initialize_timeout: f64,
+    pub bundle_refresh_timeout: f64,
+    /// `[dag_processor] bundle_refresh_check_interval`: how often due bundles are checked.
+    pub bundle_refresh_check_interval: f64,
     /// Host-harness adapter (`RUST_DAGPROC_BUNDLE_ROOT_MAP`, JSON `{container: host}`): maps
     /// bundle roots for native discovery while the child stays inside the reference container.
     pub bundle_root_map: Vec<(String, String)>,
@@ -155,6 +161,19 @@ impl Config {
             ),
             stale_dag_threshold: number("dag_processor", "stale_dag_threshold", 50.0),
             parsing_cleanup_interval: number("scheduler", "parsing_cleanup_interval", 60.0),
+            bundle_initialize_timeout: std::env::var("RUST_DAGPROC_BUNDLE_INIT_TIMEOUT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(600.0),
+            bundle_refresh_timeout: std::env::var("RUST_DAGPROC_BUNDLE_REFRESH_TIMEOUT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(120.0),
+            bundle_refresh_check_interval: number(
+                "dag_processor",
+                "bundle_refresh_check_interval",
+                5.0,
+            ),
             bundle_names: Vec::new(),
             bundle_root_map: {
                 let mut map: Vec<(String, String)> = std::env::var("RUST_DAGPROC_BUNDLE_ROOT_MAP")
@@ -617,7 +636,7 @@ fn file_error_message(err: &Error) -> String {
 
 /// A user-facing error never carries a password or a DSN: credentials inside a URL authority
 /// and `password=` values are removed.
-fn password_free(text: &str) -> String {
+pub(crate) fn password_free(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(index) = rest.find("://") {
@@ -630,7 +649,8 @@ fn password_free(text: &str) -> String {
                         out.push_str(user);
                         out.push('@');
                     }
-                    None => out.push_str(&tail[..=at]),
+                    // A bare token in the authority is a credential, not a user name.
+                    None => out.push_str("<redacted>@"),
                 }
                 rest = &tail[at + 1..];
             }
@@ -668,16 +688,18 @@ struct PythonListing {
     fetched_at: Instant,
 }
 
-struct Worker {
+pub(crate) struct Worker {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     stdout: BufReader<tokio::process::ChildStdout>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     served: u64,
+    /// The child leads its own process group, so a killed call also kills the git it started.
+    process_group: bool,
 }
 
 impl Worker {
-    async fn send(&mut self, request: &Value) -> Result<(), String> {
+    pub(crate) async fn send(&mut self, request: &Value) -> Result<(), String> {
         let mut line = serde_json::to_vec(request).map_err(|err| err.to_string())?;
         line.push(b'\n');
         self.stdin
@@ -690,7 +712,7 @@ impl Worker {
             .map_err(|err| format!("flush failed: {err}"))
     }
 
-    async fn receive(&mut self) -> Result<Value, String> {
+    pub(crate) async fn receive(&mut self) -> Result<Value, String> {
         let mut line = String::new();
         match self.stdout.read_line(&mut line).await {
             Ok(0) => Err(format!("worker exited{}", self.stderr_suffix())),
@@ -739,21 +761,56 @@ fn stderr_suffix_of(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        let _ = self.child.start_kill();
+        if self.process_group {
+            // The direct child may already be gone while a git subprocess it started lives on:
+            // signal the whole group, not only the leader.
+            if let Some(pid) = self.child.id() {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(pid as i32),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+        } else {
+            let _ = self.child.start_kill();
+        }
     }
 }
 
-async fn spawn_worker(child: &[String], ready_timeout: Duration) -> Result<Worker, Error> {
+pub(crate) async fn spawn_worker(
+    child: &[String],
+    ready_timeout: Duration,
+) -> Result<Worker, Error> {
+    spawn_worker_in(child, ready_timeout, false).await
+}
+
+/// A child that leads its own process group; killing it kills everything it started.
+pub(crate) async fn spawn_worker_grouped(
+    child: &[String],
+    ready_timeout: Duration,
+) -> Result<Worker, Error> {
+    spawn_worker_in(child, ready_timeout, true).await
+}
+
+async fn spawn_worker_in(
+    child: &[String],
+    ready_timeout: Duration,
+    process_group: bool,
+) -> Result<Worker, Error> {
     let (program, rest) = child
         .split_first()
         .ok_or_else(|| Error::Child("empty RUST_DAGPROC_CHILD".into()))?;
-    let mut process = tokio::process::Command::new(program)
+    let mut command = tokio::process::Command::new(program);
+    command
         .args(rest)
         .arg("--pool")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    if process_group {
+        command.process_group(0);
+    }
+    let mut process = command
         .spawn()
         .map_err(|err| Error::Child(format!("{program}: {err}")))?;
     let stdin = process
@@ -819,6 +876,7 @@ async fn spawn_worker(child: &[String], ready_timeout: Duration) -> Result<Worke
                 stdout,
                 stderr_tail,
                 served: 0,
+                process_group,
             })
         }
         Ok(Err(err)) => Err(Error::Child(format!("{program}: {err}"))),
@@ -1382,9 +1440,19 @@ fn failed_file(
     }
 }
 
-async fn kill_worker(mut worker: Worker) {
+pub(crate) async fn kill_worker(mut worker: Worker) {
+    if worker.process_group
+        && let Some(pid) = worker.child.id()
+    {
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(pid as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
     let _ = worker.child.start_kill();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), worker.child.wait()).await;
+    // The leader is reaped: never signal its old group id again from Drop.
+    worker.process_group = false;
 }
 
 async fn stop_worker(mut worker: Worker) {
@@ -1510,6 +1578,33 @@ fn current_hash(path: &Path) -> Option<[u8; 16]> {
     std::fs::read(path).ok().map(|bytes| md5_bytes(&bytes))
 }
 
+/// Whether a listed file needs a parse: never seen, stat moved, or content changed inside the
+/// coarse-mtime window. Unchanged files of a new bundle version keep their parsed state.
+fn file_changed(
+    parsed: Option<&ParsedState>,
+    file: &DiscoveredFile,
+    now: SystemTime,
+    local_root: &Path,
+) -> bool {
+    let Some(state) = parsed else {
+        return true;
+    };
+    let Some(snapshot) = &state.snapshot else {
+        return true;
+    };
+    if snapshot.stamp != file.stamp {
+        return true;
+    }
+    if snapshot.hash.is_some() && file.stamp.is_ambiguous(now) {
+        let path = local_root.join(&file.relative);
+        return match (snapshot.hash, current_hash(&path)) {
+            (Some(recorded), Some(current)) => recorded != current,
+            _ => false,
+        };
+    }
+    false
+}
+
 pub struct DagProcessor {
     pool: &'static PgPool,
     job_id: i32,
@@ -1529,6 +1624,8 @@ pub struct DagProcessor {
     last_cleanup: Option<Instant>,
     listener: Option<PgListener>,
     write_retries: WriteRetries,
+    /// Non-local bundle refresh state; a local-only config never starts its child.
+    bundles: crate::bundles::BundleRefreshes,
 }
 
 impl DagProcessor {
@@ -1596,6 +1693,13 @@ impl DagProcessor {
         } else {
             None
         };
+        let bundles = crate::bundles::BundleRefreshes::new(
+            config.child.clone(),
+            Duration::from_secs_f64(config.bundle_initialize_timeout.max(1.0)),
+            Duration::from_secs_f64(config.bundle_refresh_timeout.max(1.0)),
+            config.refresh_interval.max(0.1),
+            config.bundle_refresh_check_interval.max(0.0),
+        );
         Ok(DagProcessor {
             pool,
             job_id,
@@ -1615,6 +1719,7 @@ impl DagProcessor {
             last_cleanup: None,
             listener,
             write_retries: WriteRetries::default(),
+            bundles,
         })
     }
 
@@ -1628,6 +1733,7 @@ impl DagProcessor {
 
     pub async fn complete(&mut self) -> Result<(), Error> {
         self.workers.shutdown().await;
+        self.bundles.shutdown();
         self.listener = None;
         if let Some(task) = &self.heartbeat_task {
             task.abort();
@@ -1657,17 +1763,34 @@ impl DagProcessor {
         }
         let mut actions = 0;
 
+        // Refresh of non-local bundles runs beside this pass: collect finished calls first (a
+        // new version drops the cached walk and parsed state), then queue what is due. The
+        // child is never awaited here, so a hanging git server costs nothing to the parse loop.
+        for name in self.bundles.collect() {
+            self.invalidate_bundle(&name);
+        }
+        self.bundles.tick(&specs);
+
         // Priority reparse requests (`PUT /parseDagFile`) run before the scan, and their files are
-        // not parsed again by it because the pass below records them in `parsed`.
-        let bundle_names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
+        // not parsed again by it because the pass below records them in `parsed`. A bundle whose
+        // working copy is not fetched yet keeps its request for the next pass.
+        let bundle_names: Vec<String> = specs
+            .iter()
+            .filter(|spec| {
+                self.bundles.path_for(spec).is_some() && !self.bundles.in_flight(&spec.name)
+            })
+            .map(|spec| spec.name.clone())
+            .collect();
         let mut priority_due: Vec<(String, String, String)> = Vec::new();
         for (bundle_name, relative) in store::claim_priority_files(self.pool, &bundle_names).await?
         {
-            if let Some(spec) = specs.iter().find(|spec| spec.name == bundle_name) {
-                let local_root = self.config.local_root(&spec.path);
+            if let Some(spec) = specs.iter().find(|spec| spec.name == bundle_name)
+                && let Some(bundle_path) = self.bundles.path_for(spec)
+            {
+                let local_root = self.config.local_root(&bundle_path);
                 priority_due.push((
                     bundle_name,
-                    spec.path.clone(),
+                    bundle_path,
                     parse_unit_for(&local_root, &relative),
                 ));
             }
@@ -1712,14 +1835,21 @@ impl DagProcessor {
             }
             let mut manifest = Vec::new();
             for ((bundle_name, filepath), requests) in groups {
-                if let Some(spec) = specs.iter().find(|spec| spec.name == bundle_name) {
-                    manifest.push(json!({
-                        "file": format!("{}/{}", spec.path, filepath),
-                        "bundle_path": spec.path,
-                        "bundle_name": bundle_name,
-                        "requests": requests,
-                    }));
-                }
+                let Some(spec) = specs.iter().find(|spec| spec.name == bundle_name) else {
+                    continue;
+                };
+                let Some(bundle_path) = self.bundles.path_for(spec) else {
+                    println!(
+                        "airflow-dagproc: bundle {bundle_name} has no working copy yet; callback left for the next pass"
+                    );
+                    continue;
+                };
+                manifest.push(json!({
+                    "file": format!("{bundle_path}/{filepath}"),
+                    "bundle_path": bundle_path,
+                    "bundle_name": bundle_name,
+                    "requests": requests,
+                }));
             }
             if !manifest.is_empty() {
                 println!(
@@ -1748,7 +1878,17 @@ impl DagProcessor {
 
         let mut scanned: HashMap<String, Result<Vec<DiscoveredFile>, String>> = HashMap::new();
         for spec in &specs {
-            let outcome = self.scan_bundle(spec).await;
+            if self.bundles.in_flight(&spec.name) {
+                // The working copy is being rewritten: keep the previous list (known files
+                // still parse) and never mark Dags stale from a half-updated tree.
+                continue;
+            }
+            let outcome = match self.bundles.path_for(spec) {
+                Some(bundle_path) => self.scan_bundle(spec, &bundle_path).await,
+                // A non-local bundle whose first fetch has not succeeded: keep the previous
+                // live list and parsed state, never stale its Dags.
+                None => Err(format!("bundle {} has no working copy yet", spec.name)),
+            };
             match &outcome {
                 Ok(_) => {
                     if self.scan_errors.remove(&spec.name).is_some() {
@@ -1765,7 +1905,6 @@ impl DagProcessor {
         let mut live: HashMap<String, Vec<String>> = HashMap::new();
         let now = SystemTime::now();
         for spec in &specs {
-            let local_root = self.config.local_root(&spec.path);
             let files = match scanned.get(&spec.name) {
                 Some(Ok(files)) => files.as_slice(),
                 Some(Err(_)) | None => {
@@ -1777,6 +1916,10 @@ impl DagProcessor {
                     continue;
                 }
             };
+            let Some(bundle_path) = self.bundles.path_for(spec) else {
+                continue;
+            };
+            let local_root = self.config.local_root(&bundle_path);
             let names = observed_names(files);
             let inventory_changed = self
                 .live_files
@@ -1799,31 +1942,21 @@ impl DagProcessor {
                 if self.write_retries.pending(&key) {
                     continue;
                 }
-                let changed = match self.parsed.get(&key) {
-                    None => true,
-                    Some(state) => match &state.snapshot {
-                        None => true,
-                        Some(snapshot) => {
-                            if snapshot.stamp != file.stamp {
-                                true
-                            } else if snapshot.hash.is_some() && file.stamp.is_ambiguous(now) {
-                                let path = local_root.join(&file.relative);
-                                match (snapshot.hash, current_hash(&path)) {
-                                    (Some(recorded), Some(current)) => recorded != current,
-                                    _ => false,
-                                }
-                            } else {
-                                false
-                            }
-                        }
-                    },
-                };
+                let changed = file_changed(self.parsed.get(&key), file, now, &local_root);
                 if changed {
-                    urgent.push((spec.name.clone(), spec.path.clone(), file.relative.clone()));
+                    urgent.push((
+                        spec.name.clone(),
+                        bundle_path.clone(),
+                        file.relative.clone(),
+                    ));
                 } else if self.parsed.get(&key).is_some_and(|state| {
                     state.parsed_at.elapsed().as_secs_f64() >= self.config.min_file_process_interval
                 }) {
-                    periodic.push((spec.name.clone(), spec.path.clone(), file.relative.clone()));
+                    periodic.push((
+                        spec.name.clone(),
+                        bundle_path.clone(),
+                        file.relative.clone(),
+                    ));
                 }
             }
         }
@@ -1877,7 +2010,13 @@ impl DagProcessor {
         let mut due: Vec<(String, String, String)> = Vec::new();
         let mut live: HashMap<String, Vec<String>> = HashMap::new();
         for spec in specs {
-            let files = match self.discover(&spec.path).await {
+            let Some(bundle_path) = self.bundles.path_for(spec) else {
+                if let Some(previous) = self.live_files.get(&spec.name) {
+                    live.insert(spec.name.clone(), previous.clone());
+                }
+                continue;
+            };
+            let files = match self.discover(&bundle_path).await {
                 Ok(files) => {
                     if self.scan_errors.remove(&spec.name).is_some() {
                         println!("airflow-dagproc: bundle {} scan recovered", spec.name);
@@ -1900,7 +2039,7 @@ impl DagProcessor {
                     state.parsed_at.elapsed().as_secs_f64() >= self.config.min_file_process_interval
                 });
                 if fresh && !priority_keys.contains(&key) && !self.write_retries.pending(&key) {
-                    due.push((spec.name.clone(), spec.path.clone(), relative));
+                    due.push((spec.name.clone(), bundle_path.clone(), relative));
                 }
             }
         }
@@ -1936,6 +2075,7 @@ impl DagProcessor {
     async fn scan_python_bundle(
         &mut self,
         spec: &BundleSpec,
+        bundle_path: &str,
         local_root: &Path,
     ) -> Result<Vec<DiscoveredFile>, String> {
         let refresh_secs = self.config.refresh_interval.max(0.1);
@@ -1949,13 +2089,17 @@ impl DagProcessor {
             .get(&spec.name)
             .is_none_or(|listing| listing.fetched_at.elapsed().as_secs_f64() >= refresh_secs);
         if cached_due {
+            // The child may see the bundle under a different path than this process (for example
+            // a bind-mounted or mapped root), so it receives the child-side root (bundle_path)
+            // rather than the host-mapped one (local_root) that stat_listed uses here.
+            let root = bundle_path.to_string();
             let (mode, request) = if spec.custom_importers {
                 (
                     "list_definitions",
                     json!({
                         "mode": "list_definitions",
                         "bundle_name": spec.name,
-                        "root": spec.path,
+                        "root": root,
                         "safe_mode": self.config.dag_discovery_safe_mode,
                     }),
                 )
@@ -1965,7 +2109,7 @@ impl DagProcessor {
                     json!({
                         "mode": "discover",
                         "bundle_name": spec.name,
-                        "root": spec.path,
+                        "root": root,
                         "safe_mode": self.config.dag_discovery_safe_mode,
                     }),
                 )
@@ -2003,10 +2147,26 @@ impl DagProcessor {
         stat_listed(local_root, units)
     }
 
-    async fn scan_bundle(&mut self, spec: &BundleSpec) -> Result<Vec<DiscoveredFile>, String> {
-        let local_root = self.config.local_root(&spec.path);
+    /// Drop what belonged to a bundle whose files may have changed: the cached walk. The
+    /// parsed state stays, so only the files whose stat or hash really changed are parsed again
+    /// instead of the whole bundle.
+    fn invalidate_bundle(&mut self, name: &str) {
+        self.inventories.remove(name);
+        self.inventory_roots.remove(name);
+        self.python_listings.remove(name);
+        self.listing_failures.remove(name);
+    }
+
+    async fn scan_bundle(
+        &mut self,
+        spec: &BundleSpec,
+        bundle_path: &str,
+    ) -> Result<Vec<DiscoveredFile>, String> {
+        let local_root = self.config.local_root(bundle_path);
         if spec.custom_importers || self.config.custom_might_contain_dag {
-            return self.scan_python_bundle(spec, &local_root).await;
+            return self
+                .scan_python_bundle(spec, bundle_path, &local_root)
+                .await;
         }
         let root_text = local_root.to_string_lossy().to_string();
         if self.inventory_roots.get(&spec.name).map(String::as_str) != Some(root_text.as_str()) {
@@ -2174,9 +2334,25 @@ impl DagProcessor {
         if files.is_empty() {
             return Ok(Vec::new());
         }
+        // A file that vanished while its bundle is being refreshed is being rewritten, not
+        // failing: skip it instead of writing an import error for it.
+        let files: Vec<(String, String, String)> = if self.config.incremental {
+            files
+                .iter()
+                .filter(|(bundle_name, bundle_path, relative)| {
+                    self.bundles.file_ready(
+                        bundle_name,
+                        &self.config.local_root(bundle_path).join(relative),
+                    )
+                })
+                .cloned()
+                .collect()
+        } else {
+            files.to_vec()
+        };
         let mut snapshots = HashMap::new();
         if self.config.incremental {
-            for (bundle_name, bundle_path, relative) in files {
+            for (bundle_name, bundle_path, relative) in &files {
                 let path = self.config.local_root(bundle_path).join(relative);
                 snapshots.insert(
                     (bundle_name.clone(), relative.clone()),
@@ -2192,7 +2368,7 @@ impl DagProcessor {
         // The child enforces the per-file timeout itself; this is only the batch safety net.
         let guard = Duration::from_secs_f64(timeout.max(1.0) + 30.0);
         // Priority files claimed mid-batch join the round as extra entries at the end.
-        let mut entries: Vec<(String, String, String)> = files.to_vec();
+        let mut entries: Vec<(String, String, String)> = files;
         let mut injected: HashSet<usize> = HashSet::new();
         let mut results: Vec<Option<ParsedFile>> = entries.iter().map(|_| None).collect();
         let jobs: Vec<(usize, Value)> = (0..entries.len())
@@ -2392,11 +2568,16 @@ impl DagProcessor {
         let Some(specs) = self.specs.as_ref() else {
             return Vec::new();
         };
-        let names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
         let paths: HashMap<String, String> = specs
             .iter()
-            .map(|spec| (spec.name.clone(), spec.path.clone()))
+            .filter(|spec| !self.bundles.in_flight(&spec.name))
+            .filter_map(|spec| {
+                self.bundles
+                    .path_for(spec)
+                    .map(|path| (spec.name.clone(), path))
+            })
             .collect();
+        let names: Vec<String> = paths.keys().cloned().collect();
         let claimed = match store::claim_priority_files(self.pool, &names).await {
             Ok(claimed) => claimed,
             Err(err) => {
@@ -3224,6 +3405,9 @@ done
             custom_might_contain_dag: false,
             stale_dag_threshold: 50.0,
             parsing_cleanup_interval: 60.0,
+            bundle_initialize_timeout: 5.0,
+            bundle_refresh_timeout: 5.0,
+            bundle_refresh_check_interval: 0.0,
             bundle_root_map: Vec::new(),
             bundle_names: Vec::new(),
         }
@@ -3270,6 +3454,16 @@ while IFS= read -r line; do
 done
 "#;
 
+    const CAPTURE_WORKER: &str = r#"#!/bin/sh
+capture="$1"
+printf '{"ok":true,"ready":true}\n'
+while IFS= read -r line; do
+  root=$(printf '%s\n' "$line" | sed -n 's/.*"root":"\([^"]*\)".*/\1/p')
+  printf '%s\n' "$root" >> "$capture"
+  printf '{"ok":true,"result":[{"file":"a.py","definitions":["a.py"]}]}\n'
+done
+"#;
+
     fn stream_config(root: &Path, slots: usize) -> Config {
         let script = root.join("stream-worker.sh");
         std::fs::write(&script, STREAM_WORKER).expect("fake stream worker");
@@ -3290,6 +3484,13 @@ done
 
     fn parse_processor_with_pool(config: Config, pool: PgPool) -> DagProcessor {
         let workers = WarmPool::new(&config);
+        let bundles = crate::bundles::BundleRefreshes::new(
+            config.child.clone(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            300.0,
+            0.0,
+        );
         let pool: &'static PgPool = Box::leak(Box::new(pool));
         DagProcessor {
             pool,
@@ -3310,6 +3511,64 @@ done
             last_cleanup: None,
             listener: None,
             write_retries: WriteRetries::default(),
+            bundles,
+        }
+    }
+
+    #[tokio::test]
+    async fn scan_python_bundle_sends_the_container_root_to_the_child() {
+        let root = scratch("scan-python-root");
+        let capture = root.join("capture.txt");
+        let host_root = root.join("host");
+        std::fs::create_dir_all(&host_root).unwrap();
+        std::fs::write(host_root.join("a.py"), "from airflow import DAG\n").unwrap();
+        let script = root.join("capture-worker.sh");
+        std::fs::write(&script, CAPTURE_WORKER).unwrap();
+        let mut cfg = config(
+            vec![
+                "sh".to_string(),
+                script.to_string_lossy().to_string(),
+                capture.to_string_lossy().to_string(),
+            ],
+            5.0,
+        );
+        cfg.custom_might_contain_dag = true;
+        cfg.bundle_root_map = vec![(
+            "/container/root".to_string(),
+            host_root.to_string_lossy().to_string(),
+        )];
+        let mut processor = parse_processor_with(cfg);
+        // One call with custom importers (list_definitions mode) ...
+        let mut spec = airflow_bundle::BundleSpec {
+            name: "b1".to_string(),
+            classpath: "x".to_string(),
+            kwargs: json!({}),
+            path: "/container/root".to_string(),
+            custom_importers: true,
+            refresh_interval: None,
+            supports_versioning: false,
+        };
+        let files = processor
+            .scan_python_bundle(&spec, "/container/root", &host_root)
+            .await
+            .expect("listing");
+        assert_eq!(files.len(), 1);
+        // ... and one without (discover / might_contain_dag mode).
+        spec.name = "b2".to_string();
+        spec.custom_importers = false;
+        let files = processor
+            .scan_python_bundle(&spec, "/container/root", &host_root)
+            .await
+            .expect("listing");
+        assert_eq!(files.len(), 1);
+        let captured = std::fs::read_to_string(&capture).expect("capture");
+        let lines: Vec<&str> = captured.lines().collect();
+        assert_eq!(lines.len(), 2, "both modes must ask the child: {captured}");
+        for line in lines {
+            assert_eq!(
+                line, "/container/root",
+                "the child must receive the container-side root, not the host-mapped one"
+            );
         }
     }
 
@@ -4520,8 +4779,99 @@ done
             password_free("connect failed: password=secret host=db"),
             "connect failed: password=<redacted> host=db"
         );
+        assert_eq!(
+            password_free("https://user:token@git.example.com/repo.git"),
+            "https://user@git.example.com/repo.git"
+        );
+        assert_eq!(
+            password_free("https://token@git.example.com/repo.git"),
+            "https://<redacted>@git.example.com/repo.git"
+        );
         let message = write_error_message("a_dag", &Error::Child("boom".to_string()));
         assert_eq!(message, "Dag a_dag could not be written: parse child: boom");
+    }
+
+    #[test]
+    fn one_changed_file_of_a_hundred_is_the_only_reparse() {
+        let root = scratch("hundred");
+        for index in 0..100 {
+            std::fs::write(
+                root.join(format!("dag_{index:03}.py")),
+                format!("from airflow import DAG  # {index}\n"),
+            )
+            .expect("file");
+        }
+        let mut discovery = Discovery::new();
+        let first = discovery
+            .scan(&root, DiscoveryOptions::default())
+            .expect("first scan");
+        assert_eq!(first.len(), 100);
+        let parsed: HashMap<(String, String), ParsedState> = first
+            .iter()
+            .map(|file| {
+                (
+                    ("b".to_string(), file.relative.clone()),
+                    ParsedState {
+                        snapshot: Some(FileSnapshot {
+                            stamp: file.stamp,
+                            hash: current_hash(&root.join(&file.relative)),
+                        }),
+                        parsed_at: std::time::Instant::now(),
+                        finished_at: chrono::Utc::now(),
+                    },
+                )
+            })
+            .collect();
+        std::fs::write(
+            root.join("dag_050.py"),
+            "from airflow import DAG  # changed content\n",
+        )
+        .expect("change");
+        let second = discovery
+            .scan(&root, DiscoveryOptions::default())
+            .expect("second scan");
+        let now = SystemTime::now();
+        let changed: Vec<&str> = second
+            .iter()
+            .filter(|file| {
+                file_changed(
+                    parsed.get(&("b".to_string(), file.relative.clone())),
+                    file,
+                    now,
+                    &root,
+                )
+            })
+            .map(|file| file.relative.as_str())
+            .collect();
+        assert_eq!(changed, ["dag_050.py"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_bundle_version_keeps_the_parsed_state() {
+        let mut processor = parse_processor_with(config(vec!["sh".to_string()], 5.0));
+        processor.parsed.insert(
+            ("b".to_string(), "a.py".to_string()),
+            ParsedState {
+                snapshot: None,
+                parsed_at: std::time::Instant::now(),
+                finished_at: chrono::Utc::now(),
+            },
+        );
+        processor
+            .inventories
+            .insert("b".to_string(), Discovery::new());
+        processor
+            .inventory_roots
+            .insert("b".to_string(), "/b".to_string());
+        processor.invalidate_bundle("b");
+        assert!(
+            processor
+                .parsed
+                .contains_key(&("b".to_string(), "a.py".to_string())),
+            "the parsed state survives a version change"
+        );
+        assert!(!processor.inventories.contains_key("b"));
+        assert!(!processor.inventory_roots.contains_key("b"));
     }
 
     #[test]

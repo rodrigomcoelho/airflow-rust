@@ -47,8 +47,9 @@ pub struct BridgeConfig {
 
 impl BridgeConfig {
     pub fn from_env() -> Self {
-        let execution_url = std::env::var("RUST_WORKER_EXECUTION_URL")
-            .unwrap_or_else(|_| "http://airflow-apiserver:8080/execution/".to_string());
+        // Same resolution as the worker's own API client: `RUST_WORKER_EXECUTION_URL`, then the
+        // inherited `[core] execution_api_server_url`, then the `[api]` address.
+        let execution_url = crate::api::resolve_base_url();
         // `RUST_WORKER_PYTHON` runs the bridge in the worker's namespace (production compose is
         // already inside the image); otherwise a harness worker on the host uses a container.
         let (command, env) = match std::env::var("RUST_WORKER_PYTHON").ok() {

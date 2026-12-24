@@ -291,7 +291,11 @@ fn owners(tasks: &[Value], gaps: &mut Gaps) -> String {
         gaps.owners_order_undefined = true;
     }
     if owners.is_empty() {
-        DEFAULT_OWNER.to_owned()
+        // `[operators] default_owner`, falling back to the reference default.
+        airflow_config::get("operators", "default_owner")
+            .map(|owner| owner.trim().to_string())
+            .filter(|owner| !owner.is_empty())
+            .unwrap_or_else(|| DEFAULT_OWNER.to_owned())
     } else {
         owners.join(", ")
     }

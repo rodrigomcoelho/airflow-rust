@@ -7,8 +7,10 @@
 //! (`.airflowignore` glob/regexp rules) and `shared/module_loading/.../dag_file.py:75-101`
 //! (content sniff).
 //!
-//! ADR-011 keeps v1 on `LocalDagBundle`; a spec with another classpath is refused instead of
-//! silently treated as a local folder.
+//! `LocalDagBundle` is served natively: its files are walked in Rust and no Python runs. A spec
+//! with another classpath is a provider or user bundle class: the dag processor runs it in one
+//! long-lived Python child (`scripts/dagproc_child.py`), and Rust keeps the scheduling, the
+//! version state, the listing of the checked-out files and the database rows.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata};
@@ -36,12 +38,24 @@ pub struct BundleSpec {
     pub classpath: String,
     #[serde(default)]
     pub kwargs: serde_json::Value,
-    /// Resolved on-disk root (`LocalDagBundle.path`).
+    /// On-disk root. For `LocalDagBundle` it is the configured path; for another class it is the
+    /// bundle's working copy, only valid after the child initialized it.
     pub path: String,
     /// A non-default importer configuration applies to this bundle: Python lists its definitions
     /// through `DagImporterRegistry` while Rust keeps stat/hash change detection.
     #[serde(default)]
     pub custom_importers: bool,
+    /// How often this bundle wants a refresh (`BaseDagBundle.refresh_interval`, seconds).
+    #[serde(default)]
+    pub refresh_interval: Option<f64>,
+    /// `BaseDagBundle.supports_versioning` of the configured class.
+    #[serde(default)]
+    pub supports_versioning: bool,
+}
+
+/// Whether the configured class is the native local folder bundle.
+pub fn is_local(spec: &BundleSpec) -> bool {
+    spec.classpath.ends_with(LOCAL_BUNDLE)
 }
 
 #[derive(Debug)]
@@ -56,7 +70,7 @@ impl std::fmt::Display for BundleError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BundleError::Classpath(name) => {
-                write!(formatter, "bundle {name} is not a LocalDagBundle")
+                write!(formatter, "bundle {name} has no classpath")
             }
             BundleError::Syntax(value) => write!(
                 formatter,
@@ -81,10 +95,11 @@ pub fn parse_specs(json: &str) -> Result<Vec<BundleSpec>, serde_json::Error> {
     serde_json::from_str(json)
 }
 
-/// ADR-011: only local bundles exist in v1.
+/// Every configured bundle must name a class. A non-local class is accepted: the dag processor
+/// runs it in the Python child, `LocalDagBundle` stays native.
 pub fn validate(specs: &[BundleSpec]) -> Result<(), BundleError> {
     for spec in specs {
-        if !spec.classpath.ends_with(LOCAL_BUNDLE) {
+        if spec.classpath.trim().is_empty() {
             return Err(BundleError::Classpath(spec.name.clone()));
         }
     }
@@ -1011,14 +1026,28 @@ mod tests {
     }
 
     #[test]
-    fn a_non_local_bundle_is_refused() {
+    fn a_non_local_bundle_is_accepted_and_a_classless_one_is_refused() {
         let specs = parse_specs(
-            r#"[{"name":"git","classpath":"airflow.providers.git.bundles.git.GitDagBundle","kwargs":{},"path":"/tmp"}]"#,
+            r#"[{"name":"git","classpath":"airflow.providers.git.bundles.git.GitDagBundle",
+                 "kwargs":{"tracking_ref":"main"},"path":"/tmp","refresh_interval":30,
+                 "supports_versioning":true}]"#,
         )
         .expect("specs");
+        assert!(validate(&specs).is_ok());
+        assert!(!is_local(&specs[0]));
+        assert_eq!(specs[0].refresh_interval, Some(30.0));
+        assert!(specs[0].supports_versioning);
+        let local = parse_specs(
+            r#"[{"name":"d","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle",
+                 "kwargs":{},"path":"/dags"}]"#,
+        )
+        .expect("specs");
+        assert!(is_local(&local[0]));
+        let empty = parse_specs(r#"[{"name":"x","classpath":"","kwargs":{},"path":"/tmp"}]"#)
+            .expect("specs");
         assert!(matches!(
-            validate(&specs),
-            Err(BundleError::Classpath(name)) if name == "git"
+            validate(&empty),
+            Err(BundleError::Classpath(name)) if name == "x"
         ));
     }
 
