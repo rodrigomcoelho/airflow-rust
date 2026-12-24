@@ -633,6 +633,7 @@ fn parse_from_json(conn_id: &str, raw: &str) -> Result<Conn, ()> {
 
 fn parse_env_connection(conn_id: &str, value: &str) -> Result<Conn, ()> {
     let parsed = airflow_conn::secret::parse_env_connection(conn_id, value).map_err(|_| ())?;
+    let is_json = value.trim_start().starts_with('{');
     Ok(Conn {
         id: None,
         is_encrypted: parsed
@@ -640,10 +641,11 @@ fn parse_env_connection(conn_id: &str, value: &str) -> Result<Conn, ()> {
             .as_ref()
             .filter(|value| !value.is_empty())
             .map(|_| fernet_keys().is_some()),
-        is_extra_encrypted: parsed
-            .extra
-            .as_ref()
-            .map(|extra| !extra.is_empty() && fernet_keys().is_some()),
+        is_extra_encrypted: match parsed.extra.as_deref() {
+            Some(extra) => Some(!extra.is_empty() && fernet_keys().is_some()),
+            None if is_json => Some(false),
+            None => None,
+        },
         conn_id: parsed.conn_id,
         conn_type: parsed.conn_type,
         description: parsed.description,
@@ -1911,6 +1913,44 @@ mod tests {
             parse_from_json("x", r#"{"conn_type":"http","host":"h","port":"8080"}"#).unwrap();
         assert_eq!(conn.port, Some(8080));
         assert_eq!(conn.get_uri().unwrap(), "http://h:8080");
+    }
+
+    #[test]
+    fn env_connection_extra_encryption_flags_match_airflow_341() {
+        // Airflow 3.4.1: JSON path always assigns extra (even None) so set_extra marks
+        // is_extra_encrypted False; URI path leaves it unset when there is no query.
+        let json_no_extra = parse_env_connection(
+            "c",
+            r#"{"conn_type":"http","host":"h","login":"u","password":"p"}"#,
+        )
+        .unwrap();
+        assert_eq!(json_no_extra.is_extra_encrypted, Some(false));
+
+        let json_with_extra = parse_env_connection(
+            "c",
+            r#"{"conn_type":"http","host":"h","login":"u","password":"p","extra":"{\"a\":1}"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            json_with_extra.is_extra_encrypted,
+            Some(fernet_keys().is_some())
+        );
+
+        let json_empty_extra = parse_env_connection(
+            "c",
+            r#"{"conn_type":"http","host":"h","login":"u","password":"p","extra":""}"#,
+        )
+        .unwrap();
+        assert_eq!(json_empty_extra.is_extra_encrypted, Some(false));
+
+        let uri_no_query = parse_env_connection("c", "http://u:p@h").unwrap();
+        assert_eq!(uri_no_query.is_extra_encrypted, None);
+
+        let uri_with_query = parse_env_connection("c", "http://u:p@h/?a=1").unwrap();
+        assert_eq!(
+            uri_with_query.is_extra_encrypted,
+            Some(fernet_keys().is_some())
+        );
     }
 
     #[test]
