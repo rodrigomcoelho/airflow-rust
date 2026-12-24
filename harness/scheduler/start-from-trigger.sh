@@ -47,9 +47,7 @@ curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type:
 # The deferred state of every TI, while it waits: the trigger row and what the scheduler wrote.
 # The trigger id is per run and not selected; the classpath and the kwargs are compared.
 deferred_rows() {
-  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:5432/airflow" \
-    AIRFLOW__CORE__FERNET_KEY="${FERNET_KEY}" \
-    .venv/bin/python harness/scheduler/decrypt_deferred.py
+  $COMPOSE exec -T airflow-apiserver python - < harness/scheduler/decrypt_deferred.py
 }
 # plain, templated, mapped (2), timeout, date_time.
 for _ in $(seq 1 120); do
