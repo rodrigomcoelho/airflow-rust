@@ -24,8 +24,9 @@ PROBE=mutation_hook_probe
 SCHEDULED=mutation_hook_scheduled
 BOOM=mutation_hook_boom
 IDENTITY=mutation_hook_identity
+RETRY=mutation_hook_retry
 DAG_FILTER="dag_id like 'mutation_hook_%'"
-DAG_COUNT=9
+DAG_COUNT=10
 rm -rf "$WORK" && mkdir -p "$WORK"
 
 FRONT=""
@@ -174,6 +175,43 @@ P "
          || coalesce(priority_weight::text, 'null') || '|' || max_tries
     from task_instance where dag_id = '$SCHEDULED'
    order by task_id, region_index"
+
+# Retry refresh at scheduling: the successor of a failed try is up_for_retry, and
+# `schedule_tis` refreshes it from its task, which runs the hook again. The worker is stopped
+# before the retry becomes due, so nothing after the refresh overwrites the row.
+P "update dag set is_paused = true" >/dev/null
+P "update dag set is_paused = false where dag_id = '$RETRY'" >/dev/null
+$COMPOSE start airflow-worker >/dev/null
+if [ "$MODE" = "--rust" ]; then
+  RUST_TI_MUTATION_CHILD="$CHILD" sh scripts/run-rust-scheduler.sh --num-runs 60 \
+    > "$WORK/retry-scheduler.log" 2>&1 &
+  SCHED=$!
+else
+  $COMPOSE start airflow-scheduler >/dev/null
+fi
+status=$(trigger "$RETRY" mh_retry_1 2026-12-01T00:00:00Z)
+[ "$status" = "200" ] || { echo "retry trigger failed: $status" >&2; exit 1; }
+for _ in $(seq 1 120); do
+  [ "$(P "select count(*) from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky' and try_number = 2")" != "0" ] && break
+  sleep 2
+done
+$COMPOSE stop airflow-worker >/dev/null 2>&1 || true
+for _ in $(seq 1 60); do
+  [ "$(P "select count(*) from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky' and try_number = 2 and state in ('scheduled', 'queued')")" != "0" ] && break
+  sleep 2
+done
+if [ "$MODE" = "--rust" ]; then
+  kill "$SCHED" 2>/dev/null || true
+  wait "$SCHED" 2>/dev/null || true
+  SCHED=""
+else
+  $COMPOSE stop airflow-scheduler >/dev/null
+fi
+echo "### retry rows"
+P "
+  select 'retry|' || try_number || '|' || coalesce(state, 'null') || '|' || coalesce(queue, 'null')
+    from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky'
+   order by try_number"
 
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ]; then
   if grep -Eq 'mutation_hook|/backfills' "$FALLBACK_LOG"; then
