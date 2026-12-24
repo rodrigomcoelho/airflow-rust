@@ -193,10 +193,11 @@ echo "scheduler_job=$(P "select hostname || '|' || job_type || '|' || state from
 # Revise probe: shrink/grow after a clear, and index 0 cleared before a grow.
 revise_clear() {
   local body="$1" status
+  # Clear through the reference API: the Rust front door does not support mapped-instance clears.
   status=$(curl -sS -o /tmp/mapped-revise-clear.json -w '%{http_code}' -X POST \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d "$body" \
-    "$BASE/api/v2/dags/mapped_revise_probe/clearTaskInstances")
+    "http://localhost:8080/api/v2/dags/mapped_revise_probe/clearTaskInstances")
   [ "$status" = "200" ] || {
     echo "clear mapped_revise_probe failed with $status: $(cat /tmp/mapped-revise-clear.json)" >&2
     exit 1
