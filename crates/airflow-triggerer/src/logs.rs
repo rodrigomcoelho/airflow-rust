@@ -180,6 +180,10 @@ impl Writer {
             Ok(file) => {
                 if let Err(err) = file.write_all(format!("{line}\n").as_bytes()).await {
                     eprintln!("airflow-triggerer: cannot write the log of trigger {id}: {err}");
+                    return;
+                }
+                if let Err(err) = file.flush().await {
+                    eprintln!("airflow-triggerer: cannot flush the log of trigger {id}: {err}");
                 }
             }
             Err(err) => eprintln!("airflow-triggerer: cannot open the log of trigger {id}: {err}"),
