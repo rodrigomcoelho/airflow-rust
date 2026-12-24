@@ -34,15 +34,18 @@ def test_backpressure_blocks_instead_of_dropping():
     for _ in range(5):
         router._enqueue(b"x" * 15)  # 75 bytes queued, no drain thread
 
-    blocked = {"done": False}
+    blocked = {"done": False, "started": False}
 
     def add_one_more():
+        m._current_trigger_id.set(1)
+        blocked["started"] = True
         router._enqueue(b"y" * 20)
         blocked["done"] = True
 
     t = threading.Thread(target=add_one_more)
     t.start()
-    time.sleep(0.2)
+    time.sleep(0.3)
+    assert blocked["started"]
     assert not blocked["done"]
 
     with router.space:
@@ -50,6 +53,11 @@ def test_backpressure_blocks_instead_of_dropping():
         router.pending_bytes[1] -= 30
         router.space.notify_all()
 
-    t.join(timeout=2)
+    t.join(timeout=3)
     assert blocked["done"]
     assert router.dropped == {}
+
+
+if __name__ == "__main__":
+    test_backpressure_blocks_instead_of_dropping()
+    print("ok")
