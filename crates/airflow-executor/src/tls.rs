@@ -143,6 +143,9 @@ mod tests {
         };
         assert_eq!(tls.url("redis://host:6379/0"), "rediss://host:6379/0");
         assert_eq!(tls.url("rediss://host:6379/0"), "rediss://host:6379/0");
-        assert_eq!(RedisTls::default().url("redis://host:6379/0"), "redis://host:6379/0");
+        assert_eq!(
+            RedisTls::default().url("redis://host:6379/0"),
+            "redis://host:6379/0"
+        );
     }
 }

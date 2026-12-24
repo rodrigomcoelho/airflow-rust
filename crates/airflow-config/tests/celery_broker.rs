@@ -100,16 +100,14 @@ fn broker_url_precedence_and_the_redis_check() {
     assert!(!err.contains("hunter2"), "{err}");
     drop(bad);
 
+    // rediss:// (TLS) is now supported.
     let tls = Env::set("AIRFLOW__CELERY__BROKER_URL", "rediss://redis:6379/0");
-    let err =
-        airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").unwrap_err();
-    assert!(err.contains("rediss"), "{err}");
+    assert!(airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").is_ok());
     drop(tls);
 
+    // ssl_active is now supported (TLS material lives in [celery] ssl_*).
     let ssl = Env::set("AIRFLOW__CELERY__SSL_ACTIVE", "True");
-    let err =
-        airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").unwrap_err();
-    assert!(err.contains("ssl_active"), "{err}");
+    assert!(airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").is_ok());
     drop(ssl);
 
     // A leftover certificate with ssl_active off must not stop a plain Redis start.
@@ -120,13 +118,12 @@ fn broker_url_precedence_and_the_redis_check() {
     );
     drop(cert);
 
+    // global_keyprefix is now supported (applied to every broker key).
     let prefix = Env::set(
         "AIRFLOW__CELERY_BROKER_TRANSPORT_OPTIONS__GLOBAL_KEYPREFIX",
         "tenant-",
     );
-    let err =
-        airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").unwrap_err();
-    assert!(err.contains("global_keyprefix"), "{err}");
+    assert!(airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").is_ok());
     drop(prefix);
 
     let _ = fs::remove_dir_all(&dir);
