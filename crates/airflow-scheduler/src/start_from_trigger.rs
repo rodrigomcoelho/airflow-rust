@@ -26,11 +26,11 @@ pub struct StartTriggerArgs {
 
 impl StartTriggerArgs {
     /// Decode the stored `START_TRIGGER_ARGS` value of a serialized task.
-    pub fn from_serialized(value: &Value) -> Option<Self> {
+    pub fn from_serialized(value: &Value) -> Result<Option<Self>, String> {
         if value.is_null() {
-            return None;
+            return Ok(None);
         }
-        Some(Self {
+        Ok(Some(Self {
             trigger_cls: value
                 .get("trigger_cls")
                 .and_then(Value::as_str)
@@ -41,18 +41,33 @@ impl StartTriggerArgs {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             next_kwargs: value.get("next_kwargs").cloned().unwrap_or(Value::Null),
-            timeout_secs: seconds(value.get("timeout").unwrap_or(&Value::Null)),
-        })
+            timeout_secs: seconds(value.get("timeout").unwrap_or(&Value::Null))?,
+        }))
     }
 }
 
 /// A duration field in seconds: a bare number, or the `timedelta` envelope. A zero timeout
 /// never leaves the serializer (`serialized_objects.py:280,291`), so it is dropped here too.
-fn seconds(value: &Value) -> Option<f64> {
+/// Present non-null invalid values are rejected (never silently treated as "no timeout").
+fn seconds(value: &Value) -> Result<Option<f64>, String> {
     match value {
-        Value::Number(number) => number.as_f64().filter(|value| *value > 0.0),
-        Value::Object(map) => seconds(map.get("__var").unwrap_or(&Value::Null)),
-        _ => None,
+        Value::Null => Ok(None),
+        Value::Number(number) => {
+            if number.is_i64() || number.is_u64() || number.is_f64() {
+                Ok(number.as_f64().filter(|value| *value > 0.0))
+            } else {
+                Err("timeout must be a number".to_string())
+            }
+        }
+        Value::Bool(_) => Err("timeout must be a number".to_string()),
+        Value::String(_) => Err("timeout must be a number".to_string()),
+        Value::Object(map) => {
+            if let Some(var) = map.get("__var") {
+                return seconds(var);
+            }
+            Err("timeout must be a number or timedelta".to_string())
+        }
+        _ => Err("timeout must be a number".to_string()),
     }
 }
 
@@ -115,9 +130,9 @@ pub async fn defer(
     let Some(args) = &task.start_trigger_args else {
         return Ok(Outcome::NoArgs);
     };
-    let Some(classpath) = args.trigger_cls.as_deref().filter(|path| !path.is_empty()) else {
-        return Ok(Outcome::NoArgs);
-    };
+    // A present start_trigger_args means the task defers (3.4.1 defer_task), even when the
+    // classpath is missing/empty: original still attempts deferral rather than scheduling.
+    let classpath = args.trigger_cls.as_deref().unwrap_or("");
     let now: DateTime<Utc> = Utc::now();
     let mut trigger_timeout = args.timeout_secs.map(|secs| now + duration(secs));
     if let Some(execution) = task.execution_timeout_secs {
@@ -210,25 +225,32 @@ mod tests {
             "next_kwargs": null,
             "timeout": 12.5,
         });
-        let args = StartTriggerArgs::from_serialized(&value).expect("args");
+        let args = StartTriggerArgs::from_serialized(&value).unwrap().expect("args");
         assert_eq!(args.trigger_cls.as_deref(), Some("a.b.Trigger"));
         assert_eq!(args.trigger_kwargs["__var"]["value"], "v");
         assert_eq!(args.next_method.as_deref(), Some("execute_complete"));
         assert_eq!(args.next_kwargs, Value::Null);
         assert_eq!(args.timeout_secs, Some(12.5));
-        assert_eq!(StartTriggerArgs::from_serialized(&Value::Null), None);
+        assert_eq!(StartTriggerArgs::from_serialized(&Value::Null).unwrap(), None);
     }
 
     #[test]
     fn durations_read_numbers_and_timedelta_envelopes() {
-        assert_eq!(seconds(&json!(30)), Some(30.0));
+        assert_eq!(seconds(&json!(30)).unwrap(), Some(30.0));
         assert_eq!(
-            seconds(&json!({"__type": "timedelta", "__var": 1.5})),
+            seconds(&json!({"__type": "timedelta", "__var": 1.5})).unwrap(),
             Some(1.5)
         );
-        assert_eq!(seconds(&json!(null)), None);
-        assert_eq!(seconds(&json!(0)), None);
-        assert_eq!(seconds(&json!({"__type": "timedelta", "__var": 0})), None);
+        assert_eq!(seconds(&json!(null)).unwrap(), None);
+        assert_eq!(seconds(&json!(0)).unwrap(), None);
+        assert_eq!(seconds(&json!({"__type": "timedelta", "__var": 0})).unwrap(), None);
+    }
+
+    #[test]
+    fn invalid_timeout_values_are_rejected() {
+        assert!(seconds(&json!("60")).is_err());
+        assert!(seconds(&json!(true)).is_err());
+        assert!(seconds(&json!({"bad": 1})).is_err());
     }
 
     #[test]

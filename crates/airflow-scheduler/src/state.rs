@@ -84,7 +84,7 @@ impl TaskFacts {
             start_from_trigger: flag("start_from_trigger"),
             start_trigger_args: task
                 .get("start_trigger_args")
-                .and_then(crate::start_from_trigger::StartTriggerArgs::from_serialized),
+                .and_then(|v| crate::start_from_trigger::StartTriggerArgs::from_serialized(v).ok().flatten()),
             execution_timeout_secs: task
                 .get("execution_timeout")
                 .and_then(|value| match value {
