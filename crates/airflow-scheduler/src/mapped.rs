@@ -604,13 +604,15 @@ pub async fn expand_placeholder(
     let last: HashMap<i32, i32> = sqlx::query(
         "select region_index, max(try_number) as last \
            from task_instance \
-          where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+          where dag_id = $1 and run_id = $2 and task_id = $3 \
+            and region_id in ($4::uuid, $5::uuid) \
           group by region_index",
     )
     .bind(dag_id)
     .bind(run_id)
     .bind(task_id)
     .bind(&region_id)
+    .bind(airflow_dags::task_scope::SENTINEL.to_string())
     .fetch_all(&mut **tx)
     .await?
     .iter()
@@ -863,13 +865,15 @@ pub async fn revise_map_indexes(
         let last: HashMap<i32, i32> = sqlx::query(
             "select region_index, max(try_number) as last \
                from task_instance \
-              where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+              where dag_id = $1 and run_id = $2 and task_id = $3 \
+                and region_id in ($4::uuid, $5::uuid) \
               group by region_index",
         )
         .bind(dag_id)
         .bind(run_id)
         .bind(task_id)
         .bind(&region_id)
+        .bind(airflow_dags::task_scope::SENTINEL.to_string())
         .fetch_all(&mut **tx)
         .await?
         .iter()
