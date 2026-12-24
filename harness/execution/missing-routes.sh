@@ -31,17 +31,37 @@ hit_once() {
   curl "${args[@]}" "$base$path" > "$out.status"
 }
 
+normalize_json() {
+  python3 -c 'import json,sys
+s=sys.stdin.read()
+try:
+  obj=json.loads(s)
+except Exception:
+  print(s,end="")
+  raise SystemExit
+# normalize ISO datetimes so +00:00 and Z compare equal
+def walk(v):
+  if isinstance(v, dict): return {k: walk(x) for k,x in v.items()}
+  if isinstance(v, list): return [walk(x) for x in v]
+  if isinstance(v, str) and v.endswith("+00:00"):
+    return v[:-6]+"Z"
+  return v
+print(json.dumps(walk(obj), separators=(",",":"), sort_keys=True), end="")'
+}
+
 compare_case() {
   local name="$1" method="$2" path="$3" token="$4" body="${5:-}" ver="${6:-}"
   local t
   t=$(mktemp -d)
   hit_once "$t/ref" "$BASE" "$token" "$method" "$path" "$body" "$ver"
   hit_once "$t/nat" "$NATIVE" "$token" "$method" "$path" "$body" "$ver"
-  local rs ns rb nb
+  local rs ns rb nb rbn nbn
   rs=$(cat "$t/ref.status"); ns=$(cat "$t/nat.status")
   rb=$(cat "$t/ref.body"); nb=$(cat "$t/nat.body")
+  rbn=$(printf '%s' "$rb" | normalize_json || true)
+  nbn=$(printf '%s' "$nb" | normalize_json || true)
   printf 'CASE %s status ref=%s native=%s\n' "$name" "$rs" "$ns"
-  if [ "$rs" != "$ns" ] || [ "$rb" != "$nb" ]; then
+  if [ "$rs" != "$ns" ] || [ "$rbn" != "$nbn" ]; then
     echo "MISMATCH $name" >&2
     echo " ref body: $rb" >&2
     echo " nat body: $nb" >&2
@@ -117,7 +137,8 @@ t=$(mktemp -d)
 hit_once "$t/ref" "$BASE" "$(mint workload "$CT_ORIG")" GET "/execution/connection-tests/$CT_ORIG/connection" ""
 hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT_NATIVE")" GET "/execution/connection-tests/$CT_NATIVE/connection" ""
 echo "CASE ct-get status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
-if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$(cat "$t/ref.body")" != "$(cat "$t/nat.body")" ]; then echo "MISMATCH ct-get" >&2; fail=1; fi
+rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH ct-get" >&2; echo " ref: $(cat "$t/ref.body")" >&2; echo " nat: $(cat "$t/nat.body")" >&2; fail=1; fi
 rm -rf "$t"
 psql_q "select id,state from connection_test_request where id in ('$CT_ORIG','$CT_NATIVE') order by id"
 
@@ -126,7 +147,8 @@ t=$(mktemp -d)
 hit_once "$t/ref" "$BASE" "$(mint workload "$CT_ORIG")" PATCH "/execution/connection-tests/$CT_ORIG" '{"state":"failed","result_message":"nope"}' ""
 hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT_NATIVE")" PATCH "/execution/connection-tests/$CT_NATIVE" '{"state":"failed","result_message":"nope"}' ""
 echo "CASE ct-patch status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
-if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$(cat "$t/ref.body")" != "$(cat "$t/nat.body")" ]; then echo "MISMATCH ct-patch" >&2; fail=1; fi
+rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH ct-patch" >&2; fail=1; fi
 rm -rf "$t"
 psql_q "select id,state,result_message from connection_test_request where id in ('$CT_ORIG','$CT_NATIVE') order by id"
 
@@ -137,7 +159,8 @@ hit_once "$t/natg" "$NATIVE" "$(mint workload "$CT_COMMIT_NATIVE")" GET "/execut
 hit_once "$t/ref" "$BASE" "$(mint workload "$CT_COMMIT_ORIG")" PATCH "/execution/connection-tests/$CT_COMMIT_ORIG" '{"state":"success","result_message":"ok"}' ""
 hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT_COMMIT_NATIVE")" PATCH "/execution/connection-tests/$CT_COMMIT_NATIVE" '{"state":"success","result_message":"ok"}' ""
 echo "CASE ct-commit status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
-if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$(cat "$t/ref.body")" != "$(cat "$t/nat.body")" ]; then echo "MISMATCH ct-commit" >&2; fail=1; fi
+rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH ct-commit" >&2; fail=1; fi
 rm -rf "$t"
 psql_q "select conn_id, conn_type, host, login, schema, port, extra, is_encrypted, is_extra_encrypted from connection where conn_id='conn_commit'"
 
@@ -147,7 +170,8 @@ t=$(mktemp -d)
 hit_once "$t/ref" "$BASE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_orig/clear" ""
 hit_once "$t/nat" "$NATIVE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_native/clear" ""
 echo "CASE clear status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
-if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$(cat "$t/ref.body")" != "$(cat "$t/nat.body")" ]; then echo "MISMATCH clear" >&2; fail=1; fi
+rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH clear" >&2; fail=1; fi
 rm -rf "$t"
 psql_q "select run_id,state,clear_number from dag_run where run_id in ('clear_orig','clear_native') order by run_id"
 psql_q "select run_id,task_id,state,try_number,max_tries from task_instance where dag_id='canary' and run_id in ('clear_orig','clear_native') and working_set order by run_id,task_id"
