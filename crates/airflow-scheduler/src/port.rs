@@ -1054,6 +1054,14 @@ pub(crate) async fn handle_attempt_failure(
 /// a truer message than "unknown".
 fn validate_executors(executors: &[ExecutorName]) -> Result<(), SchedulerError> {
     const SUPPORTED: &str = "CeleryExecutor, LocalExecutor";
+    let has_local = executors
+        .iter()
+        .any(|executor| executor.module_path == LOCAL_EXECUTOR_PATH);
+    if has_local && executors.len() > 1 {
+        return Err(SchedulerError::Config(
+            "mixed executors are not supported yet; configure either LocalExecutor or CeleryExecutor".into(),
+        ));
+    }
     for executor in executors {
         if let Some(team) = executor.team_label() {
             return Err(SchedulerError::Config(format!(
@@ -1258,18 +1266,14 @@ impl Scheduler {
         actions += self.check_awaiting_input_timeouts().await?;
         if let Some(executor) = &self.local_executor {
             executor.ensure_running(self.pool, self.job_id).await?;
-            let results = executor.poll_results();
-            let mut index = 0;
-            while index < results.len() {
-                match crate::local_executor::apply_result(self.pool, self.job_id, &results[index])
-                    .await
-                {
+            executor.poll_ready();
+            while let Some(result) = executor.peek_result() {
+                match crate::local_executor::apply_result(self.pool, self.job_id, &result).await {
                     Ok(()) => {
-                        executor.remove_in_flight(&results[index].external_id);
-                        index += 1;
+                        executor.pop_result();
+                        executor.remove_in_flight(&result.external_id);
                     }
                     Err(err) => {
-                        executor.defer_results(results[index..].to_vec());
                         return Err(err);
                     }
                 }

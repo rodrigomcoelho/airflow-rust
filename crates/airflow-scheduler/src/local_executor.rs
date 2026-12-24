@@ -2,7 +2,7 @@
 //! `airflow-worker --local-executor` supervisor process per scheduler, talking over a
 //! private pipe pair instead of Redis.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +31,7 @@ struct Inner {
     last_spawn: Option<Instant>,
     fatal: bool,
     in_flight: HashMap<String, String>, // external_id -> ti id
-    pending_results: Vec<Outbound>,
+    ready: VecDeque<Outbound>,
 }
 
 struct Running {
@@ -40,6 +40,7 @@ struct Running {
     result_rx: mpsc::Receiver<Outbound>,
     dead: Arc<AtomicBool>,
     _threads: Vec<JoinHandle<()>>,
+    reader_handle: Option<JoinHandle<()>>,
 }
 
 impl LocalExecutorSupervisor {
@@ -52,7 +53,7 @@ impl LocalExecutorSupervisor {
                 last_spawn: None,
                 fatal: false,
                 in_flight: HashMap::new(),
-                pending_results: Vec::new(),
+                ready: VecDeque::new(),
             })),
         };
         // spawn synchronously for the first attempt; death handling is not needed yet
@@ -145,7 +146,8 @@ impl LocalExecutorSupervisor {
             to_child: to_child_tx,
             result_rx: from_child_rx,
             dead,
-            _threads: vec![reader_handle, writer_handle, monitor_handle],
+            _threads: vec![writer_handle, monitor_handle],
+            reader_handle: Some(reader_handle),
         });
         inner.last_spawn = Some(Instant::now());
         if !was_restart {
@@ -184,21 +186,49 @@ impl LocalExecutorSupervisor {
         };
 
         if let Some(running) = dead_running {
+            // Wait for the reader to finish (EOF) before deciding which attempts have no result.
+            if let Some(handle) = running.reader_handle {
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = handle.join();
+                    let _ = tx.send(());
+                });
+                let _ = rx.recv_timeout(Duration::from_secs(2));
+            }
+            // End the process group so no task survives.
+            kill_group(running.pgid, "-KILL");
             // Drain whatever results arrived before death.
             let mut drained = Vec::new();
             while let Ok(result) = running.result_rx.try_recv() {
                 drained.push(result);
             }
-            let in_flight = {
+            let mut in_flight = {
                 let mut inner = self
                     .inner
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 std::mem::take(&mut inner.in_flight)
             };
-            // Apply drained results first.
             for result in &drained {
-                let _ = crate::local_executor::apply_result(pool, job_id, result).await;
+                in_flight.remove(&result.external_id);
+            }
+            let mut drain_error = None;
+            for result in &drained {
+                if let Err(err) = crate::local_executor::apply_result(pool, job_id, result).await {
+                    drain_error = Some(err);
+                    break;
+                }
+                self.remove_in_flight(&result.external_id);
+            }
+            if let Some(err) = drain_error {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for (external_id, ti_id) in &in_flight {
+                    inner.in_flight.insert(external_id.clone(), ti_id.clone());
+                }
+                return Err(err);
             }
             // Then fail the rest at once.
             for (external_id, ti_id) in &in_flight {
@@ -302,18 +332,43 @@ impl LocalExecutorSupervisor {
 
     // Running is not Clone; store Arc? We used inner.running.clone() but Running not Clone.
     // Fix: avoid clone by not holding running outside lock. We'll adjust below.
-    pub fn poll_results(&self) -> Vec<Outbound> {
+    pub fn poll_ready(&self) {
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut results = std::mem::take(&mut inner.pending_results);
+        let mut drained = Vec::new();
         if let Some(running) = &inner.running {
             while let Ok(result) = running.result_rx.try_recv() {
-                results.push(result);
+                drained.push(result);
             }
         }
-        results
+        inner.ready.extend(drained);
+    }
+
+    pub fn peek_result(&self) -> Option<Outbound> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.ready.front().cloned()
+    }
+
+    pub fn pop_result(&self) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.ready.pop_front();
+    }
+
+    pub fn poll_results(&self) -> Vec<Outbound> {
+        self.poll_ready();
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.ready.iter().cloned().collect()
     }
 
     pub fn defer_results(&self, results: Vec<Outbound>) {
@@ -321,10 +376,9 @@ impl LocalExecutorSupervisor {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // prepend
-        let mut combined = results;
-        combined.append(&mut inner.pending_results);
-        inner.pending_results = combined;
+        for result in results.into_iter().rev() {
+            inner.ready.push_front(result);
+        }
     }
 
     pub fn remove_in_flight(&self, external_id: &str) {
@@ -367,6 +421,42 @@ impl LocalExecutorSupervisor {
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
+            }
+            // Drain any deferred results and fail remaining in-flight attempts.
+            self.poll_ready();
+            while let Some(result) = self.peek_result() {
+                let _ = crate::local_executor::apply_result(pool, job_id, &result).await;
+                self.pop_result();
+                self.remove_in_flight(&result.external_id);
+            }
+            let remaining: Vec<(String, String)> = {
+                let inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner
+                    .in_flight
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            };
+            for (external_id, ti_id) in &remaining {
+                let guard = crate::port::FailureGuard {
+                    external_executor_id: external_id,
+                    queued_by_job_id: job_id,
+                    reject_resumed_success: false,
+                    log_event: None,
+                };
+                let _ = crate::port::handle_attempt_failure(
+                    pool,
+                    ti_id,
+                    &["queued", "running"],
+                    "local executor scheduler shutdown",
+                    None,
+                    Some(guard),
+                )
+                .await;
+                self.remove_in_flight(external_id);
             }
             // kill group if still alive
             if !running.dead.load(Ordering::SeqCst) {
