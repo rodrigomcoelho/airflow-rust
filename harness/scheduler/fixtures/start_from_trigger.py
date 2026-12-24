@@ -108,6 +108,9 @@ class MappedStartOperator(StartOperator):
 
 
 class TimeoutStartOperator(StartOperator):
+    # execution_timeout is smaller than the trigger timeout: the stored trigger_timeout must
+    # be capped by it (min of the two).
+    execution_timeout = timedelta(seconds=30)
     start_trigger_args = StartTriggerArgs(
         trigger_cls="start_from_trigger.ValueTrigger",
         trigger_kwargs={"value": "timeout", "sleep": 3600, "name": "timeout"},
