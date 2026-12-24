@@ -1996,6 +1996,7 @@ impl DagProcessor {
     async fn scan_python_bundle(
         &mut self,
         spec: &BundleSpec,
+        bundle_path: &str,
         local_root: &Path,
     ) -> Result<Vec<DiscoveredFile>, String> {
         let refresh_secs = self.config.refresh_interval.max(0.1);
@@ -2009,7 +2010,10 @@ impl DagProcessor {
             .get(&spec.name)
             .is_none_or(|listing| listing.fetched_at.elapsed().as_secs_f64() >= refresh_secs);
         if cached_due {
-            let root = local_root.to_string_lossy().to_string();
+            // The child may see the bundle under a different path than this process (for example
+            // a bind-mounted or mapped root), so it receives the child-side root (bundle_path)
+            // rather than the host-mapped one (local_root) that stat_listed uses here.
+            let root = bundle_path.to_string();
             let (mode, request) = if spec.custom_importers {
                 (
                     "list_definitions",
@@ -2081,7 +2085,9 @@ impl DagProcessor {
     ) -> Result<Vec<DiscoveredFile>, String> {
         let local_root = self.config.local_root(bundle_path);
         if spec.custom_importers || self.config.custom_might_contain_dag {
-            return self.scan_python_bundle(spec, &local_root).await;
+            return self
+                .scan_python_bundle(spec, bundle_path, &local_root)
+                .await;
         }
         let root_text = local_root.to_string_lossy().to_string();
         if self.inventory_roots.get(&spec.name).map(String::as_str) != Some(root_text.as_str()) {
@@ -3315,6 +3321,16 @@ while IFS= read -r line; do
 done
 "#;
 
+    const CAPTURE_WORKER: &str = r#"#!/bin/sh
+capture="$1"
+printf '{"ok":true,"ready":true}\n'
+while IFS= read -r line; do
+  root=$(printf '%s\n' "$line" | sed -n 's/.*"root":"\([^"]*\)".*/\1/p')
+  printf '%s\n' "$root" >> "$capture"
+  printf '{"ok":true,"result":[{"file":"a.py","definitions":["a.py"]}]}\n'
+done
+"#;
+
     fn stream_config(root: &Path, slots: usize) -> Config {
         let script = root.join("stream-worker.sh");
         std::fs::write(&script, STREAM_WORKER).expect("fake stream worker");
@@ -3363,6 +3379,63 @@ done
             listener: None,
             write_retries: WriteRetries::default(),
             bundles,
+        }
+    }
+
+    #[tokio::test]
+    async fn scan_python_bundle_sends_the_container_root_to_the_child() {
+        let root = scratch("scan-python-root");
+        let capture = root.join("capture.txt");
+        let host_root = root.join("host");
+        std::fs::create_dir_all(&host_root).unwrap();
+        std::fs::write(host_root.join("a.py"), "from airflow import DAG\n").unwrap();
+        let script = root.join("capture-worker.sh");
+        std::fs::write(&script, CAPTURE_WORKER).unwrap();
+        let mut cfg = config(
+            vec![
+                "sh".to_string(),
+                script.to_string_lossy().to_string(),
+                capture.to_string_lossy().to_string(),
+            ],
+            5.0,
+        );
+        cfg.custom_might_contain_dag = true;
+        cfg.bundle_root_map = vec![(
+            "/container/root".to_string(),
+            host_root.to_string_lossy().to_string(),
+        )];
+        let mut processor = parse_processor_with(cfg);
+        // One call with custom importers (list_definitions mode) ...
+        let mut spec = airflow_bundle::BundleSpec {
+            name: "b1".to_string(),
+            classpath: "x".to_string(),
+            kwargs: json!({}),
+            path: "/container/root".to_string(),
+            custom_importers: true,
+            refresh_interval: None,
+            supports_versioning: false,
+        };
+        let files = processor
+            .scan_python_bundle(&spec, "/container/root", &host_root)
+            .await
+            .expect("listing");
+        assert_eq!(files.len(), 1);
+        // ... and one without (discover / might_contain_dag mode).
+        spec.name = "b2".to_string();
+        spec.custom_importers = false;
+        let files = processor
+            .scan_python_bundle(&spec, "/container/root", &host_root)
+            .await
+            .expect("listing");
+        assert_eq!(files.len(), 1);
+        let captured = std::fs::read_to_string(&capture).expect("capture");
+        let lines: Vec<&str> = captured.lines().collect();
+        assert_eq!(lines.len(), 2, "both modes must ask the child: {captured}");
+        for line in lines {
+            assert_eq!(
+                line, "/container/root",
+                "the child must receive the container-side root, not the host-mapped one"
+            );
         }
     }
 
