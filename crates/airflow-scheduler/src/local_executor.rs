@@ -3,7 +3,7 @@
 //! private pipe pair instead of Redis.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -171,45 +171,16 @@ impl Drop for LocalExecutorSupervisor {
 
 fn spawn(parallelism: i64) -> Result<Running, SchedulerError> {
     let worker_bin = worker_binary();
-    let mut command = Command::new(&worker_bin);
-    command
-        .arg("--local-executor")
-        .arg("--slots")
-        .arg(parallelism.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-        #[cfg(target_os = "linux")]
-        unsafe {
-            command.pre_exec(|| {
-                extern "C" {
-                    fn prctl(option: std::ffi::c_int, arg2: std::ffi::c_ulong) -> std::ffi::c_int;
-                }
-                const PR_SET_PDEATHSIG: std::ffi::c_int = 1;
-                prctl(PR_SET_PDEATHSIG, libc_sigterm());
-                Ok(())
-            });
-        }
-    }
-    let mut child = command.spawn().map_err(|err| {
-        SchedulerError::Config(format!(
-            "cannot start the local executor supervisor ({worker_bin}): {err}"
-        ))
-    })?;
-    let pid = child.id() as i32;
-    let pgid = pid;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| SchedulerError::Config("local executor supervisor has no stdin".into()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| SchedulerError::Config("local executor supervisor has no stdout".into()))?;
+    let spawned =
+        airflow_worker::sys::spawn_local_supervisor(&worker_bin, parallelism).map_err(|err| {
+            SchedulerError::Config(format!(
+                "cannot start the local executor supervisor ({worker_bin}): {err}"
+            ))
+        })?;
+    let pgid = spawned.pgid;
+    let child = spawned.child;
+    let stdin = spawned.stdin;
+    let stdout = spawned.stdout;
 
     let (to_child_tx, to_child_rx) = mpsc::sync_channel::<String>(QUEUE_CAPACITY);
     let (from_child_tx, from_child_rx) = mpsc::channel();
@@ -285,11 +256,6 @@ fn kill_group(pgid: i32, signal: &str) {
         .arg(signal)
         .arg(format!("-{pgid}"))
         .status();
-}
-
-#[cfg(target_os = "linux")]
-fn libc_sigterm() -> std::ffi::c_ulong {
-    15
 }
 
 pub async fn apply_result(

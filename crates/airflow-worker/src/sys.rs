@@ -497,3 +497,57 @@ pub fn install_shutdown_signal_pipe() -> io::Result<OwnedFd> {
     }
     Ok(read_end)
 }
+
+/// Spawn the local-executor supervisor process with a private pipe pair and a process group,
+/// setting the parent-death signal on Linux so it cannot outlive this process.
+pub fn spawn_local_supervisor(
+    worker_bin: &str,
+    parallelism: i64,
+) -> std::io::Result<SpawnedLocalSupervisor> {
+    let mut command = std::process::Command::new(worker_bin);
+    command
+        .arg("--local-executor")
+        .arg("--slots")
+        .arg(parallelism.to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+        #[cfg(target_os = "linux")]
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = command.spawn()?;
+    let pgid = child.id() as i32;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("local executor supervisor has no stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("local executor supervisor has no stdout"))?;
+    Ok(SpawnedLocalSupervisor {
+        pgid,
+        stdin,
+        stdout,
+        child,
+    })
+}
+
+#[derive(Debug)]
+pub struct SpawnedLocalSupervisor {
+    pub pgid: i32,
+    pub stdin: std::process::ChildStdin,
+    pub stdout: std::process::ChildStdout,
+    pub child: std::process::Child,
+}
