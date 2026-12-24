@@ -37,6 +37,7 @@ pub struct TaskFacts {
     pub ignore_first_depends_on_past: bool,
     pub trigger_rule: TriggerRule,
     pub retry_delay_secs: f64,
+    pub retries: i32,
     pub max_active_tis_per_dag: Option<i64>,
     pub max_active_tis_per_dagrun: Option<i64>,
     /// Effective task start date (Dag fallback included), used by `PrevDagrunDep`.
@@ -104,6 +105,11 @@ impl TaskFacts {
             retry_delay_secs: settings
                 .map(|settings| settings.retry_delay)
                 .unwrap_or(300.0),
+            retries: task
+                .get("retries")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .max(0.0) as i32,
             max_active_tis_per_dag: task.get("max_active_tis_per_dag").and_then(Value::as_i64),
             max_active_tis_per_dagrun: task
                 .get("max_active_tis_per_dagrun")

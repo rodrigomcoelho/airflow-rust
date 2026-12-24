@@ -1228,6 +1228,7 @@ impl Scheduler {
                                         run_id,
                                         task_id,
                                         id,
+                                        task.retries,
                                         mapped_pass,
                                     )
                                     .await?;
@@ -1663,6 +1664,19 @@ async fn write_ready(
         }
     };
     Ok(affected)
+}
+
+#[cfg(test)]
+impl Scheduler {
+    async fn get_ready_for_test(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+        run_id: &str,
+        facts: &crate::state::DagFacts,
+    ) -> Result<ReadyOutcome, SchedulerError> {
+        self.get_ready(tx, dag_id, run_id, facts).await
+    }
 }
 
 #[cfg(test)]
@@ -2597,5 +2611,144 @@ mod tests {
             started.elapsed()
         );
         tx.rollback().await.expect("rollback");
+    }
+
+    /// Two mapped tasks in the same nil region: revising one must not remove the other's indexes.
+    /// Runs the real scheduling pass (so it exercises the (task, region) dedup key in get_ready).
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn two_mapped_tasks_in_one_region_revise_independently() {
+        use airflow_db::scratch::ScratchDatabase;
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = ScratchDatabase::migrated(&dsn).await;
+        let pool: &'static sqlx::PgPool = Box::leak(Box::new(scratch.pool().clone()));
+        let scheduler = crate::port::Scheduler::for_test(pool);
+
+        let dag_id = "revise_region";
+        let run_id = "run1";
+        let version = "00000000-0000-0000-0000-0000000000f1";
+        let nil = airflow_dags::task_scope::SENTINEL.to_string();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, fail_fast)
+            values ('{dag_id}', false, false, 'dags-folder', '/opt/airflow/dags/r.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false, false);
+            insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version, created_at, last_updated)
+            values ('{version}'::uuid, 1, '{dag_id}', 'dags-folder', 'v1', now(), now());
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date, conf, created_dag_version_id, bundle_version)
+            values (nextval('dag_run_id_seq'), '{dag_id}', '{run_id}', 'manual', now(), 'running',
+                    '2026-12-01T00:00:00Z', '{{}}'::jsonb, '{version}'::uuid, 'v1');
+            "#
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+
+        for (task, prefix) in [("a", "1"), ("b", "2")] {
+            for i in 0..4 {
+                sqlx::query(
+                    r#"
+                    insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                               pool_slots, state, working_set, hostname, region_id, region_index)
+                    values ($1::uuid, $2, $3, $4, 0, 0, 'default_pool', 1, null, true, '', $5::uuid, $6)
+                    "#,
+                )
+                .bind(format!("00000000-0000-0000-000{prefix}-0000000000{i:02}"))
+                .bind(task)
+                .bind(dag_id)
+                .bind(run_id)
+                .bind(&nil)
+                .bind(i)
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        }
+
+        let mut facts = crate::state::DagFacts::default();
+        for (task, len) in [("a", 3usize), ("b", 4usize)] {
+            facts.order.push(task.to_string());
+            facts.upstream.insert(task.to_string(), vec![]);
+            facts.tasks.insert(
+                task.to_string(),
+                TaskFacts {
+                    task_id: task.to_string(),
+                    task_type: "EmptyOperator".to_string(),
+                    upstream: vec![],
+                    downstream: vec![],
+                    is_setup: false,
+                    is_teardown: false,
+                    on_failure_fail_dagrun: false,
+                    can_skip_downstream: false,
+                    start_from_trigger: false,
+                    is_mapped: true,
+                    is_empty: false,
+                    has_execute_callback: false,
+                    has_success_callback: false,
+                    has_inlets: false,
+                    has_outlets: false,
+                    depends_on_past: false,
+                    wait_for_downstream: false,
+                    ignore_first_depends_on_past: false,
+                    trigger_rule: airflow_readiness::TriggerRule::AllSuccess,
+                    retry_delay_secs: 0.0,
+                    retries: 0,
+                    max_active_tis_per_dag: None,
+                    max_active_tis_per_dagrun: None,
+                    start_date: None,
+                },
+            );
+            facts.leaves.insert(task.to_string());
+            facts.mapped.insert(
+                task.to_string(),
+                crate::mapped::MappedFacts {
+                    expand_input: Some(json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {
+                            "x": {"__type": "list", "__var": (0..len).collect::<Vec<_>>()}
+                        }}
+                    })),
+                    groups: vec![],
+                    in_loop: false,
+                },
+            );
+        }
+
+        let mut tx = pool.begin().await.unwrap();
+        let outcome = scheduler
+            .get_ready_for_test(&mut tx, dag_id, run_id, &facts)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let rows: Vec<(String, i32, Option<String>)> = sqlx::query_as(
+            "select task_id, region_index, state from task_instance \
+              where dag_id = $1 and run_id = $2 and working_set order by task_id, region_index",
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        let a3 = rows.iter().find(|(t, i, _)| t == "a" && *i == 3).unwrap();
+        let b3 = rows.iter().find(|(t, i, _)| t == "b" && *i == 3).unwrap();
+        assert_eq!(a3.2.as_deref(), Some("removed"));
+        assert_ne!(b3.2.as_deref(), Some("removed"));
+        // A's removed index must not be scheduled; B's index 3 must be scheduled.
+        assert!(
+            !outcome
+                .ready
+                .iter()
+                .any(|r| r.task_id == "a" && r.id == "00000000-0000-0000-0001-000000000003")
+        );
+        assert!(
+            outcome
+                .ready
+                .iter()
+                .any(|r| r.task_id == "b" && r.id == "00000000-0000-0000-0002-000000000003")
+        );
     }
 }
