@@ -330,7 +330,8 @@ pub async fn run_task_instance(
            set state = 'running', hostname = $2, unixname = $3, pid = $4,
                start_date = case when $5 then start_date else $6::timestamptz end,
                end_date = null, last_heartbeat_at = now(),
-               retry_delay_override = null, retry_at = null, retry_reason = null
+               retry_delay_override = null, retry_at = null, retry_reason = null,
+               updated_at = now()
          where id = $1
         "#,
     )
@@ -857,7 +858,8 @@ pub async fn update_state(
                                set state = 'failed', end_date = clock_timestamp(),
                                    duration = case when start_date is not null
                                                    then extract(epoch from (clock_timestamp() - start_date))
-                                                   else duration end
+                                                   else duration end,
+                                   updated_at = now()
                              where id = $1
                             "#,
                         )
@@ -910,7 +912,7 @@ pub async fn update_state(
                     r#"
                     update task_instance
                        set state = 'scheduled', trigger_id = null, next_method = $2,
-                           next_kwargs = $3, scheduled_dttm = now()
+                           next_kwargs = $3, scheduled_dttm = now(), updated_at = now()
                      where id = $1
                     "#,
                 )
@@ -926,7 +928,8 @@ pub async fn update_state(
                        set state = 'awaiting_input', trigger_id = null,
                            next_method = $2, next_kwargs = $3,
                            trigger_timeout = case when $4::double precision is null then null
-                                                  else now() + make_interval(secs => $4) end
+                                                  else now() + make_interval(secs => $4) end,
+                           updated_at = now()
                      where id = $1
                     "#,
                 )
@@ -970,7 +973,7 @@ pub async fn update_state(
                        duration = case when start_date is not null
                                        then extract(epoch from ($2::timestamptz - start_date))
                                        else duration end,
-                       next_method = null, next_kwargs = 'null'::jsonb
+                       next_method = null, next_kwargs = 'null'::jsonb, updated_at = now()
                  where id = $1
                 "#,
             )
@@ -1018,7 +1021,8 @@ pub async fn update_state(
                    set state = 'deferred', trigger_id = $2, next_method = $3,
                        next_kwargs = $4,
                        trigger_timeout = case when $5::double precision is null then null
-                                              else now() + make_interval(secs => $5) end
+                                              else now() + make_interval(secs => $5) end,
+                       updated_at = now()
                  where id = $1
                 "#,
             )
@@ -1226,7 +1230,7 @@ pub async fn successor(
                end_date = coalesce(end_date, now()),
                duration = coalesce(duration, case when start_date is not null
                                  then extract(epoch from (now() - start_date)) end),
-               trigger_id = null
+               trigger_id = null, updated_at = now()
          where id = $1
         "#,
     )
@@ -1547,7 +1551,8 @@ async fn acknowledge_server_terminated(
                    set end_date = $2,
                        duration = case when start_date is not null
                                        then extract(epoch from ($2::timestamptz - start_date))
-                                       end
+                                       end,
+                       updated_at = now()
                  where id = $1
                 "#,
             )
@@ -1621,7 +1626,8 @@ pub async fn restart_successor(
         r#"
         update task_instance
            set state = null, retry_at = null, next_method = null, next_kwargs = null,
-               max_tries = $2, dag_version_id = coalesce($3::uuid, dag_version_id)
+               max_tries = $2, dag_version_id = coalesce($3::uuid, dag_version_id),
+               updated_at = now()
          where id = $1::uuid
         "#,
     )
@@ -1746,7 +1752,7 @@ pub async fn heartbeat(
     })?;
     // The reference's fast path is an ORM update, so the attempt filter applies to it too.
     let updated = sqlx::query(
-        "update task_instance set last_heartbeat_at = now() where id = $1 and working_set and state = 'running' and hostname = $2 and pid = $3",
+        "update task_instance set last_heartbeat_at = now(), updated_at = now() where id = $1 and working_set and state = 'running' and hostname = $2 and pid = $3",
     )
     .bind(ti_id)
     .bind(hostname)

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from airflow.sdk import DAG, task, task_group
+from airflow.sdk import DAG, get_current_context, task, task_group
 from airflow.sdk.exceptions import AirflowSkipException
 
 DEFAULTS = {
@@ -379,3 +379,126 @@ with DAG(dag_id="mapped_summary_runtime_probe", **DEFAULTS) as summary_runtime_d
         second(first(number), skipped)
 
     group.expand(number=source())
+
+# A short circuit inside a mapped group decides per index: index 1 skips its own tasks,
+# including the downstream one it does not directly precede.
+with DAG(dag_id="mapped_branch_probe", **DEFAULTS) as branch_dag:
+
+    @task_group
+    def group(number):
+        @task.short_circuit
+        def gate(number):
+            return number == 1
+
+        @task
+        def first(number):
+            return number
+
+        @task
+        def second(number):
+            return number
+
+        after_gate = first(number)
+        gate(number) >> after_gate
+        second(after_gate)
+
+    group.expand(number=[1, 2])
+
+# A real branch inside a mapped group: each index follows its own side.
+with DAG(dag_id="mapped_real_branch_probe", **DEFAULTS) as real_branch_dag:
+
+    @task_group
+    def group(number):
+        @task.branch
+        def gate(number):
+            # Inside a group the branch returns the fully qualified task ids.
+            return "group.left" if number == 1 else "group.right"
+
+        @task
+        def left(number):
+            return number
+
+        @task
+        def right(number):
+            return number
+
+        gate(number) >> [left(number), right(number)]
+
+    group.expand(number=[1, 2])
+
+# A branch outside the group whose direct child is inside it: the unmapped decision
+# is read at index -1 for every expanded instance.
+with DAG(dag_id="mapped_outside_branch_probe", **DEFAULTS) as outside_branch_dag:
+
+    @task.branch
+    def gate():
+        return "elsewhere"
+
+    @task_group
+    def group(number):
+        @task
+        def inside(number):
+            return number
+
+        inside(number)
+
+    @task
+    def elsewhere():
+        return "elsewhere"
+
+    gate() >> [group.expand(number=[1, 2]), elsewhere()]
+
+# A gate that runs again with the other answer: the first try leaves a stale
+# decision and fails, so the retried instance is not finished yet.
+with DAG(dag_id="mapped_stale_branch_probe", **DEFAULTS) as stale_branch_dag:
+
+    @task_group
+    def group(number):
+        @task.branch(retries=1, retry_delay=timedelta(seconds=60))
+        def gate(number):
+            ti = get_current_context()["ti"]
+            if ti.try_number == 1:
+                ti.xcom_push(
+                    key="skipmixin_key",
+                    value={"followed": ["group.left"], "skipped": ["group.right"]},
+                )
+                raise ValueError("the first try leaves a stale decision")
+            return "group.right"
+
+        @task
+        def left(number):
+            return number
+
+        @task
+        def right(number):
+            return number
+
+        gate(number) >> [left(number), right(number)]
+
+    group.expand(number=[1])
+
+# A branch in an inner mapped group (2 x 2): each expand input resolves its own field from
+# the flat index (index % length), so neighbours in one outer group decide differently.
+with DAG(dag_id="mapped_nested_branch_probe", **DEFAULTS) as nested_branch_dag:
+
+    @task_group
+    def outer(n):
+        @task_group
+        def inner(m):
+            @task.branch
+            def gate(n, m):
+                return "outer.inner.left" if n == 1 else "outer.inner.right"
+
+            @task
+            def left(n, m):
+                return n * 10 + m
+
+            @task
+            def right(n, m):
+                return n * 10 + m
+
+            gate(n, m) >> [left(n, m), right(n, m)]
+
+        inner.expand(m=[0, 1])
+
+    outer.expand(n=[0, 1])

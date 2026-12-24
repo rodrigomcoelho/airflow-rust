@@ -107,6 +107,11 @@ mutation_hook_ab() {
     sh harness/api/mutation-hook.sh --rust > /tmp/suite-mutation-hook-rust.txt &&
     diff -q /tmp/suite-mutation-hook-original.txt /tmp/suite-mutation-hook-rust.txt
 }
+updated_at_ab() {
+  sh harness/api/updated-at.sh original > /tmp/suite-updated-at-original.txt &&
+    sh harness/api/updated-at.sh --rust > /tmp/suite-updated-at-rust.txt &&
+    diff -q /tmp/suite-updated-at-original.txt /tmp/suite-updated-at-rust.txt
+}
 permissions_ab() {
   sh harness/api/permissions.sh original > /tmp/suite-permissions-original.txt &&
     sh harness/api/permissions.sh --rust > /tmp/suite-permissions-rust.txt &&
@@ -282,6 +287,12 @@ heartbeat_ab() {
     sh harness/scheduler/heartbeat.sh --rust >/dev/null 2>&1 &&
     diff -q /tmp/heartbeat-original.txt /tmp/heartbeat---rust.txt
 }
+executors_ab() {
+  sh harness/scheduler/executors.sh original > /tmp/suite-executors-original.txt &&
+    sh harness/scheduler/executors.sh --rust > /tmp/suite-executors-rust.txt &&
+    diff -q /tmp/suite-executors-original.txt /tmp/suite-executors-rust.txt &&
+    sh harness/scheduler/executor-refusal.sh
+}
 task_instance_dry_run_ab() {
   sh harness/api/task-instance-dry-run.sh original > /tmp/suite-task-instance-dry-run-original.txt &&
     sh harness/api/task-instance-dry-run.sh --rust > /tmp/suite-task-instance-dry-run-rust.txt &&
@@ -421,6 +432,7 @@ step "api/list-filters" list_filters_ab
 step "api/run-delete" run_delete_ab
 step "api/mapped-creation" mapped_creation_ab
 step "api/mutation-hook" mutation_hook_ab
+step "api/updated-at" updated_at_ab
 step "api/permissions" permissions_ab
 step "api/warnings" warnings_ab
 step "api/favorites" favorites_ab
@@ -457,6 +469,7 @@ step "worker/executor_events" sh harness/worker/executor_events.sh
 step "worker/warm_shutdown" sh harness/worker/warm_shutdown.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
+step "scheduler/config-options" sh harness/scheduler/config-options.sh
 step "scheduler/auto-pause" sh harness/scheduler/auto-pause.sh
 step "scheduler/dag-changed" sh harness/scheduler/dag-changed.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
@@ -464,6 +477,7 @@ step "scheduler/task-limits" sh harness/scheduler/task-limits.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
+step "scheduler/executors" executors_ab
 step "scheduler/reschedule" reschedule_ab
 step "scheduler/asset-runs" sh harness/scheduler/asset-runs.sh
 step "triggerer/deadline-callback" sh scripts/deadline_trigger_probe.sh

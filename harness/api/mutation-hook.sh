@@ -48,6 +48,8 @@ trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE up -d >/dev/null 2>&1
+# create hook_pool so BashOperator tasks can run
+$COMPOSE exec -T postgres psql -U airflow -d airflow -c "insert into slot_pool (pool_name, slots, description) values ('hook_pool', 128, 'hook pool') on conflict do nothing"
 API_CTR=$($COMPOSE ps -q airflow-apiserver)
 DAGS_DIR=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/airflow/dags"}}{{.Source}}{{end}}{{end}}' "$API_CTR")
 CONFIG_DIR=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/airflow/config"}}{{.Source}}{{end}}{{end}}' "$API_CTR")

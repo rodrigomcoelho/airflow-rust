@@ -284,9 +284,11 @@ def build_ti(task, item, active):
     return ti
 
 
-def apply_row(ti, row):
+def apply_row(ti, row, include_refreshed=False):
     for column in COLUMNS:
-        if column in TASK_REFRESHED or column not in row:
+        if column not in row:
+            continue
+        if column in TASK_REFRESHED and not include_refreshed:
             continue
         setattr(ti, column, decode(column, row[column]))
 
@@ -375,7 +377,7 @@ def mutate(request):
         baseline = build_ti(task, item, active=False)
         baseline.dag_run = run
         if mode == "refresh":
-            apply_row(baseline, row)
+            apply_row(baseline, row, include_refreshed=True)
         # Before the hook: it may mutate values shared with the baseline in place.
         before = snapshot(baseline)
         final = build_ti(task, item, active=mode in ("create", "mapped"))
@@ -413,8 +415,6 @@ def main():
         emit({"ok": False, "error": {"type": type(error).__name__, "message": str(error)}})
         raise
     emit({"ok": True, "hook": enabled})
-    if not enabled:
-        return
     for line in sys.stdin:
         line = line.strip()
         if not line:
