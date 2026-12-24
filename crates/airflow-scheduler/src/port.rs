@@ -58,6 +58,95 @@ pub(crate) fn ti_json(row: &sqlx::postgres::PgRow) -> Value {
     })
 }
 
+/// The workload `log_path` (`executors/workloads/task.py:111-119`): `[logging] log_filename_template`
+/// rendered for this try with the same renderer the API log reader uses. A template that cannot be
+/// rendered falls back to the built-in path with a visible warning.
+pub(crate) fn workload_log_path(row: &sqlx::postgres::PgRow) -> Result<String, sqlx::Error> {
+    let dag_id: String = row.get("dag_id");
+    let run_id: String = row.get("run_id");
+    let task_id: String = row.get("task_id");
+    let try_number: i32 = row.get("try_number");
+    // `task_instance.region_index` is `map_index`; -1 when the task is not mapped.
+    let map_index: i32 = row.get("region_index");
+    let built_in =
+        || format!("dag_id={dag_id}/run_id={run_id}/task_id={task_id}/attempt={try_number}.log");
+    let template = row
+        .try_get::<Option<String>, _>("log_template")?
+        .or_else(|| airflow_config::get("logging", "log_filename_template"))
+        .unwrap_or_default()
+        .replace("%%", "%");
+    if template.trim().is_empty() {
+        return Ok(built_in());
+    }
+    let ti = json!({
+        "dag_id": &dag_id,
+        "run_id": &run_id,
+        "task_id": &task_id,
+        "try_number": try_number,
+        "map_index": map_index,
+        "region_index": map_index,
+        "hostname": row.try_get::<Option<String>, _>("hostname")?,
+        "queue": row.try_get::<Option<String>, _>("queue")?,
+        "pool": row.try_get::<String, _>("pool")?,
+        "pool_slots": row.try_get::<Option<i32>, _>("pool_slots")?,
+        "priority_weight": row.try_get::<Option<i32>, _>("priority_weight")?,
+        "dag_version_id": row.try_get::<Option<String>, _>("dag_version_id")?,
+    });
+    // `prepare_task_log_contexts` (`task_log_address.py:257-262`): a run without a logical date
+    // renders its `run_after` as `ts`, and a null interval bound renders empty.
+    let timestamp = |column: &str| -> Result<String, sqlx::Error> {
+        let value = row.try_get::<Option<DateTime<Utc>>, _>(column)?;
+        Ok(value
+            .map(airflow_dags::dags_write::python_isoformat)
+            .unwrap_or_default())
+    };
+    let logical_date = match row.try_get::<Option<DateTime<Utc>>, _>("logical_date")? {
+        Some(value) => airflow_dags::dags_write::python_isoformat(value),
+        None => timestamp("run_after")?,
+    };
+    let context = airflow_dags::log_template::Context {
+        ti: &ti,
+        dag_id: &dag_id,
+        task_id: &task_id,
+        run_id: &run_id,
+        try_number,
+        map_index,
+        logical_date,
+        data_interval_start: timestamp("data_interval_start")?,
+        data_interval_end: timestamp("data_interval_end")?,
+        // shortcut: loop-region position is not resolved here; upgrade with the shared
+        // task-coordinate address when the scheduler has the region rows.
+        log_position: "",
+    };
+    Ok(
+        match airflow_dags::log_template::render(&template, &context) {
+            Ok(path) if !path.is_empty() => path,
+            Ok(_) => built_in(),
+            Err(err) => {
+                warn_unrenderable_template(&template, &err);
+                built_in()
+            }
+        },
+    )
+}
+
+/// One warning per distinct template, not one per task.
+fn warn_unrenderable_template(template: &str, err: &str) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let mut warned = WARNED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if warned.insert(template.to_string()) {
+        eprintln!(
+            "airflow-scheduler: cannot render [logging] log_filename_template {template:?}: \
+             {err}; using the built-in task log path"
+        );
+    }
+}
+
 /// The Execution API `DagRun` the callback contexts carry (`taskinstance.py:376-405`).
 pub(crate) fn run_json(row: &sqlx::postgres::PgRow, dag_id: &str, run_id: &str) -> Value {
     json!({
@@ -193,7 +282,7 @@ pub struct SchedulerConfig {
 }
 
 impl SchedulerConfig {
-    pub fn from_config() -> Self {
+    pub fn from_config() -> Result<Self, String> {
         let number = |section: &str, key: &str, fallback: f64| {
             airflow_config::get(section, key)
                 .and_then(|value| value.trim().parse::<f64>().ok())
@@ -201,24 +290,31 @@ impl SchedulerConfig {
                 .unwrap_or(fallback)
         };
         // Limits where 0 is meaningful: `[scheduler] max_tis_per_query = 0` means the free
-        // slots (`SJR:1347-1352`), and `core.parallelism` is validated at start.
-        let count = |section: &str, key: &str, fallback: i64| {
-            airflow_config::get(section, key)
-                .and_then(|value| value.trim().parse::<i64>().ok())
-                .unwrap_or(fallback)
+        // slots (`SJR:1347-1352`), and `core.parallelism` is validated at start. A value that
+        // is set but not an integer is refused: silently using the default hides it.
+        let count = |section: &str, key: &str, fallback: i64| -> Result<i64, String> {
+            match airflow_config::get(section, key) {
+                None => Ok(fallback),
+                Some(value) => value
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| format!("[{section}] {key} is not an integer: {value:?}")),
+            }
         };
-        SchedulerConfig {
+        Ok(SchedulerConfig {
             num_runs: airflow_config::get("scheduler", "num_runs")
                 .and_then(|value| value.trim().parse::<i64>().ok())
                 .unwrap_or(-1),
             only_idle: airflow_config::get("scheduler", "only_idle")
                 .and_then(|value| airflow_config::parse_bool(&value))
                 .unwrap_or(false),
-            redis_url: std::env::var("RUST_SCHEDULER_REDIS_URL")
-                .unwrap_or_else(|_| "redis://localhost:16379/0".to_string()),
+            redis_url: airflow_config::celery_broker_url(
+                "RUST_SCHEDULER_REDIS_URL",
+                "redis://localhost:16379/0",
+            )?,
             heartbeat_secs: number("scheduler", "scheduler_heartbeat_sec", 5.0),
             idle_sleep_secs: number("scheduler", "scheduler_idle_sleep_time", 1.0),
-            parallel_slots: count("core", "parallelism", 32),
+            parallel_slots: count("core", "parallelism", 32)?,
             max_dagruns_per_loop: number("scheduler", "max_dagruns_to_create_per_loop", 10.0)
                 as i64,
             max_dagruns_per_loop_to_schedule: number(
@@ -226,7 +322,7 @@ impl SchedulerConfig {
                 "max_dagruns_per_loop_to_schedule",
                 20.0,
             ) as i64,
-            max_tis_per_query: count("scheduler", "max_tis_per_query", 16),
+            max_tis_per_query: count("scheduler", "max_tis_per_query", 16)?,
             orphaned_check_interval_secs: number(
                 "scheduler",
                 "orphaned_tasks_check_interval",
@@ -242,7 +338,7 @@ impl SchedulerConfig {
             )
             .and_then(|value| value.trim().parse().ok())
             .unwrap_or(0),
-        }
+        })
     }
 }
 
@@ -945,7 +1041,7 @@ impl Scheduler {
             .ok_or_else(|| SchedulerError::Database(sqlx::Error::PoolClosed))?;
         let (result_source, result_line) = crate::executor_events::ResultSource::from_config();
         println!("{result_line}");
-        let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
+        let hostname = airflow_config::hostname::get_hostname().map_err(SchedulerError::Config)?;
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         let executor = airflow_config::get("core", "executor")
             .filter(|value| !value.is_empty())
@@ -2256,7 +2352,7 @@ mod tests {
         let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
         // The scheduler connects through `airflow_db::pool()`, which reads this setting.
         unsafe { std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn()) };
-        let mut config = SchedulerConfig::from_config();
+        let mut config = SchedulerConfig::from_config().expect("config");
         config.redis_url = String::new();
         let scheduler = Scheduler::start(config).await.expect("scheduler start");
         let pool = scheduler.pool;
@@ -2513,7 +2609,7 @@ mod tests {
         let scheduler = Scheduler {
             pool,
             job_id: 0,
-            config: SchedulerConfig::from_config(),
+            config: SchedulerConfig::from_config().expect("config"),
             last_adoption: Mutex::new(None),
             last_drain: Mutex::new(None),
             last_heartbeat_check: Mutex::new(None),

@@ -22,7 +22,6 @@ async fn main() {
             exit(2);
         }
     };
-    let config = SchedulerConfig::from_config();
     if let Err(err) = airflow_executor::RedisTls::install() {
         eprintln!("airflow-scheduler: {err}");
         exit(2);
@@ -32,6 +31,13 @@ async fn main() {
             .unwrap_or_default()
             .trim(),
     );
+    let config = match SchedulerConfig::from_config() {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("airflow-scheduler: {err}");
+            exit(2);
+        }
+    };
     let resolved = match resolve_run_options(&config, options) {
         Ok(resolved) => resolved,
         Err(err) => {
