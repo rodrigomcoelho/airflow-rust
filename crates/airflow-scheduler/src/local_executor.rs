@@ -18,7 +18,6 @@ use crate::port::SchedulerError;
 
 const MAX_RESTARTS: u32 = 5;
 const HEALTHY_RESET_SECS: u64 = 60;
-const QUEUE_CAPACITY_FACTOR: usize = 1;
 
 pub struct LocalExecutorSupervisor {
     parallelism: i64,
@@ -82,7 +81,7 @@ impl LocalExecutorSupervisor {
             }
         }
         let worker_bin = worker_binary();
-        let capacity = (self.parallelism as usize).max(1) * QUEUE_CAPACITY_FACTOR;
+        let capacity = (self.parallelism as usize).max(1);
         let spawned = airflow_worker::sys::spawn_local_supervisor(&worker_bin, self.parallelism)
             .map_err(|err| {
                 SchedulerError::Config(format!(
@@ -197,10 +196,13 @@ impl LocalExecutorSupervisor {
             }
             // End the process group so no task survives.
             kill_group(running.pgid, "-KILL");
-            // Drain whatever results arrived before death.
-            let mut drained = Vec::new();
+            // Drain whatever results arrived before death, including any deferred ones.
+            let mut drained: VecDeque<Outbound> = {
+                let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                std::mem::take(&mut inner.ready)
+            };
             while let Ok(result) = running.result_rx.try_recv() {
-                drained.push(result);
+                drained.push_back(result);
             }
             let mut in_flight = {
                 let mut inner = self
@@ -209,14 +211,13 @@ impl LocalExecutorSupervisor {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 std::mem::take(&mut inner.in_flight)
             };
-            let mut remaining_drained: std::collections::VecDeque<Outbound> = drained.into();
-            while let Some(result) = remaining_drained.pop_front() {
+            while let Some(result) = drained.pop_front() {
                 match crate::local_executor::apply_result(pool, job_id, &result).await {
                     Ok(()) => {
                         in_flight.remove(&result.external_id);
                     }
                     Err(err) => {
-                        remaining_drained.push_front(result);
+                        drained.push_front(result);
                         let mut inner = self
                             .inner
                             .lock()
@@ -224,7 +225,7 @@ impl LocalExecutorSupervisor {
                         for (external_id, ti_id) in in_flight {
                             inner.in_flight.insert(external_id, ti_id);
                         }
-                        while let Some(r) = remaining_drained.pop_back() {
+                        while let Some(r) = drained.pop_back() {
                             inner.ready.push_front(r);
                         }
                         return Err(err);
@@ -239,7 +240,7 @@ impl LocalExecutorSupervisor {
                     reject_resumed_success: false,
                     log_event: None,
                 };
-                let _ = crate::port::handle_attempt_failure(
+                match crate::port::handle_attempt_failure(
                     pool,
                     &ti_id,
                     &["queued", "running"],
@@ -247,7 +248,18 @@ impl LocalExecutorSupervisor {
                     None,
                     Some(guard),
                 )
-                .await;
+                .await
+                {
+                    Ok(_) => {}
+                    Err(err) => {
+                        let mut inner = self
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        inner.in_flight.insert(external_id, ti_id);
+                        return Err(SchedulerError::Database(err));
+                    }
+                }
             }
         }
 
@@ -330,8 +342,6 @@ impl LocalExecutorSupervisor {
         }
     }
 
-    // Running is not Clone; store Arc? We used inner.running.clone() but Running not Clone.
-    // Fix: avoid clone by not holding running outside lock. We'll adjust below.
     pub fn poll_ready(&self) {
         let mut inner = self
             .inner
@@ -362,24 +372,6 @@ impl LocalExecutorSupervisor {
         inner.ready.pop_front();
     }
 
-    pub fn poll_results(&self) -> Vec<Outbound> {
-        self.poll_ready();
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.ready.iter().cloned().collect()
-    }
-
-    pub fn defer_results(&self, results: Vec<Outbound>) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for result in results.into_iter().rev() {
-            inner.ready.push_front(result);
-        }
-    }
 
     pub fn remove_in_flight(&self, external_id: &str) {
         let mut inner = self
@@ -429,9 +421,15 @@ impl LocalExecutorSupervisor {
             // Drain any deferred results and fail remaining in-flight attempts.
             self.poll_ready();
             while let Some(result) = self.peek_result() {
-                let _ = crate::local_executor::apply_result(pool, job_id, &result).await;
-                self.pop_result();
-                self.remove_in_flight(&result.external_id);
+                if crate::local_executor::apply_result(pool, job_id, &result)
+                    .await
+                    .is_ok()
+                {
+                    self.pop_result();
+                    self.remove_in_flight(&result.external_id);
+                } else {
+                    break;
+                }
             }
             let remaining: Vec<(String, String)> = {
                 let inner = self
@@ -451,7 +449,7 @@ impl LocalExecutorSupervisor {
                     reject_resumed_success: false,
                     log_event: None,
                 };
-                let _ = crate::port::handle_attempt_failure(
+                if crate::port::handle_attempt_failure(
                     pool,
                     &ti_id,
                     &["queued", "running"],
@@ -459,8 +457,11 @@ impl LocalExecutorSupervisor {
                     None,
                     Some(guard),
                 )
-                .await;
-                self.remove_in_flight(&external_id);
+                .await
+                .is_ok()
+                {
+                    self.remove_in_flight(&external_id);
+                }
             }
             // kill group if still alive
             if !running.dead.load(Ordering::SeqCst) {
@@ -523,7 +524,7 @@ pub async fn apply_result(
 ) -> Result<(), SchedulerError> {
     match result.outcome {
         Outcome::Ended | Outcome::Ignored => Ok(()),
-        Outcome::Failed | Outcome::Rejected => {
+        Outcome::Failed => {
             let id: Option<String> = sqlx::query_scalar(
                 "select id::text from task_instance where external_executor_id = $1 and working_set",
             )
@@ -552,6 +553,18 @@ pub async fn apply_result(
                 None,
                 Some(guard),
             )
+            .await
+            .map_err(SchedulerError::Database)?;
+            Ok(())
+        }
+        Outcome::Rejected => {
+            // Rejected means the workload never started; reschedule without burning a try.
+            sqlx::query(
+                "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now(), updated_at = now() where external_executor_id = $1 and working_set and state in ('queued', 'running') and queued_by_job_id = $2",
+            )
+            .bind(&result.external_id)
+            .bind(job_id)
+            .execute(pool)
             .await
             .map_err(SchedulerError::Database)?;
             Ok(())

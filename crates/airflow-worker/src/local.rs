@@ -87,14 +87,15 @@ fn slots_from_args(args: &[String]) -> usize {
         }
         index += 1;
     }
-    slots
-        .filter(|slots| *slots > 0)
-        .or_else(|| {
-            airflow_config::get("core", "parallelism")
-                .and_then(|value| value.trim().parse().ok())
-                .filter(|slots| *slots > 0)
-        })
-        .unwrap_or(32)
+    let configured = slots.or_else(|| {
+        airflow_config::get("core", "parallelism")
+            .and_then(|value| value.trim().parse().ok())
+    });
+    match configured {
+        Some(value) if value > 0 => value,
+        Some(_) => 0,
+        None => 32,
+    }
 }
 
 /// One workload to run, with the external executor id stored on its task instance.

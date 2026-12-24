@@ -874,51 +874,11 @@ impl Scheduler {
             let Some(external_id) = external_ids.get(&candidate.id) else {
                 continue;
             };
-            let carrier = candidate
-                .context_carrier
-                .clone()
-                .and_then(|value| value.get("__var").cloned())
-                .unwrap_or(Value::Null);
-            let queue = candidate
-                .queue
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| default_queue.clone());
-            let ti = TiRef {
-                id: candidate.id.clone(),
-                task_id: candidate.task_id.clone(),
-                dag_id: candidate.dag_id.clone(),
-                run_id: candidate.run_id.clone(),
-                try_number: candidate.try_number as i64,
-                dag_version_id: candidate.dag_version_id.clone(),
-                map_index: candidate.region_index as i64,
-                hostname: Some(String::new()),
-                context_carrier: Some(carrier),
-                queue: queue.clone(),
-                pool_slots: candidate.pool_slots,
-                priority_weight: candidate.priority_weight,
-            };
-            let workload = Workload {
-                // `valid_for=[scheduler] task_queued_timeout` (`workloads/base.py:118-126`).
-                token: token(&ti, self.config.task_queued_timeout_secs.max(1.0) as i64)
-                    .map_err(SchedulerError::Workload)?,
-                dag_rel_path: candidate.relative_fileloc.clone().unwrap_or_default(),
-                bundle_info: BundleInfo {
-                    name: candidate.bundle_name.clone(),
-                    version: candidate.run_bundle_version.clone(),
-                    version_data: resolved_version_data(
-                        candidate.run_bundle_version.as_deref(),
-                        candidate.created_bundle_version.as_deref(),
-                        candidate.created_version_data.clone(),
-                    ),
-                },
-                log_path: Some(candidate.log_path.clone()),
-                ti,
-                sentry_integration: "sentry_sdk.integrations.celery.CeleryIntegration".to_string(),
-                type_: WorkloadType::ExecuteTask,
-            };
+            let (queue, workload) = self.build_workload(
+                candidate,
+                &default_queue,
+                "sentry_sdk.integrations.celery.CeleryIntegration",
+            )?;
             frames.push(frame(&workload, external_id));
             labels.push(format!(
                 "{}.{} try={}",
@@ -985,6 +945,59 @@ impl Scheduler {
 
     /// LocalExecutor path: send each workload to the supervisor process over its pipe instead of
     /// publishing to Redis. The transaction that queued the rows is already committed.
+    fn build_workload(
+        &self,
+        candidate: &Candidate,
+        default_queue: &str,
+        sentry_integration: &str,
+    ) -> Result<(String, Workload), SchedulerError> {
+        let carrier = candidate
+            .context_carrier
+            .clone()
+            .and_then(|value| value.get("__var").cloned())
+            .unwrap_or(Value::Null);
+        let queue = candidate
+            .queue
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| default_queue.to_string());
+        let ti = TiRef {
+            id: candidate.id.clone(),
+            task_id: candidate.task_id.clone(),
+            dag_id: candidate.dag_id.clone(),
+            run_id: candidate.run_id.clone(),
+            try_number: candidate.try_number as i64,
+            dag_version_id: candidate.dag_version_id.clone(),
+            map_index: candidate.region_index as i64,
+            hostname: Some(String::new()),
+            context_carrier: Some(carrier),
+            queue: queue.clone(),
+            pool_slots: candidate.pool_slots,
+            priority_weight: candidate.priority_weight,
+        };
+        let workload = Workload {
+            token: token(&ti, self.config.task_queued_timeout_secs.max(1.0) as i64)
+                .map_err(SchedulerError::Workload)?,
+            dag_rel_path: candidate.relative_fileloc.clone().unwrap_or_default(),
+            bundle_info: BundleInfo {
+                name: candidate.bundle_name.clone(),
+                version: candidate.run_bundle_version.clone(),
+                version_data: resolved_version_data(
+                    candidate.run_bundle_version.as_deref(),
+                    candidate.created_bundle_version.as_deref(),
+                    candidate.created_version_data.clone(),
+                ),
+            },
+            log_path: Some(candidate.log_path.clone()),
+            ti,
+            sentry_integration: sentry_integration.to_string(),
+            type_: WorkloadType::ExecuteTask,
+        };
+        Ok((queue, workload))
+    }
+
     async fn send_queued_local(
         &self,
         selected: &[Candidate],
@@ -999,50 +1012,7 @@ impl Scheduler {
             let Some(external_id) = external_ids.get(&candidate.id) else {
                 continue;
             };
-            let carrier = candidate
-                .context_carrier
-                .clone()
-                .and_then(|value| value.get("__var").cloned())
-                .unwrap_or(Value::Null);
-            let queue = candidate
-                .queue
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| default_queue.clone());
-            let ti = TiRef {
-                id: candidate.id.clone(),
-                task_id: candidate.task_id.clone(),
-                dag_id: candidate.dag_id.clone(),
-                run_id: candidate.run_id.clone(),
-                try_number: candidate.try_number as i64,
-                dag_version_id: candidate.dag_version_id.clone(),
-                map_index: candidate.region_index as i64,
-                hostname: Some(String::new()),
-                context_carrier: Some(carrier),
-                queue: queue.clone(),
-                pool_slots: candidate.pool_slots,
-                priority_weight: candidate.priority_weight,
-            };
-            let workload = Workload {
-                token: token(&ti, self.config.task_queued_timeout_secs.max(1.0) as i64)
-                    .map_err(SchedulerError::Workload)?,
-                dag_rel_path: candidate.relative_fileloc.clone().unwrap_or_default(),
-                bundle_info: BundleInfo {
-                    name: candidate.bundle_name.clone(),
-                    version: candidate.run_bundle_version.clone(),
-                    version_data: resolved_version_data(
-                        candidate.run_bundle_version.as_deref(),
-                        candidate.created_bundle_version.as_deref(),
-                        candidate.created_version_data.clone(),
-                    ),
-                },
-                log_path: Some(candidate.log_path.clone()),
-                ti,
-                sentry_integration: String::new(),
-                type_: WorkloadType::ExecuteTask,
-            };
+            let (_queue, workload) = self.build_workload(candidate, &default_queue, "")?;
             let label = format!(
                 "{}.{} try={}",
                 candidate.dag_id, candidate.task_id, candidate.try_number
@@ -1069,15 +1039,25 @@ impl Scheduler {
                     {
                         return Err(err);
                     }
-                    crate::port::handle_attempt_failure(
-                        self.pool,
-                        &candidate.id,
-                        &["queued"],
-                        &format!("Task could not be sent to the local executor ({err})."),
-                        None,
-                        None,
-                    )
-                    .await?;
+                    let message = err.to_string();
+                    if message.contains("queue is full") {
+                        sqlx::query(
+                            "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now(), updated_at = now() where id = $1::uuid and state = 'queued' and working_set",
+                        )
+                        .bind(&candidate.id)
+                        .execute(self.pool)
+                        .await?;
+                    } else {
+                        crate::port::handle_attempt_failure(
+                            self.pool,
+                            &candidate.id,
+                            &["queued"],
+                            &format!("Task could not be sent to the local executor ({err})."),
+                            None,
+                            None,
+                        )
+                        .await?;
+                    }
                 }
             }
             if last_heartbeat.elapsed().as_secs_f64() >= self.heartbeat_secs() {
