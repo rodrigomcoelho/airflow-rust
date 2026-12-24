@@ -205,7 +205,7 @@ kill "$WORKER_PID" 2>/dev/null || true; WORKER_PID=""
 start_redis yes
 submit reference_reads
 wait_published
-$COMPOSE run --rm -d --no-deps --name "$REF_WORKER" -v "$CERTS:/tls:ro" \
+$COMPOSE run -d --no-deps --name "$REF_WORKER" -v "$CERTS:/tls:ro" \
   -e AIRFLOW__CELERY__BROKER_URL="rediss://$NAME:6380/0" \
   -e AIRFLOW__CELERY__SSL_ACTIVE=true -e AIRFLOW__CELERY__SSL_CACERT=/tls/ca.crt \
   -e AIRFLOW__CELERY__SSL_CERT=/tls/client.crt -e AIRFLOW__CELERY__SSL_KEY=/tls/client.key \
@@ -217,7 +217,7 @@ echo "the 3.4.1 worker ran our prefixed task"
 
 # ---- our worker reads a task the 3.4.1 scheduler publishes -------------------
 kill "$SCHEDULER_PID" 2>/dev/null || true; SCHEDULER_PID=""
-$COMPOSE run --rm -d --no-deps --name "$REF_SCHEDULER" -v "$CERTS:/tls:ro" \
+$COMPOSE run -d --no-deps --name "$REF_SCHEDULER" -v "$CERTS:/tls:ro" \
   -e AIRFLOW__CELERY__BROKER_URL="rediss://$NAME:6380/0" \
   -e AIRFLOW__CELERY__SSL_ACTIVE=true -e AIRFLOW__CELERY__SSL_CACERT=/tls/ca.crt \
   -e AIRFLOW__CELERY__SSL_CERT=/tls/client.crt -e AIRFLOW__CELERY__SSL_KEY=/tls/client.key \
