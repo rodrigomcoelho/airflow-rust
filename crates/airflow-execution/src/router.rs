@@ -115,10 +115,10 @@ enum SelfScope {
 /// What `require_auth` does about a mutation's attempt, per route (`security.py:261-278`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Liveness {
-    /// Admit it here, before the handler.
+    /// Admit it here, before the handler. Two routes also keep their own check in the handler,
+    /// exactly as 3.4.1 does (see the table below).
     Automatic,
-    /// The handler locks and reads the same row itself (run, state, heartbeat, rtif): a check here
-    /// would be a second query and a window between the two.
+    /// `skip_auto_ti_attempt_live`: the handler checks the attempt itself (state, heartbeat).
     Handler,
     /// GET/HEAD/OPTIONS: never checked.
     Read,
@@ -167,10 +167,9 @@ fn policy(path: &str, method: &axum::http::Method) -> RoutePolicy {
         return policy;
     }
     policy.liveness = match path {
-        "/execution/task-instances/{id}/run"
-        | "/execution/task-instances/{id}/state"
-        | "/execution/task-instances/{id}/heartbeat"
-        | "/execution/task-instances/{id}/rtif" => Liveness::Handler,
+        "/execution/task-instances/{id}/state" | "/execution/task-instances/{id}/heartbeat" => {
+            Liveness::Handler
+        }
         "/execution/variables/{*key}" => Liveness::ExemptAll,
         path if path.starts_with("/execution/store/asset/") => Liveness::ExemptAssetWatcher,
         _ => Liveness::Automatic,
@@ -277,7 +276,12 @@ async fn authorize(
         .get::<ApiVersion>()
         .map(|version| version.0)
         .unwrap_or(HEAD_VERSION);
-    if liveness_applies(version) {
+    if live_attempt_applies(
+        version,
+        claims.scope.as_deref().unwrap_or("execution"),
+        &path,
+        request.uri().path(),
+    ) {
         match policy.liveness {
             Liveness::Automatic => {
                 if let Err(err) = crate::runtime::live_attempt(
@@ -302,6 +306,15 @@ async fn authorize(
     }
     request.extensions_mut().insert(claims);
     next.run(request).await
+}
+
+/// Whether the automatic live-attempt check runs: the version gate plus the scope and path
+/// exemptions of `require_auth` (`security.py:261-278`). A `callback` token is exchanged by its
+/// route, and connection-test routes are covered by `ct:self`.
+fn live_attempt_applies(version: &str, scope: &str, template: &str, path: &str) -> bool {
+    liveness_applies(version)
+        && scope != "callback"
+        && path_param(template, path, "connection_test_id").is_none()
 }
 
 /// `IdentifyArchivedTaskStateUpdates.is_applied`: the live-attempt admission starts at the
@@ -2311,16 +2324,21 @@ mod tests {
     /// Every native route with its 3.4.1 policy. The routes the original api-server serves
     /// (connection tests, callbacks, the Dag-run clear) are not here: their token types and self
     /// scopes stay in the Python app.
-    #[test]
-    fn the_route_table_matches_the_reference() {
+    fn reference_cases() -> &'static [(
+        &'static str,
+        axum::http::Method,
+        TokenTypes,
+        SelfScope,
+        Liveness,
+    )] {
         use axum::http::Method;
-        let cases: &[(&str, Method, TokenTypes, SelfScope, Liveness)] = &[
+        &[
             (
                 "/execution/task-instances/{id}/run",
                 Method::PATCH,
                 TokenTypes::ExecutionOrWorkload,
                 SelfScope::TaskInstance,
-                Liveness::Handler,
+                Liveness::Automatic,
             ),
             (
                 "/execution/task-instances/{id}/state",
@@ -2341,7 +2359,7 @@ mod tests {
                 Method::PUT,
                 TokenTypes::Execution,
                 SelfScope::TaskInstance,
-                Liveness::Handler,
+                Liveness::Automatic,
             ),
             (
                 "/execution/task-instances/{id}/skip-downstream",
@@ -2426,6 +2444,13 @@ mod tests {
                 TokenTypes::Execution,
                 SelfScope::TaskInstance,
                 Liveness::Read,
+            ),
+            (
+                "/execution/store/ti/{id}",
+                Method::DELETE,
+                TokenTypes::Execution,
+                SelfScope::TaskInstance,
+                Liveness::Automatic,
             ),
             (
                 "/execution/hitlDetails/{id}",
@@ -2547,6 +2572,34 @@ mod tests {
                 Liveness::ExemptAssetWatcher,
             ),
             (
+                "/execution/store/asset/by-name/clear",
+                Method::DELETE,
+                TokenTypes::Execution,
+                SelfScope::None,
+                Liveness::ExemptAssetWatcher,
+            ),
+            (
+                "/execution/store/asset/by-uri/value",
+                Method::PUT,
+                TokenTypes::Execution,
+                SelfScope::None,
+                Liveness::ExemptAssetWatcher,
+            ),
+            (
+                "/execution/store/asset/by-uri/value",
+                Method::DELETE,
+                TokenTypes::Execution,
+                SelfScope::None,
+                Liveness::ExemptAssetWatcher,
+            ),
+            (
+                "/execution/store/asset/by-uri/clear",
+                Method::DELETE,
+                TokenTypes::Execution,
+                SelfScope::None,
+                Liveness::ExemptAssetWatcher,
+            ),
+            (
                 "/execution/store/asset/by-name/value",
                 Method::GET,
                 TokenTypes::Execution,
@@ -2567,8 +2620,12 @@ mod tests {
                 SelfScope::None,
                 Liveness::Read,
             ),
-        ];
-        for (path, method, token_types, self_scope, liveness) in cases {
+        ]
+    }
+
+    #[test]
+    fn the_route_table_matches_the_reference() {
+        for (path, method, token_types, self_scope, liveness) in reference_cases() {
             let policy = policy(path, method);
             assert_eq!(policy.token_types, *token_types, "{path} {method}");
             assert_eq!(policy.self_scope, *self_scope, "{path} {method}");
@@ -2576,11 +2633,13 @@ mod tests {
         }
     }
 
-    /// Every route template registered by `router()`, read from the source so a new route
-    /// cannot be missed here.
-    fn registered_routes() -> Vec<String> {
+    /// Every (path, method) registered by `router()`, read from the source so a new route cannot
+    /// be missed here. Only the router function is scanned: the tests below mention `.route(` too.
+    fn registered_operations() -> Vec<(String, axum::http::Method)> {
+        use axum::http::Method;
         let source = include_str!("router.rs");
-        let mut routes = Vec::new();
+        let source = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+        let mut operations = Vec::new();
         let mut rest = source;
         while let Some(at) = rest.find(".route(") {
             rest = &rest[at + ".route(".len()..];
@@ -2588,26 +2647,85 @@ mod tests {
             let Some(end) = rest[start + 1..].find('"') else {
                 break;
             };
-            routes.push(rest[start + 1..start + 1 + end].to_string());
-            rest = &rest[start + 1 + end + 1..];
+            let path = rest[start + 1..start + 1 + end].to_string();
+            let after = &rest[start + 1 + end + 1..];
+            // The registration ends at the next chained call: another route or the layers.
+            let registration_end = [after.find(".route("), after.find(".layer(")]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(after.len());
+            let registration = &after[..registration_end];
+            for (name, method) in [
+                ("get", Method::GET),
+                ("head", Method::HEAD),
+                ("post", Method::POST),
+                ("put", Method::PUT),
+                ("patch", Method::PATCH),
+                ("delete", Method::DELETE),
+            ] {
+                if contains_call(registration, name) {
+                    operations.push((path.clone(), method.clone()));
+                }
+            }
+            rest = after;
         }
-        routes.sort();
-        routes.dedup();
-        routes
+        operations.sort_by(|a, b| (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str())));
+        operations.dedup();
+        operations
+    }
+
+    /// `name(` at a word boundary: `get(get_xcom)` is a method call, `target(` is not.
+    fn contains_call(text: &str, name: &str) -> bool {
+        let needle = format!("{name}(");
+        text.match_indices(&needle).any(|(at, _)| {
+            text[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric() && c != '_')
+        })
+    }
+
+    /// A mutating route that is not in the reference table would silently get the automatic
+    /// admission instead of the rule 3.4.1 gives it: fail instead. The reverse direction catches a
+    /// stale entry and a route the scan above missed.
+    #[test]
+    fn the_reference_table_covers_exactly_the_registered_routes() {
+        let cases = reference_cases();
+        let operations = registered_operations();
+        for (path, method) in &operations {
+            if matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+                continue;
+            }
+            assert!(
+                cases
+                    .iter()
+                    .any(|(case_path, case_method, ..)| case_path == path && case_method == method),
+                "no reference entry for {method} {path}"
+            );
+        }
+        for (path, method, ..) in cases {
+            assert!(
+                operations
+                    .iter()
+                    .any(|(operation_path, operation_method)| operation_path == path
+                        && operation_method == method),
+                "reference entry for an unregistered route: {method} {path}"
+            );
+        }
     }
 
     /// A route that addresses one task instance by id must declare ti:self, so a new one cannot
     /// silently fall back to "execution, no self check".
     #[test]
     fn every_native_route_that_addresses_a_task_instance_has_its_self_scope() {
-        use axum::http::Method;
-        let routes = registered_routes();
+        let operations = registered_operations();
         assert!(
-            routes.len() > 30,
-            "the route scan found {} routes",
-            routes.len()
+            operations.len() > 40,
+            "the route scan found {} operations",
+            operations.len()
         );
-        for path in &routes {
+        for (path, method) in &operations {
             let addresses_a_ti = [
                 "/execution/task-instances/",
                 "/execution/store/ti/",
@@ -2619,26 +2737,18 @@ mod tests {
                 path.strip_prefix(prefix)
                     .is_some_and(|rest| rest.starts_with('{'))
             });
-            for method in [
-                Method::GET,
-                Method::PATCH,
-                Method::POST,
-                Method::PUT,
-                Method::DELETE,
-            ] {
-                let policy = policy(path, &method);
-                assert_eq!(
-                    policy.self_scope == SelfScope::TaskInstance,
-                    addresses_a_ti,
-                    "{method} {path}"
-                );
-                // /run is the only native route that takes a workload token.
-                assert_eq!(
-                    policy.token_types == TokenTypes::ExecutionOrWorkload,
-                    path == "/execution/task-instances/{id}/run",
-                    "{path}"
-                );
-            }
+            let policy = policy(path, method);
+            assert_eq!(
+                policy.self_scope == SelfScope::TaskInstance,
+                addresses_a_ti,
+                "{method} {path}"
+            );
+            // /run is the only native route that takes a workload token.
+            assert_eq!(
+                policy.token_types == TokenTypes::ExecutionOrWorkload,
+                path == "/execution/task-instances/{id}/run",
+                "{path}"
+            );
         }
     }
 
@@ -2798,6 +2908,26 @@ mod tests {
         assert!(liveness_applies("2026-12-01"));
         assert!(liveness_applies("2026-10-30"));
         assert!(!liveness_applies("2025-04-11"));
+    }
+
+    #[test]
+    fn callback_tokens_and_connection_tests_skip_the_live_check() {
+        let ti = "/execution/task-instances/{id}/heartbeat";
+        let path = "/execution/task-instances/0199c1f0-0000-7000-8000-000000000001/heartbeat";
+        assert!(live_attempt_applies(HEAD_VERSION, "execution", ti, path));
+        assert!(live_attempt_applies(HEAD_VERSION, "workload", ti, path));
+        // `token_scope != "callback"`: the callback route exchanges its own token.
+        assert!(!live_attempt_applies(HEAD_VERSION, "callback", ti, path));
+        // `"connection_test_id" not in request.path_params`.
+        let connection_test = "/execution/connection-tests/{connection_test_id}";
+        assert!(!live_attempt_applies(
+            HEAD_VERSION,
+            "workload",
+            connection_test,
+            "/execution/connection-tests/0199c1f0-0000-7000-8000-000000000001"
+        ));
+        // Before 2026-10-30 the endpoint answers for itself.
+        assert!(!live_attempt_applies("2026-06-30", "execution", ti, path));
     }
 
     #[test]

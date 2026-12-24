@@ -2,6 +2,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod bundles;
 pub mod next_run;
 pub mod port;
 pub mod store;

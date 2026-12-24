@@ -756,7 +756,7 @@ async fn create_task_instances_for(
     if !empty.is_empty() {
         sqlx::query(
             r#"
-            update task_instance set state = 'skipped'
+            update task_instance set state = 'skipped', updated_at = now()
              where dag_id = $1 and run_id = $2 and task_id = any($3)
                and region_index = -1 and working_set
             "#,
@@ -897,10 +897,10 @@ async fn insert_task_instances(
             id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool,
             pool_slots, priority_weight, max_tries, executor, executor_config, operator,
             custom_operator_name, is_stub, region_index, region_id, task_display_name,
-            dag_version_id, context_carrier
+            dag_version_id, context_carrier, updated_at
         )
         select slot.id::uuid, $3, $4, $5, 0, '', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-               $16, slot.region_index, $17::uuid, $18, $19::uuid, $20
+               $16, slot.region_index, $17::uuid, $18, $19::uuid, $20, now()
           from unnest($1::text[], $2::int[]) as slot(id, region_index)
         "#,
     )

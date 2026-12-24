@@ -83,6 +83,55 @@ compare_status() { # label method path token [body] [version]
   fi
 }
 
+# Every row a late write of the archived attempt could touch, as one string.
+snapshot() {
+  psql_q "
+  select
+    (select count(*) from xcom_v2 where task_instance_id = '$ARCHIVED_TI'::uuid)::text || '/' ||
+    (select count(*) from rtif_v2 where task_instance_id = '$ARCHIVED_TI'::uuid)::text || '/' ||
+    (select count(*) from hitl_detail where ti_id = '$ARCHIVED_TI'::uuid)::text || '/' ||
+    (select count(*) from dag_run_note n join dag_run dr on dr.id = n.dag_run_id
+      where dr.dag_id = '$DAG' and dr.run_id = '$RUN')::text || '/' ||
+    (select count(*) from task_state_store where dag_id = '$DAG' and run_id = '$RUN')::text || '/' ||
+    (select count(*) from asset_state_store)::text || '/' ||
+    (select count(*) from dag_run where dag_id = '$DAG')::text || '/' ||
+    (select count(*) from task_instance
+      where id = '$ARCHIVED_TI'::uuid and rendered_map_index is not null)::text || '/' ||
+    (select count(*) from task_instance
+      where dag_id = '$DAG' and run_id = '$RUN' and state = 'skipped')::text
+  "
+}
+
+# A write with the archived attempt's token must be rejected by the ORIGINAL with 410 and change
+# nothing, on either side. The original's 410 is the proof that the case tests a late write and not
+# some other error; the snapshot is the proof that nothing was written.
+late() { # label method path body
+  local label="$1" method="$2" path="$3" body="$4"
+  local before after_reference after_native reference native
+  before=$(snapshot)
+  reference=$(call "$BASE" "$method" "$path" "$(mint "$ARCHIVED_TI" execution)" "$body" "$HEAD_VERSION")
+  after_reference=$(snapshot)
+  native=$(call "$NATIVE" "$method" "$path" "$(mint "$ARCHIVED_TI" execution)" "$body" "$HEAD_VERSION")
+  after_native=$(snapshot)
+  if [ "$before" != "$after_reference" ] || [ "$before" != "$after_native" ]; then
+    echo "$label: a late write changed the database [$before] -> [$after_reference] / [$after_native]" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+  case "$reference" in
+    *'<<410>>'*) ;;
+    *)
+      echo "$label: the original did not reject the archived attempt: $reference" >&2
+      FAILURES=$((FAILURES + 1))
+      ;;
+  esac
+  if [ "$reference" != "$native" ]; then
+    echo "$label: reference [$reference] != native [$native]" >&2
+    FAILURES=$((FAILURES + 1))
+  else
+    echo "$label: $(echo "$reference" | tr '\n' ' ')"
+  fi
+}
+
 sh scripts/db-reset.sh >/dev/null
 for _ in $(seq 1 90); do
   [ "$(psql_q "select count(*) from dag where dag_id = '$DAG'")" = "1" ] && break
@@ -184,6 +233,43 @@ compare "watcher-not-exempt" DELETE "$ASSET" "$(mint "$UNKNOWN_ID" execution)" '
 
 # Non-task writers: variables accept any valid token, even one with no attempt row.
 compare "variable-non-ti" PUT "/execution/variables/access_rule_key" "$(mint "$UNKNOWN_ID" execution)" '{"val":"v"}' "$HEAD_VERSION"
+
+# Late writes: every route that could change XCom, HITL, rtif, note, trigger or asset state is
+# refused for the archived attempt, and the rows stay as they were.
+late "late-xcom-set" POST "/execution/xcoms/$DAG/$RUN/archived/key" '{"value":"v"}'
+late "late-xcom-delete" DELETE "/execution/xcoms/$DAG/$RUN/archived/key" ''
+late "late-rtif" PUT "/execution/task-instances/$ARCHIVED_TI/rtif" '{"k":"v"}'
+late "late-note" PATCH "/execution/task-instances/$ARCHIVED_TI/dag-run-note" '{"note":"late"}'
+late "late-trigger" POST "/execution/dag-runs/$DAG/late_run_archived" '{}'
+late "late-hitl-create" POST "/execution/hitlDetails/$ARCHIVED_TI" \
+  "{\"ti_id\":\"$ARCHIVED_TI\",\"options\":[\"yes\"],\"subject\":\"late\",\"params\":{}}"
+late "late-hitl-respond" PATCH "/execution/hitlDetails/$ARCHIVED_TI" \
+  "{\"ti_id\":\"$ARCHIVED_TI\",\"chosen_options\":[\"yes\"],\"params_input\":{}}"
+late "late-asset-put" PUT "/execution/store/asset/by-name/value?name=nope&key=late" '{"value":1}'
+late "late-asset-clear" DELETE "/execution/store/asset/by-name/clear?name=nope" ''
+late "late-store-put" PUT "/execution/store/ti/$ARCHIVED_TI/late" '{"value":1}'
+late "late-store-delete" DELETE "/execution/store/ti/$ARCHIVED_TI/late" ''
+late "late-skip-downstream" PATCH "/execution/task-instances/$ARCHIVED_TI/skip-downstream" '{"tasks":["live"]}'
+late "late-rendered-map-index" PATCH "/execution/task-instances/$ARCHIVED_TI/rendered-map-index" '"0"'
+
+# Unknown ids and missing fields: the same error, not a 410.
+compare "unknown-rtif" PUT "/execution/task-instances/$UNKNOWN_ID/rtif" "$(mint "$UNKNOWN_ID" execution)" '{"k":"v"}' "$HEAD_VERSION"
+compare "unknown-store" PUT "/execution/store/ti/$UNKNOWN_ID/key" "$(mint "$UNKNOWN_ID" execution)" '{"value":1}' "$HEAD_VERSION"
+compare "unknown-note" PATCH "/execution/task-instances/$UNKNOWN_ID/dag-run-note" "$(mint "$UNKNOWN_ID" execution)" '{"note":"n"}' "$HEAD_VERSION"
+compare_status "missing-heartbeat-field" PUT "$HEARTBEAT" "$EXECUTION" '{"hostname":"test"}'
+compare_status "missing-xcom-body" POST "$XCOM" "$EXECUTION" 'not-json'
+compare_status "missing-note-field" PATCH "/execution/task-instances/$LIVE_TI/dag-run-note" "$EXECUTION" '{}'
+compare "missing-state-field" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{}'
+compare "null-state" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{"state":null}'
+compare "unknown-state" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{"state":"nope"}'
+compare "running-state" PATCH "/execution/task-instances/$LIVE_TI/state" "$EXECUTION" '{"state":"running"}'
+
+# Before 2026-10-30 there is no automatic admission: the endpoint answers for itself, so these
+# must not become 410. They run last: one of them may write for an archived attempt.
+MID_VERSION="2026-06-30"
+compare "old-version-xcom" POST "/execution/xcoms/$DAG/$RUN/archived/key" "$(mint "$ARCHIVED_TI" execution)" '{"value":"v"}' "$MID_VERSION"
+compare "old-version-rtif" PUT "/execution/task-instances/$ARCHIVED_TI/rtif" "$(mint "$ARCHIVED_TI" execution)" '{"k":"v"}' "$MID_VERSION"
+compare "old-version-store" PUT "/execution/store/ti/$ARCHIVED_TI/old" "$(mint "$ARCHIVED_TI" execution)" '{"value":1}' "$MID_VERSION"
 
 # A proxied route is still the original's: a callback token reaches the Python handler (404 for
 # the missing callback), it is not refused by the native rule.
