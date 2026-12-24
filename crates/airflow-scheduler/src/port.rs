@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
+use airflow_config::executor::{CELERY_EXECUTOR_PATH, ExecutorName, LOCAL_EXECUTOR_PATH};
 use airflow_dags::task_settings::DagTasks;
 use airflow_executor::publish;
 use airflow_timetable::RunInfo;
@@ -456,6 +457,8 @@ pub struct Scheduler {
     /// Effective tasks per Dag, keyed by `dag_version_id` plus `dag_hash`: `write_dag` can rewrite
     /// a version row in place, so the version id alone is not a safe key.
     effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
+    /// The parsed `[core] executor` list, validated at start.
+    executors: Vec<ExecutorName>,
     /// Pool warnings already printed, so a pool that can never run is reported when its line
     /// changes instead of once per pass.
     pub(crate) warned_pool_lines: std::sync::Mutex<HashSet<String>>,
@@ -1033,19 +1036,63 @@ pub(crate) async fn handle_attempt_failure(
     Ok(true)
 }
 
+/// The executors this build can run. Only Celery has a native executor today; LocalExecutor is
+/// named separately because it is the 3.4.1 default and arrives next, so "not available yet" is
+/// a truer message than "unknown".
+fn validate_executors(executors: &[ExecutorName]) -> Result<(), SchedulerError> {
+    const SUPPORTED: &str = "CeleryExecutor";
+    for executor in executors {
+        if let Some(team) = executor.team_label() {
+            return Err(SchedulerError::Config(format!(
+                "executor {} for team '{team}' is not available yet; supported executors: {SUPPORTED} (global only)",
+                executor.display_name()
+            )));
+        }
+        match executor.module_path.as_str() {
+            CELERY_EXECUTOR_PATH => {}
+            LOCAL_EXECUTOR_PATH => {
+                return Err(SchedulerError::Config(format!(
+                    "LocalExecutor is not available yet; supported executors: {SUPPORTED}"
+                )));
+            }
+            path => {
+                return Err(SchedulerError::Config(format!(
+                    "executor {} ({path}) has no native implementation; supported executors: {SUPPORTED}",
+                    executor.display_name()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The global default executor: the first configured one (`ExecutorLoader.get_default_executor_name`).
+fn default_executor(executors: &[ExecutorName]) -> &ExecutorName {
+    executors
+        .iter()
+        .find(|executor| executor.team_name.is_none())
+        .expect("the parser requires a global executor")
+}
+
 impl Scheduler {
     pub async fn start(config: SchedulerConfig) -> Result<Self, SchedulerError> {
         validate_parallelism(config.parallel_slots)?;
+        let executors = airflow_config::executor::executor_names()
+            .map_err(|err| SchedulerError::Config(err.to_string()))?;
+        validate_executors(&executors)?;
+        let default_executor = default_executor(&executors);
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| SchedulerError::Database(sqlx::Error::PoolClosed))?;
         let (result_source, result_line) = crate::executor_events::ResultSource::from_config();
         println!("{result_line}");
+        println!(
+            "airflow-scheduler: using executor {}",
+            default_executor.display_name()
+        );
         let hostname = airflow_config::hostname::get_hostname().map_err(SchedulerError::Config)?;
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
-        let executor = airflow_config::get("core", "executor")
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "CeleryExecutor".to_string());
+        let executor = default_executor.class_name().to_string();
         // `adopt_or_reset_orphaned_tasks` step 1: only a stale scheduler row is failed; a live one
         // keeps running (this process can coexist with another scheduler).
         let stale_after = airflow_config::get("scheduler", "scheduler_health_check_threshold")
@@ -1095,6 +1142,7 @@ impl Scheduler {
             )),
             run_failures: std::sync::Mutex::new(HashMap::new()),
             effective: std::sync::Mutex::new(HashMap::new()),
+            executors,
             warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
             last_pool_warning: std::sync::Mutex::new(None),
         };
@@ -1317,9 +1365,7 @@ impl Scheduler {
                 return Ok(0);
             }
         };
-        let executor = airflow_config::get("core", "executor")
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "CeleryExecutor".to_string());
+        let executor = default_executor(&self.executors).class_name().to_string();
         let mut actions = 0;
         for event in events {
             match crate::executor_events::apply(self.pool, self.job_id, &executor, &event).await {
@@ -2623,6 +2669,8 @@ mod tests {
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
+            executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
+                .expect("valid executor config"),
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };
@@ -2634,5 +2682,41 @@ mod tests {
             0
         );
         assert!(scheduler.result_events_down(), "the failure is cooled down");
+    }
+
+    fn executors(configured: &str, multi_team: bool) -> Vec<ExecutorName> {
+        airflow_config::executor::parse_executor_names(configured, multi_team)
+            .expect("valid executor config")
+    }
+
+    #[test]
+    fn only_celery_passes_validation_and_the_others_are_named() {
+        validate_executors(&executors("CeleryExecutor", false)).expect("Celery is supported");
+
+        let err = validate_executors(&executors("LocalExecutor", false)).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("LocalExecutor"), "{message}");
+        assert!(message.contains("not available yet"), "{message}");
+        assert!(message.contains("CeleryExecutor"), "{message}");
+
+        let err = validate_executors(&executors("KubernetesExecutor", false)).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("KubernetesExecutor"), "{message}");
+        assert!(message.contains("no native implementation"), "{message}");
+        assert!(message.contains("CeleryExecutor"), "{message}");
+
+        let err = validate_executors(&executors("CeleryExecutor;team1=CeleryExecutor", true))
+            .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("team1"), "{message}");
+        assert!(message.contains("global only"), "{message}");
+    }
+
+    #[test]
+    fn the_default_executor_is_the_first_global_one() {
+        let names = executors("LocalExecutor;team1=CeleryExecutor", true);
+        assert_eq!(default_executor(&names).module_path, LOCAL_EXECUTOR_PATH);
+        let names = executors("MyAlias:CeleryExecutor", false);
+        assert_eq!(default_executor(&names).display_name(), "MyAlias");
     }
 }
