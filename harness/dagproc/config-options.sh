@@ -269,25 +269,40 @@ phase "unknown bundle and invalid integer"
 if timeout 120 $COMPOSE run --rm -T --no-deps airflow-dag-processor dag-processor --bundle-name does-not-exist \
   > "$TMP/reference-unknown.log" 2>&1; then
   echo "the reference dag-processor accepted an unknown bundle name" >&2
+  tail -20 "$TMP/reference-unknown.log" >&2
   exit 1
 fi
-grep -q "Bundles not found: does-not-exist" "$TMP/reference-unknown.log"
+grep -q "Bundles not found: does-not-exist" "$TMP/reference-unknown.log" || {
+  echo "reference unknown-bundle message mismatch" >&2
+  tail -20 "$TMP/reference-unknown.log" >&2
+  exit 1
+}
 NATIVE_PREFIX=(timeout 120)
 if native --bundle-name does-not-exist > "$TMP/native-unknown.log" 2>&1; then
   echo "the native dag-processor accepted an unknown bundle name" >&2
+  tail -20 "$TMP/native-unknown.log" >&2
   exit 1
 fi
-grep -q "Bundles not found: does-not-exist" "$TMP/native-unknown.log"
+grep -q "Bundles not found: does-not-exist" "$TMP/native-unknown.log" || {
+  echo "native unknown-bundle message mismatch" >&2
+  tail -20 "$TMP/native-unknown.log" >&2
+  exit 1
+}
 NATIVE_PREFIX=()
 
 # A wrong integer default stops the service with the option name (3.4.1 raises from conf.getint).
 NATIVE_PREFIX=(timeout 120)
 if AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG=abc native --num-runs 1 > "$TMP/native-invalid.log" 2>&1; then
   echo "the native dag-processor accepted max_active_runs_per_dag = abc" >&2
+  tail -20 "$TMP/native-invalid.log" >&2
   exit 1
 fi
 NATIVE_PREFIX=()
-grep -q "max_active_runs_per_dag" "$TMP/native-invalid.log"
+grep -q "max_active_runs_per_dag" "$TMP/native-invalid.log" || {
+  echo "native invalid-integer message missing max_active_runs_per_dag" >&2
+  tail -20 "$TMP/native-invalid.log" >&2
+  exit 1
+}
 
 # ---- compare --------------------------------------------------------------------------------
 .venv/bin/python - "$TMP" <<'PY'

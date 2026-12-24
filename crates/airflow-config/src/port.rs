@@ -216,24 +216,35 @@ fn cfg_values() -> &'static HashMap<(String, String), String> {
 }
 
 fn parse_ini(text: &str) -> HashMap<(String, String), String> {
-    let mut values = HashMap::new();
+    let mut values: HashMap<(String, String), String> = HashMap::new();
     let mut section = String::new();
+    let mut current: Option<(String, String)> = None;
     for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
         }
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+        // Continuation line for a multi-line value (indented).
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if let Some((ref sec, ref key)) = current
+                && let Some(existing) = values.get_mut(&(sec.clone(), key.clone()))
+            {
+                existing.push('\n');
+                existing.push_str(trimmed);
+            }
+            continue;
+        }
+        if let Some(name) = trimmed.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             section = name.to_string();
+            current = None;
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        values.insert(
-            (section.clone(), key.trim().to_string()),
-            value.trim().to_string(),
-        );
+        if let Some((key, value)) = trimmed.split_once('=') {
+            let key = key.trim().to_string();
+            let value = value.trim().to_string();
+            values.insert((section.clone(), key.clone()), value);
+            current = Some((section.clone(), key));
+        }
     }
     values
 }
