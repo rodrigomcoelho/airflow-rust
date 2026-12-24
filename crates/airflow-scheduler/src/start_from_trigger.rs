@@ -225,13 +225,18 @@ mod tests {
             "next_kwargs": null,
             "timeout": 12.5,
         });
-        let args = StartTriggerArgs::from_serialized(&value).unwrap().expect("args");
+        let args = StartTriggerArgs::from_serialized(&value)
+            .unwrap()
+            .expect("args");
         assert_eq!(args.trigger_cls.as_deref(), Some("a.b.Trigger"));
         assert_eq!(args.trigger_kwargs["__var"]["value"], "v");
         assert_eq!(args.next_method.as_deref(), Some("execute_complete"));
         assert_eq!(args.next_kwargs, Value::Null);
         assert_eq!(args.timeout_secs, Some(12.5));
-        assert_eq!(StartTriggerArgs::from_serialized(&Value::Null).unwrap(), None);
+        assert_eq!(
+            StartTriggerArgs::from_serialized(&Value::Null).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -243,7 +248,10 @@ mod tests {
         );
         assert_eq!(seconds(&json!(null)).unwrap(), None);
         assert_eq!(seconds(&json!(0)).unwrap(), None);
-        assert_eq!(seconds(&json!({"__type": "timedelta", "__var": 0})).unwrap(), None);
+        assert_eq!(
+            seconds(&json!({"__type": "timedelta", "__var": 0})).unwrap(),
+            None
+        );
     }
 
     #[test]

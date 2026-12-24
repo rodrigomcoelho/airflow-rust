@@ -82,9 +82,11 @@ impl TaskFacts {
             on_failure_fail_dagrun: flag("on_failure_fail_dagrun"),
             can_skip_downstream: flag("_can_skip_downstream"),
             start_from_trigger: flag("start_from_trigger"),
-            start_trigger_args: task
-                .get("start_trigger_args")
-                .and_then(|v| crate::start_from_trigger::StartTriggerArgs::from_serialized(v).ok().flatten()),
+            start_trigger_args: task.get("start_trigger_args").and_then(|v| {
+                crate::start_from_trigger::StartTriggerArgs::from_serialized(v)
+                    .ok()
+                    .flatten()
+            }),
             execution_timeout_secs: task
                 .get("execution_timeout")
                 .and_then(|value| match value {
