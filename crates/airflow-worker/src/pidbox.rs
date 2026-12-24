@@ -134,10 +134,11 @@ fn answer(
 }
 
 fn reply_queue(oid: &str) -> (String, String, String) {
-    let queue = keys::prefixed(&format!("{oid}.{REPLY_EXCHANGE}"));
+    let queue = format!("{oid}.{REPLY_EXCHANGE}");
     let binding_key = keys::prefixed(&format!("_kombu.binding.{REPLY_EXCHANGE}"));
+    // kombu reads the queue name from the binding member and prefixes it itself on LPUSH.
     let member = format!("{oid}{BINDING_SEPARATOR}{BINDING_SEPARATOR}{queue}");
-    (queue, binding_key, member)
+    (keys::prefixed(&queue), binding_key, member)
 }
 
 fn ping_envelope(node: &str, oid: &str, ticket: &str) -> Result<Value, BoxError> {
@@ -259,6 +260,20 @@ pub fn check(url: &str, node: &str, timeout: Duration) -> Result<(), BoxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_queue_member_keeps_the_queue_name_unprefixed() {
+        // kombu reads the queue name from the binding member and prefixes it itself on LPUSH.
+        let (queue, binding_key, member) = reply_queue("oid-1");
+        let unprefixed_queue = format!("oid-1.{REPLY_EXCHANGE}");
+        let unprefixed_binding_key = format!("_kombu.binding.{REPLY_EXCHANGE}");
+        assert!(queue.ends_with(&unprefixed_queue));
+        assert!(binding_key.ends_with(&unprefixed_binding_key));
+        assert_eq!(
+            member,
+            format!("oid-1{BINDING_SEPARATOR}{BINDING_SEPARATOR}{unprefixed_queue}")
+        );
+    }
 
     #[test]
     fn the_ping_envelope_is_a_directed_kombu_pidbox_request() {

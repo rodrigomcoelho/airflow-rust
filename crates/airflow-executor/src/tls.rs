@@ -25,25 +25,29 @@ impl RedisTls {
     /// certificate pair with mutual TLS on, or an unreadable file, stops the start with the
     /// option name.
     pub fn from_config() -> Result<Self, String> {
-        let active = airflow_config::get("celery", "ssl_active")
-            .and_then(|value| airflow_config::parse_bool(&value))
-            .unwrap_or(false);
+        let active = match airflow_config::get("celery", "ssl_active") {
+            Some(value) => airflow_config::parse_bool(&value)
+                .ok_or_else(|| format!("[celery] ssl_active = {value:?} is not a boolean"))?,
+            None => false,
+        };
         if !active {
             return Ok(Self::default());
         }
-        let mutual = airflow_config::get("celery", "ssl_mutual_tls")
-            .and_then(|value| airflow_config::parse_bool(&value))
-            .unwrap_or(true);
+        let mutual = match airflow_config::get("celery", "ssl_mutual_tls") {
+            Some(value) => airflow_config::parse_bool(&value)
+                .ok_or_else(|| format!("[celery] ssl_mutual_tls = {value:?} is not a boolean"))?,
+            None => true,
+        };
         let cert = airflow_config::get("celery", "ssl_cert").unwrap_or_default();
         let key = airflow_config::get("celery", "ssl_key").unwrap_or_default();
         let cacert = airflow_config::get("celery", "ssl_cacert").unwrap_or_default();
         if let Some(cert_reqs) = airflow_config::get("celery", "ssl_cert_reqs")
             && !cert_reqs.trim().eq_ignore_ascii_case("CERT_REQUIRED")
         {
-            return Err(format!(
-                "[celery] ssl_cert_reqs = {cert_reqs:?} is not supported: the Rust broker always \
+            eprintln!(
+                "airflow-worker: [celery] ssl_cert_reqs = {cert_reqs:?} is ignored: the Rust broker always \
                  verifies the server certificate and its host name (CERT_REQUIRED)"
-            ));
+            );
         }
         let read = |path: &str, option: &str| -> Result<Vec<u8>, String> {
             std::fs::read(path)
@@ -82,10 +86,11 @@ impl RedisTls {
     /// The URL to connect to: `ssl_active = true` makes a plain `redis://` URL `rediss://`, like
     /// Celery passing `broker_use_ssl` to the redis transport.
     pub fn url<'a>(&self, url: &'a str) -> Cow<'a, str> {
-        if self.active
-            && let Some(rest) = url.strip_prefix("redis://")
-        {
-            return Cow::Owned(format!("rediss://{rest}"));
+        if self.active {
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("redis://") && !lower.starts_with("rediss://") {
+                return Cow::Owned(format!("rediss://{}", &url["redis://".len()..]));
+            }
         }
         url.into()
     }
@@ -147,5 +152,17 @@ mod tests {
             RedisTls::default().url("redis://host:6379/0"),
             "redis://host:6379/0"
         );
+    }
+
+    #[test]
+    fn ssl_active_upgrades_scheme_case_insensitively() {
+        let tls = RedisTls {
+            active: true,
+            ..Default::default()
+        };
+        assert_eq!(tls.url("REDIS://host:6379/0"), "rediss://host:6379/0");
+        assert_eq!(tls.url("Redis://host:6379/0"), "rediss://host:6379/0");
+        // already TLS, any case: leave it alone
+        assert_eq!(tls.url("REDISS://host:6379/0"), "REDISS://host:6379/0");
     }
 }
