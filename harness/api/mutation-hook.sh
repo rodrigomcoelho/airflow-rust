@@ -223,9 +223,10 @@ if [ -z "$seen_ready" ]; then
 fi
 echo "### retry rows"
 P "
-  select 'retry|' || try_number || '|' || coalesce(state, 'null') || '|' || coalesce(queue, 'null')
+  select 'retry|' || try_number || '|' || coalesce(state, 'null') || '|' || coalesce(queue, 'null') || '|' || pool || '|'
+         || coalesce(priority_weight::text, 'null') || '|' || coalesce(encode(executor_config, 'hex'), 'null')
     from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and task_id = 'flaky'
-   order by try_number\"
+   order by try_number"
 
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ]; then
   if grep -Eq 'mutation_hook|/backfills' "$FALLBACK_LOG"; then
