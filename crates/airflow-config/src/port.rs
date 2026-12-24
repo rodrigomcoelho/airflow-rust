@@ -852,12 +852,34 @@ mod tests {
         let ini = "[dag_processor]\ndag_bundle_config_list = [\n        {\n            \"name\": \"dags-folder\",\n            \"classpath\": \"airflow.dag_processing.bundles.local.LocalDagBundle\",\n            \"kwargs\": {}\n        }\n    ]\n\n[s_blank]\nkey = line1\n\n    line2\n\n[s_comment]\nkey = line1\n    # this is a comment\n    line2\n\n[s_eq]\nkey = line1\n    foo = bar\n\n[s_indent]\n    key = value\n";
         let v = parse_ini(ini);
         assert_eq!(
-            v.get(&("dag_processor".to_string(), "dag_bundle_config_list".to_string())).map(String::as_str),
-            Some("[\n{\n\"name\": \"dags-folder\",\n\"classpath\": \"airflow.dag_processing.bundles.local.LocalDagBundle\",\n\"kwargs\": {}\n}\n]")
+            v.get(&(
+                "dag_processor".to_string(),
+                "dag_bundle_config_list".to_string()
+            ))
+            .map(String::as_str),
+            Some(
+                "[\n{\n\"name\": \"dags-folder\",\n\"classpath\": \"airflow.dag_processing.bundles.local.LocalDagBundle\",\n\"kwargs\": {}\n}\n]"
+            )
         );
-        assert_eq!(v.get(&("s_blank".to_string(), "key".to_string())).map(String::as_str), Some("line1\n\nline2"));
-        assert_eq!(v.get(&("s_comment".to_string(), "key".to_string())).map(String::as_str), Some("line1\nline2"));
-        assert_eq!(v.get(&("s_eq".to_string(), "key".to_string())).map(String::as_str), Some("line1\nfoo = bar"));
-        assert_eq!(v.get(&("s_indent".to_string(), "key".to_string())).map(String::as_str), Some("value"));
+        assert_eq!(
+            v.get(&("s_blank".to_string(), "key".to_string()))
+                .map(String::as_str),
+            Some("line1\n\nline2")
+        );
+        assert_eq!(
+            v.get(&("s_comment".to_string(), "key".to_string()))
+                .map(String::as_str),
+            Some("line1\nline2")
+        );
+        assert_eq!(
+            v.get(&("s_eq".to_string(), "key".to_string()))
+                .map(String::as_str),
+            Some("line1\nfoo = bar")
+        );
+        assert_eq!(
+            v.get(&("s_indent".to_string(), "key".to_string()))
+                .map(String::as_str),
+            Some("value")
+        );
     }
 }
