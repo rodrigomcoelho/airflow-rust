@@ -671,13 +671,12 @@ pub async fn expand_placeholder(
         let promoted = try_number.max(last.get(&0).map(|last| last + 1).unwrap_or(0));
         sqlx::query(
             "update task_instance set region_index = 0, \
-                    max_tries = $3 + $4, try_number = $3, updated_at = now() \
+                    max_tries = max_tries + ($3 - try_number), try_number = $3, updated_at = now() \
              where id = $1::uuid and region_id = $2::uuid and region_index = -1",
         )
         .bind(ti_id)
         .bind(&region_id)
         .bind(promoted)
-        .bind(task_retries)
         .execute(&mut **tx)
         .await?;
         ti_id.to_string()
@@ -1764,6 +1763,58 @@ mod tests {
                 (5, None, 0, 2),
             ]
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn expand_promotes_placeholder_with_original_max_tries_formula() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // retries=2, placeholder cleared once: try_number=2, max_tries = previous try 1 + retries 2 = 3.
+        sqlx::query(
+            r#"
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, state, working_set, hostname, region_id,
+                                       region_index)
+            values ($1::uuid, 'm', $2, $3, 2, 3, 'default_pool', 1, 'scheduled', true,
+                    'test', $4::uuid, -1)
+            "#,
+        )
+        .bind("00000000-0000-0000-0000-0000000000a1")
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .bind(DB_REGION)
+        .execute(pool)
+        .await
+        .expect("placeholder");
+        let mut dag = empty_dag();
+        dag.tasks.insert("m".to_string(), producer("m", true));
+        dag.tasks.get_mut("m").unwrap().retries = 2;
+        let mut tx = pool.begin().await.expect("transaction");
+        let expanded = expand_placeholder(
+            &mut tx,
+            DB_DAG,
+            DB_RUN,
+            "m",
+            "00000000-0000-0000-0000-0000000000a1",
+            &literal_facts(2),
+            &dag,
+        )
+        .await
+        .expect("expand");
+        assert_eq!(expanded, Expanded::Happened);
+        let row: (i32, i32, i32) = sqlx::query_as(
+            "select region_index, try_number, max_tries from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' and region_index = 0",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("promoted");
+        // Promotion keeps the original max_tries (3), not retries + promoted_try (4).
+        assert_eq!(row, (0, 2, 3));
     }
 
     #[tokio::test]

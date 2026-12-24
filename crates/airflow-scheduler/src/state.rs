@@ -105,11 +105,14 @@ impl TaskFacts {
             retry_delay_secs: settings
                 .map(|settings| settings.retry_delay)
                 .unwrap_or(300.0),
-            retries: task
-                .get("retries")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0)
-                .max(0.0) as i32,
+            retries: settings
+                .map(|settings| settings.max_tries as i32)
+                .unwrap_or_else(|| {
+                    task.get("retries")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as i32
+                }),
             max_active_tis_per_dag: task.get("max_active_tis_per_dag").and_then(Value::as_i64),
             max_active_tis_per_dagrun: task
                 .get("max_active_tis_per_dagrun")

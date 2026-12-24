@@ -193,7 +193,10 @@ echo "scheduler_job=$(P "select hostname || '|' || job_type || '|' || state from
 # Revise probe: shrink/grow after a clear, and index 0 cleared before a grow.
 revise_clear() {
   local body="$1" status
-  status=$(curl -sS -o /tmp/mapped-revise-clear.json -w '%{http_code}' -X POST     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'     -d "$body"     "$BASE/api/v2/dags/mapped_revise_probe/clearTaskInstances")
+  status=$(curl -sS -o /tmp/mapped-revise-clear.json -w '%{http_code}' -X POST \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "$body" \
+    "$BASE/api/v2/dags/mapped_revise_probe/clearTaskInstances")
   [ "$status" = "200" ] || {
     echo "clear mapped_revise_probe failed with $status: $(cat /tmp/mapped-revise-clear.json)" >&2
     exit 1
@@ -213,10 +216,12 @@ wait_revise() {
   }
 }
 # Case 3: clear index 0 of grow_cleared_out before the producer grows.
-revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["grow_cleared_out"],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":[["grow_cleared_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
 wait_revise
-# Now grow/shrink the producers (they return a different length on try 2).
-revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["shrink_src","grow_src","grow_cleared_src"],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+# Clear each producer together with one mapped index so the scheduler revises (not a whole-task expansion).
+revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["shrink_src",["shrink_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["grow_src",["grow_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+revise_clear '{"dry_run":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["grow_cleared_src",["grow_cleared_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
 wait_revise
 
 # A probe that never branches proves nothing even when both sides agree: require the state each
