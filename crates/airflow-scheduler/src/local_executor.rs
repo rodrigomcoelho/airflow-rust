@@ -209,38 +209,39 @@ impl LocalExecutorSupervisor {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 std::mem::take(&mut inner.in_flight)
             };
-            for result in &drained {
-                in_flight.remove(&result.external_id);
-            }
-            let mut drain_error = None;
-            for result in &drained {
-                if let Err(err) = crate::local_executor::apply_result(pool, job_id, result).await {
-                    drain_error = Some(err);
-                    break;
+            let mut remaining_drained: std::collections::VecDeque<Outbound> = drained.into();
+            while let Some(result) = remaining_drained.pop_front() {
+                match crate::local_executor::apply_result(pool, job_id, &result).await {
+                    Ok(()) => {
+                        in_flight.remove(&result.external_id);
+                    }
+                    Err(err) => {
+                        remaining_drained.push_front(result);
+                        let mut inner = self
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        for (external_id, ti_id) in in_flight {
+                            inner.in_flight.insert(external_id, ti_id);
+                        }
+                        while let Some(r) = remaining_drained.pop_back() {
+                            inner.ready.push_front(r);
+                        }
+                        return Err(err);
+                    }
                 }
-                self.remove_in_flight(&result.external_id);
-            }
-            if let Some(err) = drain_error {
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                for (external_id, ti_id) in &in_flight {
-                    inner.in_flight.insert(external_id.clone(), ti_id.clone());
-                }
-                return Err(err);
             }
             // Then fail the rest at once.
-            for (external_id, ti_id) in &in_flight {
+            for (external_id, ti_id) in in_flight {
                 let guard = crate::port::FailureGuard {
-                    external_executor_id: external_id,
+                    external_executor_id: &external_id,
                     queued_by_job_id: job_id,
                     reject_resumed_success: false,
                     log_event: None,
                 };
                 let _ = crate::port::handle_attempt_failure(
                     pool,
-                    ti_id,
+                    &ti_id,
                     &["queued", "running"],
                     "local executor supervisor died",
                     None,
@@ -248,7 +249,6 @@ impl LocalExecutorSupervisor {
                 )
                 .await;
             }
-            // Stash nothing; drained applied.
         }
 
         // Spawn if needed.
@@ -422,6 +422,10 @@ impl LocalExecutorSupervisor {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
+            while let Ok(result) = running.result_rx.try_recv() {
+                let _ = crate::local_executor::apply_result(pool, job_id, &result).await;
+                self.remove_in_flight(&result.external_id);
+            }
             // Drain any deferred results and fail remaining in-flight attempts.
             self.poll_ready();
             while let Some(result) = self.peek_result() {
@@ -440,23 +444,23 @@ impl LocalExecutorSupervisor {
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect()
             };
-            for (external_id, ti_id) in &remaining {
+            for (external_id, ti_id) in remaining {
                 let guard = crate::port::FailureGuard {
-                    external_executor_id: external_id,
+                    external_executor_id: &external_id,
                     queued_by_job_id: job_id,
                     reject_resumed_success: false,
                     log_event: None,
                 };
                 let _ = crate::port::handle_attempt_failure(
                     pool,
-                    ti_id,
+                    &ti_id,
                     &["queued", "running"],
                     "local executor scheduler shutdown",
                     None,
                     Some(guard),
                 )
                 .await;
-                self.remove_in_flight(external_id);
+                self.remove_in_flight(&external_id);
             }
             // kill group if still alive
             if !running.dead.load(Ordering::SeqCst) {
