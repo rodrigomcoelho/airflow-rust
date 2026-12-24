@@ -397,21 +397,12 @@ async fn read_lengths(
                 .iter()
                 .map(|row| (row.get("state"), row.get("map_index")))
                 .collect();
-            let in_non_nil_region = task_rows.iter().any(|row| {
-                row.get::<Option<String>, _>("region_id").as_deref()
-                    != Some(airflow_dags::task_scope::SENTINEL.to_string().as_str())
-            });
-            if in_non_nil_region {
-                // Region-dependent: one global length would trim valid indexes of other regions.
-                None
-            } else {
-                mapped_producer_length(
-                    &rows,
-                    dag.mapped
-                        .get(task)
-                        .is_some_and(|context| !context.groups.is_empty()),
-                )
-            }
+            mapped_producer_length(
+                &rows,
+                dag.mapped
+                    .get(task)
+                    .is_some_and(|context| !context.groups.is_empty()),
+            )
         } else if dag.mapped.contains_key(task) {
             // A member of a mapped group is not mapped itself: its XCom coordinate is per instance.
             None
@@ -1825,7 +1816,7 @@ mod tests {
         let scratch = scratch().await;
         let pool = scratch.pool();
         seed_run(pool).await;
-        // Mapped producer with finished rows in a non-nil region (DB_REGION).
+        // Mapped producer in a mapped group, rows in a non-nil region (DB_REGION).
         for (i, id) in [
             (0, "00000000-0000-0000-0000-000000000201"),
             (1, "00000000-0000-0000-0000-000000000202"),
@@ -1835,7 +1826,20 @@ mod tests {
         }
         let mut dag = empty_dag();
         dag.tasks.insert("p".to_string(), producer("p", true));
-        dag.mapped.insert("p".to_string(), MappedFacts::default());
+        dag.mapped.insert(
+            "p".to_string(),
+            MappedFacts {
+                expand_input: None,
+                groups: vec![airflow_dags::task_settings::MappedGroup {
+                    group_id: "g".to_string(),
+                    input: json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "list", "__var": [1, 2]}}}
+                    }),
+                }],
+                in_loop: false,
+            },
+        );
         let mut tx = pool.begin().await.expect("tx");
         let lengths = read_lengths(&mut tx, DB_DAG, DB_RUN, &["p".to_string()], &dag)
             .await
