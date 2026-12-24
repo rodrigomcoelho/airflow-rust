@@ -235,7 +235,7 @@ expect_ti() {
   actual_state="${actual%%:*}"
   actual_try="${actual#*:}"
   [ "$actual_state" = "$state" ] && [ -z "$try" -o "$actual_try" = "$try" ] || {
-    echo "expected $dag/$run $task[$index] '$state' try '${try:-any}', got '$actual'" >&2
+    echo "expected $dag/$run ${task}[${index}] '$state' try '${try:-any}', got '$actual'" >&2
     exit 1
   }
 }
