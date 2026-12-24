@@ -91,10 +91,18 @@ async fn log_file(State(state): State<Arc<Logs>>, request: Request) -> Response 
         return StatusCode::NOT_FOUND.into_response();
     };
     let relative = airflow_dags::query::percent_decode(encoded);
-    let Some(claims) = authorized(&state, &request) else {
-        return StatusCode::FORBIDDEN.into_response();
+    let claims = match authorized(&state, &request) {
+        Ok(claims) => claims,
+        Err(reason) => {
+            eprintln!("airflow-triggerer: trigger log denied {relative}: {reason}");
+            return StatusCode::FORBIDDEN.into_response();
+        }
     };
     if claims.filename.as_deref() != Some(relative.as_str()) {
+        eprintln!(
+            "airflow-triggerer: trigger log denied {relative}: filename claim mismatch (claim={:?})",
+            claims.filename
+        );
         return StatusCode::FORBIDDEN.into_response();
     }
     match read(&state.base, &relative).await {
@@ -106,11 +114,14 @@ async fn log_file(State(state): State<Arc<Logs>>, request: Request) -> Response 
 /// `JWTAuthStaticFiles.validate_jwt_token`: HS512 with `[api] secret_key`, audience
 /// `task-instance-logs`, `exp`/`nbf` required with `[webserver] log_request_clock_grace` leeway,
 /// and an `iat` in the future rejected.
-fn authorized(state: &Logs, request: &Request) -> Option<Claims> {
-    let header = request.headers().get(header::AUTHORIZATION)?;
-    let token = header.to_str().ok()?.trim();
+fn authorized(state: &Logs, request: &Request) -> Result<Claims, &'static str> {
+    let header = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .ok_or("missing Authorization header")?;
+    let token = header.to_str().map_err(|_| "invalid Authorization header")?.trim();
     let token = token.strip_prefix("Bearer ").unwrap_or(token);
-    let secret = state.secret.as_deref()?;
+    let secret = state.secret.as_deref().ok_or("api secret_key is not configured")?;
     let mut validation = Validation::new(Algorithm::HS512);
     validation.set_audience(&[AUDIENCE]);
     validation.set_required_spec_claims(&["exp", "nbf", "iat"]);
@@ -118,10 +129,11 @@ fn authorized(state: &Logs, request: &Request) -> Option<Claims> {
     validation.validate_nbf = true;
     let claims = decode::<Claims>(
         token,
-        &DecodingKey::from_secret(secret.as_bytes()).ok()?,
+        &DecodingKey::from_secret(secret.as_bytes())
+            .map_err(|_| "invalid secret key")?,
         &validation,
     )
-    .ok()?
+    .map_err(|_| "invalid or expired token")?
     .claims;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -131,9 +143,9 @@ fn authorized(state: &Logs, request: &Request) -> Option<Claims> {
         .iat
         .is_some_and(|issued| issued > now + state.leeway as i64)
     {
-        return None;
+        return Err("token iat is in the future");
     }
-    Some(claims)
+    Ok(claims)
 }
 
 /// `FileTaskHandler._read_from_local` through StaticFiles: a path inside the base folder only.
