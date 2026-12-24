@@ -56,7 +56,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-phase() { echo "phase: $*" >&2; }
+phase() { echo "phase[$(date -u +%Y-%m-%dT%H:%M:%SZ)]: $*" >&2; }
 
 # Stops a native process: SIGTERM, at most 15 s, then SIGKILL with an error that names it.
 stop_native() {
