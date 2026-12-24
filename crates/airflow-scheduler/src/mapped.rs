@@ -831,11 +831,12 @@ pub async fn revise_map_indexes(
         .filter(|index| *index >= total as i32)
         .collect();
     removed.sort_unstable();
-    if !removed.is_empty() {
+    let updated = if !removed.is_empty() {
         sqlx::query(
             "update task_instance set state = 'removed', updated_at = now() \
              where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
-               and region_index = any($5) and working_set",
+               and region_index = any($5) and working_set \
+               and state is distinct from 'removed'",
         )
         .bind(dag_id)
         .bind(run_id)
@@ -843,8 +844,11 @@ pub async fn revise_map_indexes(
         .bind(&region_id)
         .bind(&removed)
         .execute(&mut **tx)
-        .await?;
-    }
+        .await?
+        .rows_affected()
+    } else {
+        0
+    };
     let missing: Vec<i32> = (0..total as i32)
         .filter(|index| !existing.contains(index))
         .collect();
@@ -874,7 +878,7 @@ pub async fn revise_map_indexes(
         .await?;
     }
     Ok(Revised {
-        changed: !removed.is_empty() || !missing.is_empty(),
+        changed: updated > 0 || !missing.is_empty(),
         removed,
     })
 }
