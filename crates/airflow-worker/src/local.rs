@@ -88,8 +88,7 @@ fn slots_from_args(args: &[String]) -> usize {
         index += 1;
     }
     let configured = slots.or_else(|| {
-        airflow_config::get("core", "parallelism")
-            .and_then(|value| value.trim().parse().ok())
+        airflow_config::get("core", "parallelism").and_then(|value| value.trim().parse().ok())
     });
     match configured {
         Some(value) if value > 0 => value,

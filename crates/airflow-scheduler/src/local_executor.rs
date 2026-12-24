@@ -198,7 +198,10 @@ impl LocalExecutorSupervisor {
             kill_group(running.pgid, "-KILL");
             // Drain whatever results arrived before death, including any deferred ones.
             let mut drained: VecDeque<Outbound> = {
-                let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 std::mem::take(&mut inner.ready)
             };
             while let Ok(result) = running.result_rx.try_recv() {
@@ -380,7 +383,6 @@ impl LocalExecutorSupervisor {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.ready.pop_front();
     }
-
 
     pub fn remove_in_flight(&self, external_id: &str) {
         let mut inner = self
