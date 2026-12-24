@@ -131,7 +131,7 @@ pub async fn defer(
             .as_deref()
             .filter(|keys| !keys.trim().is_empty()),
     )
-    .map_err(|err| sqlx::Error::Protocol(err))?;
+    .map_err(sqlx::Error::Protocol)?;
     let trigger_id: i32 = sqlx::query_scalar(
         "insert into trigger (classpath, kwargs, team_name, created_date)
          values ($1, $2, $3, $4) returning id",
