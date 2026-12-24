@@ -47,16 +47,9 @@ curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type:
 # The deferred state of every TI, while it waits: the trigger row and what the scheduler wrote.
 # The trigger id is per run and not selected; the classpath and the kwargs are compared.
 deferred_rows() {
-  psql_q "select 'deferred=' || ti.task_id || '|map=' || ti.region_index || '|try=' || ti.try_number
-                 || '|next=' || coalesce(ti.next_method, '-')
-                 || '|next_kwargs=' || coalesce(ti.next_kwargs::text, '-')
-                 || '|timeout=' || (ti.trigger_timeout is not null)::text
-                 || '|trigger=' || coalesce(t.classpath, '-')
-                 || '|kwargs=' || coalesce(t.kwargs::jsonb::text, '-')
-            from task_instance ti left join trigger t on t.id = ti.trigger_id
-           where ti.dag_id = 'start_from_trigger' and ti.run_id = 'sft_1'
-             and ti.state = 'deferred'
-           order by ti.task_id, ti.region_index"
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:5432/airflow" \
+    AIRFLOW__CORE__FERNET_KEY="${FERNET_KEY}" \
+    .venv/bin/python harness/scheduler/decrypt_deferred.py
 }
 # plain, templated, mapped (2), timeout, date_time.
 for _ in $(seq 1 120); do
