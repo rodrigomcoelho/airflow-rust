@@ -52,6 +52,15 @@ for _ in $(seq 1 120); do
 done
 [ "$(psql_q "select count(*) from task_instance where dag_id='fixed_task_loop' and run_id='loop_1' and task_id='accumulate.increment' and state='success'")" -ge 3 ] || {
   echo "the loop task did not finish" >&2; exit 1; }
+for _ in $(seq 1 120); do
+  loop_state=$(psql_q "select coalesce(state, '-') from dag_run where dag_id='fixed_task_loop' and run_id='loop_1'")
+  case "$loop_state" in success|failed) break ;; esac
+  sleep 2
+done
+case "$loop_state" in
+  success|failed) ;;
+  *) echo "the loop run did not finish: $loop_state" >&2; exit 1 ;;
+esac
 LOOP_REGION="$(psql_q "select distinct region_id from task_instance
                        where dag_id='fixed_task_loop' and run_id='loop_1'
                          and task_id='accumulate.increment' limit 1")"

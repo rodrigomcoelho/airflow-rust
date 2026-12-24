@@ -55,7 +55,9 @@ normalise() {
     -e 's#localhost:8080#localhost:<port>#g' \
     -e 's#localhost%3A18088#localhost%3A<port>#g' \
     -e 's#localhost%3A8088#localhost%3A<port>#g' \
-    -e 's#localhost%3A8080#localhost%3A<port>#g'
+    -e 's#localhost%3A8080#localhost%3A<port>#g' \
+    -e 's/(etag:[[:space:]]*(w\/)?)"[0-9]+-([0-9]+)"/\1"<mtime>-\3"/' \
+    -e 's/^last-modified:.*/last-modified: <http-date>/'
 }
 
 normalise_html() {

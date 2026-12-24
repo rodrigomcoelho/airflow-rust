@@ -60,6 +60,10 @@ fetch_header() {
   local value
   value=$(curl -sS -D - -o /dev/null "$BASE$path" | tr -d '\r' |
     awk -F': ' -v wanted="$name" 'tolower($1) == wanted { print $2 }')
+  case "$name" in
+    etag) value=$(printf '%s' "$value" | sed -E 's/[0-9]+-([0-9]+)/<mtime>-\1/') ;;
+    last-modified) value='<http-date>' ;;
+  esac
   printf '%s|%s\n' "$label" "$value"
 }
 

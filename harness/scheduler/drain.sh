@@ -18,6 +18,7 @@ state() {
 }
 
 sh scripts/db-reset.sh >/dev/null
+psql_q "update dag set is_paused = false where dag_id = 'canary'" >/dev/null
 
 if [ "$MODE" = "--rust" ]; then
   $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
