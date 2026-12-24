@@ -14,7 +14,7 @@ use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
-use airflow_config::executor::{CELERY_EXECUTOR_PATH, resolve_executor_name};
+use airflow_config::executor::{CELERY_EXECUTOR_PATH, LOCAL_EXECUTOR_PATH, resolve_executor_name};
 use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, token};
 
 use super::{
@@ -703,7 +703,12 @@ impl Scheduler {
                         continue;
                     }
                 };
-                if executor.module_path != CELERY_EXECUTOR_PATH {
+                let runnable = if self.local_executor.is_some() {
+                    executor.module_path == LOCAL_EXECUTOR_PATH
+                } else {
+                    executor.module_path == CELERY_EXECUTOR_PATH
+                };
+                if !runnable {
                     println!(
                         "airflow-scheduler: executor {} cannot run {}.{} yet; leaving it scheduled",
                         executor.display_name(),

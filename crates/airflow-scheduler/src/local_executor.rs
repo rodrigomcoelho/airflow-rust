@@ -305,13 +305,17 @@ impl LocalExecutorSupervisor {
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            inner
-                .running
-                .as_ref()
-                .map(|running| running.to_child.clone())
-                .ok_or_else(|| {
-                    SchedulerError::Config("local executor supervisor is not running".into())
-                })?
+            let Some(running) = inner.running.as_ref() else {
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .in_flight
+                    .remove(&inbound.external_id);
+                return Err(SchedulerError::Config(
+                    "local executor supervisor is not running".into(),
+                ));
+            };
+            running.to_child.clone()
         };
         let line = inbound.line();
         match to_child.try_send(line) {
@@ -327,6 +331,11 @@ impl LocalExecutorSupervisor {
                 ))
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .in_flight
+                    .remove(&inbound.external_id);
                 if let Some(running) = &self
                     .inner
                     .lock()
