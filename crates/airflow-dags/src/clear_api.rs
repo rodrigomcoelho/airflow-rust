@@ -1338,10 +1338,10 @@ async fn insert_ti(
             id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool, pool_slots,
             priority_weight, max_tries, executor, executor_config, operator,
             custom_operator_name, is_stub, region_index, region_id, state, working_set,
-            task_display_name, dag_version_id, context_carrier
+            task_display_name, dag_version_id, context_carrier, updated_at
         ) values (
             $1::uuid, $2, $3, $4, 0, '', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-            $16, $17::uuid, $18, true, $19, $20::uuid, $21
+            $16, $17::uuid, $18, true, $19, $20::uuid, $21, now()
         )
         "#,
     )

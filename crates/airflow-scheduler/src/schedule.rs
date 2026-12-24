@@ -902,7 +902,8 @@ impl Scheduler {
                    retry_reason = case when state = 'up_for_retry' then null else retry_reason end,
                    retry_delay_override = case when state = 'up_for_retry' then null
                                                else retry_delay_override end,
-                   retry_at = case when state = 'up_for_retry' then null else retry_at end
+                   retry_at = case when state = 'up_for_retry' then null else retry_at end,
+                   updated_at = now()
              where dag_id = $1 and run_id = $2 and working_set
                and (state is null or state not in
                     ('success', 'failed', 'skipped', 'removed', 'upstream_failed'))
@@ -935,7 +936,7 @@ impl Scheduler {
         // `_filter_tis_and_exclude_removed`: a TI whose task left the Dag becomes removed.
         let known: Vec<String> = facts.tasks.keys().cloned().collect();
         outcome.changed |= sqlx::query(
-            "update task_instance set state = 'removed' \
+            "update task_instance set state = 'removed', updated_at = now() \
              where dag_id = $1 and run_id = $2 and working_set \
                and state is distinct from 'removed' and task_id <> all($3)",
         )
@@ -1068,7 +1069,7 @@ impl Scheduler {
                             (task.retry_delay_secs * 1_000_000.0) as i64,
                         );
                     sqlx::query(
-                        "update task_instance set retry_at = $2 \
+                        "update task_instance set retry_at = $2, updated_at = now() \
                          where id = $1::uuid and retry_at is null and state = 'up_for_retry'",
                     )
                     .bind(id)
@@ -1557,7 +1558,8 @@ async fn write_ready(
                 update task_instance
                    set state = 'success', start_date = now(), end_date = now(),
                        duration = 0, try_number = greatest(try_number, 1),
-                       retry_at = null, retry_delay_override = null, retry_reason = null
+                       retry_at = null, retry_delay_override = null, retry_reason = null,
+                       updated_at = now()
                  where id = $1::uuid and state is not distinct from $2
                 "#,
         )
@@ -1571,7 +1573,8 @@ async fn write_ready(
             update task_instance
                set state = 'scheduled', scheduled_dttm = now(),
                    try_number = greatest(try_number, 1),
-                   retry_at = null, retry_delay_override = null, retry_reason = null
+                   retry_at = null, retry_delay_override = null, retry_reason = null,
+                   updated_at = now()
              where id = $1::uuid and state is not distinct from $2
             "#,
         )
@@ -1599,7 +1602,8 @@ async fn write_ready(
                        retry_reason = case when $3 = 'up_for_retry' then null else retry_reason end,
                        retry_delay_override = case when $3 = 'up_for_retry' then null
                                                    else retry_delay_override end,
-                       retry_at = case when $3 = 'up_for_retry' then null else retry_at end
+                       retry_at = case when $3 = 'up_for_retry' then null else retry_at end,
+                       updated_at = now()
                  where id = $1::uuid and state is not distinct from $3
                 "#,
             )

@@ -252,7 +252,9 @@ update task_instance ti
        pid = r.pid,
        executor = r.executor,
        executor_config = r.executor_config,
-       updated_at = r.updated_at,
+       -- The insert stamps updated_at but the hook saw it unset, as in 3.4.1 (the flush is
+       -- after the hook): an untouched column keeps the inserted value.
+       updated_at = coalesce(r.updated_at, ti.updated_at),
        rendered_map_index = r.rendered_map_index,
        context_carrier = r.context_carrier,
        external_executor_id = r.external_executor_id,

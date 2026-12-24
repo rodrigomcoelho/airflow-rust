@@ -107,6 +107,11 @@ mutation_hook_ab() {
     sh harness/api/mutation-hook.sh --rust > /tmp/suite-mutation-hook-rust.txt &&
     diff -q /tmp/suite-mutation-hook-original.txt /tmp/suite-mutation-hook-rust.txt
 }
+updated_at_ab() {
+  sh harness/api/updated-at.sh original > /tmp/suite-updated-at-original.txt &&
+    sh harness/api/updated-at.sh --rust > /tmp/suite-updated-at-rust.txt &&
+    diff -q /tmp/suite-updated-at-original.txt /tmp/suite-updated-at-rust.txt
+}
 permissions_ab() {
   sh harness/api/permissions.sh original > /tmp/suite-permissions-original.txt &&
     sh harness/api/permissions.sh --rust > /tmp/suite-permissions-rust.txt &&
@@ -421,6 +426,7 @@ step "api/list-filters" list_filters_ab
 step "api/run-delete" run_delete_ab
 step "api/mapped-creation" mapped_creation_ab
 step "api/mutation-hook" mutation_hook_ab
+step "api/updated-at" updated_at_ab
 step "api/permissions" permissions_ab
 step "api/warnings" warnings_ab
 step "api/favorites" favorites_ab
