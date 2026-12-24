@@ -61,6 +61,10 @@ for _ in $(seq 1 60); do
   [ "$(psql_q "select coalesce(state, '-') from task_instance where dag_id = 'task_callback_probe' and run_id = 'task_callback_1' and task_id = 'hang'")" = "running" ] && break
   sleep 2
 done
+[ "$(psql_q "select coalesce(state, '-') from task_instance where dag_id = 'task_callback_probe' and run_id = 'task_callback_1' and task_id = 'hang'")" = "running" ] || {
+  echo "the task did not reach running" >&2
+  exit 1
+}
 
 if [ "$MODE" = "--rust" ]; then
   pkill -f "airflow-worker" 2>/dev/null || true
