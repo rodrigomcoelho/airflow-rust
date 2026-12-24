@@ -199,8 +199,9 @@ pub fn callback_failure_body(error: &CallbackError) -> String {
 }
 
 /// Build the runner command for a stored `CallbackTrigger` row (the Rust side of the wrapper
-/// constructor in `triggers/callback.py:62-73`).
-pub fn callback_command(kwargs: &Value) -> Result<Value, String> {
+/// constructor in `triggers/callback.py:62-73`). The id is the trigger row's: the runner keys
+/// its task, its log context and its frames by it.
+pub fn callback_command(id: i32, kwargs: &Value) -> Result<Value, String> {
     let map = kwargs
         .as_object()
         .ok_or_else(|| "CallbackTrigger kwargs must be a JSON object".to_string())?;
@@ -228,6 +229,7 @@ pub fn callback_command(kwargs: &Value) -> Result<Value, String> {
     Ok(serde_json::json!({
         "type": "create",
         "mode": "callback",
+        "id": id,
         "callback_path": callback_path,
         "kwargs": callback_kwargs,
     }))
@@ -552,21 +554,69 @@ mod tests {
             "callback_kwargs": {"context": {"deadline": {"id": "d"}}}
         });
         assert_eq!(
-            callback_command(&kwargs).unwrap(),
+            callback_command(7, &kwargs).unwrap(),
             json!({
                 "type": "create",
                 "mode": "callback",
+                "id": 7,
                 "callback_path": "scripts.deadline_callback_probe.notify",
                 "kwargs": {"context": {"deadline": {"id": "d"}}}
             })
         );
         assert_eq!(
-            callback_command(&json!({"callback_path": "x.y"})).unwrap()["kwargs"],
+            callback_command(7, &json!({"callback_path": "x.y"})).unwrap()["kwargs"],
             json!({})
         );
-        assert!(callback_command(&json!({"callback_kwargs": {}})).is_err());
-        assert!(callback_command(&json!({"callback_path": "x.y", "callback_kwargs": 1})).is_err());
-        assert!(callback_command(&json!({"callback_path": "x.y", "other": 1})).is_err());
-        assert!(callback_command(&json!({"callback_path": "x.y", "queue": null})).is_ok());
+        assert!(callback_command(7, &json!({"callback_kwargs": {}})).is_err());
+        assert!(
+            callback_command(7, &json!({"callback_path": "x.y", "callback_kwargs": 1})).is_err()
+        );
+        assert!(callback_command(7, &json!({"callback_path": "x.y", "other": 1})).is_err());
+        assert!(callback_command(7, &json!({"callback_path": "x.y", "queue": null})).is_ok());
+    }
+
+    /// The real frame through the real runner: the JSON shape alone did not see a missing id.
+    #[tokio::test]
+    #[ignore = "runs the runner script: needs the Airflow SDK in .venv"]
+    async fn a_callback_create_command_runs_in_the_real_runner() {
+        use std::process::Stdio;
+        use std::time::Duration;
+        use tokio::io::AsyncWriteExt;
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let command = callback_command(
+            7,
+            &json!({"callback_path": "asyncio.sleep", "callback_kwargs": {"delay": 0}}),
+        )
+        .expect("command");
+        let mut child = tokio::process::Command::new(root.join(".venv/bin/python"))
+            .arg(root.join("scripts/triggerer_runner.py"))
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn the runner");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let start = json!({"type": "start", "job_id": 1, "on_kill_timeout": 30});
+        stdin
+            .write_all(format!("{start}\n{command}\n").as_bytes())
+            .await
+            .expect("write commands");
+        // Let the callback task run before the end of stdin shuts the runner down.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(stdin);
+        let output = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
+            .await
+            .expect("the runner ends")
+            .expect("wait");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "runner failed: {stderr}");
+        assert!(
+            stdout.contains(r#""type":"callback""#) && stdout.contains(r#""id":7"#),
+            "the callback did not run: stdout {stdout} stderr {stderr}"
+        );
+        assert!(!stderr.contains("KeyError"), "{stderr}");
     }
 }

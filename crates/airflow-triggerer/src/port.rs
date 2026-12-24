@@ -331,7 +331,7 @@ impl Triggerer {
                 )));
             }
         }
-        let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
+        let hostname = airflow_config::hostname::get_hostname().map_err(TriggererError::Config)?;
         let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
         // A previous triggerer whose heartbeat stopped is failed, as `Trigger.assign_unassigned`
         // treats it as dead and reassigns its triggers.
@@ -907,7 +907,7 @@ impl Triggerer {
                     }
                 };
                 let command = if item.classpath == event::CALLBACK_TRIGGER_CLASSPATH {
-                    match event::callback_command(kwargs) {
+                    match event::callback_command(item.id, kwargs) {
                         Ok(command) => {
                             running_callbacks.push(item.id);
                             command
@@ -1496,7 +1496,7 @@ pub async fn clean_unused(pool: &PgPool) -> Result<(), TriggererError> {
         ));
     }
     sqlx::query(
-        "update task_instance set trigger_id = null
+        "update task_instance set trigger_id = null, updated_at = now()
           where trigger_id is not null and (state is null or state != 'deferred')",
     )
     .execute(pool)
@@ -1811,7 +1811,8 @@ async fn fail_with(
                next_kwargs = jsonb_build_object('error', $3::text, 'traceback', $4::jsonb),
                trigger_id = null,
                state = 'scheduled',
-               scheduled_dttm = now()
+               scheduled_dttm = now(),
+               updated_at = now()
          where id = $1 and state = 'deferred' and working_set and trigger_id = $2
         "#,
     )
@@ -1993,7 +1994,8 @@ async fn resume_in(
                    set state = 'scheduled',
                        next_kwargs = $2,
                        trigger_id = null,
-                       scheduled_dttm = now()
+                       scheduled_dttm = now(),
+                       updated_at = now()
                  where id = $1
                 "#,
             )
@@ -2313,7 +2315,8 @@ async fn end_task(
                    duration = case when start_date is not null
                                    then extract(epoch from (now() - start_date)) end,
                    next_method = null,
-                   next_kwargs = null
+                   next_kwargs = null,
+                   updated_at = now()
              where id = $1
             "#,
         )
@@ -2321,7 +2324,7 @@ async fn end_task(
         .execute(&mut *tx)
         .await?;
         let successor = airflow_execution::successor(&mut tx, ti.id).await?;
-        sqlx::query("update task_instance set state = 'up_for_retry' where id = $1::uuid")
+        sqlx::query("update task_instance set state = 'up_for_retry', updated_at = now() where id = $1::uuid")
             .bind(&successor)
             .execute(&mut *tx)
             .await?;
@@ -2339,7 +2342,8 @@ async fn end_task(
                    retry_reason = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_reason end,
                    retry_delay_override = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_delay_override end,
                    retry_at = case when state = 'up_for_retry' and $2 <> 'up_for_retry' then null else retry_at end,
-                   trigger_id = null
+                   trigger_id = null,
+                   updated_at = now()
              where id = $1
             "#,
         )
@@ -2384,7 +2388,8 @@ async fn submit_failure(pool: &PgPool, job_id: i32, trigger_id: i32, traceback: 
                next_kwargs = jsonb_build_object('error', 'Trigger failure', 'traceback',
                                               case when $2::text is null then null else jsonb_build_array($2::text) end),
                trigger_id = null,
-               scheduled_dttm = now()
+               scheduled_dttm = now(),
+               updated_at = now()
          where trigger_id = $1 and state = 'deferred' and working_set
            and exists (select 1 from trigger t where t.id = $1 and t.triggerer_id = $3)
         "#,

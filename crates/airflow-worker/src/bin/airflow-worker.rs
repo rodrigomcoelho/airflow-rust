@@ -36,6 +36,24 @@ fn redact(url: &str) -> String {
     redacted
 }
 
+/// Where the broker URL came from, for an error a user must act on: the service override, the
+/// environment, `airflow.cfg` or the built-in default.
+fn broker_source(override_var: &str) -> String {
+    let set = |name: &str| std::env::var(name).is_ok_and(|value| !value.trim().is_empty());
+    if set(override_var) {
+        return override_var.to_string();
+    }
+    let mut source = "the default";
+    for key in ["broker_url", "broker_url_cmd", "broker_url_secret"] {
+        match airflow_config::source("celery", key) {
+            Some("environment") => return "the environment".to_string(),
+            Some("airflow.cfg") => source = "airflow.cfg [celery] broker_url",
+            _ => {}
+        }
+    }
+    source.to_string()
+}
+
 fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
     redis::Client::open(url)?.get_connection()
 }
@@ -97,7 +115,11 @@ fn consume(
         let mut connection = match connection(url) {
             Ok(connection) => connection,
             Err(err) => {
-                eprintln!("airflow-worker: slot {slot} cannot reach the broker: {err}");
+                eprintln!(
+                    "airflow-worker: slot {slot} cannot reach the broker {} (from {}): {err}",
+                    redact(url),
+                    broker_source("RUST_WORKER_REDIS_URL")
+                );
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
@@ -366,15 +388,22 @@ fn handle_frame(
 }
 
 fn main() {
-    let url = std::env::var("RUST_WORKER_REDIS_URL")
-        .unwrap_or_else(|_| "redis://localhost:16379/0".to_string());
+    let url = match airflow_config::celery_broker_url(
+        "RUST_WORKER_REDIS_URL",
+        "redis://localhost:16379/0",
+    ) {
+        Ok(url) => url,
+        Err(err) => {
+            eprintln!("airflow-worker: {err}");
+            std::process::exit(2);
+        }
+    };
     let node = std::env::var("RUST_WORKER_NODENAME").unwrap_or_else(|_| {
-        format!(
-            "celery@{}",
-            std::env::var("HOSTNAME")
-                .or_else(|_| std::env::var("HOST"))
-                .unwrap_or_else(|_| "localhost".to_string())
-        )
+        let hostname = airflow_config::hostname::get_hostname().unwrap_or_else(|error| {
+            eprintln!("airflow-worker: {error}");
+            std::process::exit(1);
+        });
+        format!("celery@{hostname}")
     });
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         match airflow_worker::pidbox::check(&url, &node, Duration::from_secs(1)) {
