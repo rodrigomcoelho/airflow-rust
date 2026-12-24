@@ -9,7 +9,7 @@ pub async fn run(
     pool: &PgPool,
     refresh: Option<&crate::port::Refresh>,
     id: &str,
-) -> Result<Option<String>, ExecutionError> {
+) -> Result<String, ExecutionError> {
     let callback_id = uuid::Uuid::parse_str(id)
         .map_err(|_| ExecutionError::NotFound(serde_json::json!({ "reason": "not_found", "message": format!("Callback {id} not found") })))?;
 
@@ -45,12 +45,11 @@ pub async fn run(
         .map_err(ExecutionError::Database)?;
     tx.commit().await.map_err(ExecutionError::Database)?;
 
-    let token = match refresh {
-        Some(refresh) => {
-            let now = crate::token_refresh::now();
-            execution_token(id, refresh, now).ok()
-        }
-        None => None,
-    };
+    let refresh = refresh.ok_or_else(|| {
+        ExecutionError::Internal("execution token refresh is not configured".into())
+    })?;
+    let now = crate::token_refresh::now();
+    let token = execution_token(id, refresh, now)
+        .map_err(|err| ExecutionError::Internal(format!("cannot mint execution token: {err}")))?;
     Ok(token)
 }

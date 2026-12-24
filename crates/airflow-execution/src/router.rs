@@ -1503,6 +1503,12 @@ struct PreviousDagRunQuery {
     state: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+struct PreviousDagRunCompatQuery {
+    logical_date: chrono::DateTime<chrono::Utc>,
+    state: Option<String>,
+}
+
 async fn get_previous_dag_run(
     State(app): State<std::sync::Arc<App>>,
     Query(query): Query<PreviousDagRunQuery>,
@@ -2233,19 +2239,19 @@ async fn run_callback(
 ) -> Response {
     let _ = claims;
     match crate::callback::run(app.pool, app.refresh.as_ref(), &callback_id).await {
-        Ok(Some(token)) => {
+        Ok(token) => {
             let mut response = StatusCode::NO_CONTENT.into_response();
             if let Ok(value) = token.parse() {
                 response.headers_mut().insert("Refreshed-API-Token", value);
             }
             response
         }
-        Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => execution_error(err),
     }
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConnectionTestPatchBody {
     state: String,
     #[serde(default)]
@@ -2287,6 +2293,16 @@ async fn patch_connection_test(
                 .into_response();
         }
     };
+    if let Some(msg) = &body.result_message
+        && msg.chars().count() > 2000
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::json!({"detail": "result_message too long"}).to_string(),
+        )
+            .into_response();
+    }
     // validate terminal state
     if body.state != "success" && body.state != "failed" {
         return (
@@ -2353,21 +2369,32 @@ async fn clear_dag_run(
         }
     }
     // run existence
-    let run_exists: bool = sqlx::query_scalar(
+    let run_exists = sqlx::query_scalar::<_, bool>(
         "select exists(select 1 from dag_run where dag_id = $1 and run_id = $2)",
     )
     .bind(&dag_id)
     .bind(&run_id)
     .fetch_one(app.pool)
-    .await
-    .unwrap_or(false);
-    if !run_exists {
-        return (
-            StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "application/json")],
-            format!(r#"{{"detail":{{"reason":"not_found","message":"Dag run with run_id: '{run_id}' not found"}}}}"#),
-        )
-            .into_response();
+    .await;
+    match run_exists {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CONTENT_TYPE, "application/json")],
+                format!(r#"{{"detail":{{"reason":"not_found","message":"Dag run with run_id: '{run_id}' not found"}}}}"#),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            eprintln!("airflow-execution: db error: {err}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"detail":"Internal Server Error"}"#.to_string(),
+            )
+                .into_response();
+        }
     }
     let body_bytes = if body.is_empty() {
         format!(
@@ -2401,7 +2428,7 @@ async fn clear_dag_run(
 async fn get_previous_dag_run_compat(
     State(app): State<std::sync::Arc<App>>,
     Path(dag_id): Path<String>,
-    Query(query): Query<PreviousDagRunQuery>,
+    Query(query): Query<PreviousDagRunCompatQuery>,
     Extension(api_version): Extension<ApiVersion>,
 ) -> Response {
     // exists only from 2025-08-10 until 2026-04-06

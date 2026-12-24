@@ -68,13 +68,6 @@ pub async fn get_connection(pool: &PgPool, id: &str) -> Result<ConnectionData, E
             ),
         })));
     }
-    sqlx::query("update connection_test_request set state = 'running' where id = $1")
-        .bind(ct_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ExecutionError::Database)?;
-    tx.commit().await.map_err(ExecutionError::Database)?;
-
     let conn_id: String = row
         .try_get("connection_id")
         .map_err(ExecutionError::Database)?;
@@ -92,15 +85,26 @@ pub async fn get_connection(pool: &PgPool, id: &str) -> Result<ConnectionData, E
         .try_get("is_extra_encrypted")
         .map_err(ExecutionError::Database)?;
 
+    // decrypt before committing so a failure rolls back the RUNNING transition
+    let password = decrypt(password, is_encrypted)?;
+    let extra = decrypt(extra, is_extra_encrypted)?;
+
+    sqlx::query("update connection_test_request set state = 'running' where id = $1")
+        .bind(ct_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ExecutionError::Database)?;
+    tx.commit().await.map_err(ExecutionError::Database)?;
+
     Ok(ConnectionData {
         conn_id,
         conn_type,
         host,
         login,
-        password: decrypt(password, is_encrypted)?,
+        password,
         schema,
         port,
-        extra: decrypt(extra, is_extra_encrypted)?,
+        extra,
     })
 }
 
