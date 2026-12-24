@@ -937,17 +937,10 @@ impl Scheduler {
             } else {
                 publish_max_retries()
             };
-            match publish_with_retries(
-                self.config
-                    .redis_url
-                    .as_deref()
-                    .unwrap_or("redis://localhost:16379/0"),
-                &queue,
-                value,
-                retries,
-            )
-            .await
-            {
+            let redis_url = self.config.redis_url.as_deref().ok_or_else(|| {
+                SchedulerError::Config("redis broker url is not configured".into())
+            })?;
+            match publish_with_retries(redis_url, &queue, value, retries).await {
                 Ok(()) => {
                     broker_down = false;
                     println!("airflow-scheduler: queued {label}");
@@ -1047,7 +1040,7 @@ impl Scheduler {
                 },
                 log_path: Some(candidate.log_path.clone()),
                 ti,
-                sentry_integration: "sentry_sdk.integrations.celery.CeleryIntegration".to_string(),
+                sentry_integration: String::new(),
                 type_: WorkloadType::ExecuteTask,
             };
             let label = format!(
@@ -1063,7 +1056,8 @@ impl Scheduler {
                 .local_executor
                 .as_ref()
                 .expect("local executor")
-                .send(&inbound);
+                .send(self.pool, self.job_id, &inbound)
+                .await;
             match send_result {
                 Ok(()) => {
                     println!("airflow-scheduler: queued {label}");

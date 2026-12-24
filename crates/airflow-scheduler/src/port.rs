@@ -309,9 +309,13 @@ impl SchedulerConfig {
             only_idle: airflow_config::get("scheduler", "only_idle")
                 .and_then(|value| airflow_config::parse_bool(&value))
                 .unwrap_or(false),
-            redis_url: if airflow_config::get("core", "executor")
-                .unwrap_or_default()
-                .contains("Celery")
+            redis_url: if airflow_config::executor::executor_names()
+                .map(|names| {
+                    names.iter().any(|name| {
+                        name.module_path == airflow_config::executor::CELERY_EXECUTOR_PATH
+                    })
+                })
+                .unwrap_or(false)
             {
                 Some(airflow_config::celery_broker_url(
                     "RUST_SCHEDULER_REDIS_URL",
@@ -1168,7 +1172,7 @@ impl Scheduler {
     /// `Job.complete_execution`: a finite loop leaves a finished job row, not a stale heartbeat.
     pub async fn complete(&self) -> Result<(), SchedulerError> {
         if let Some(executor) = &self.local_executor {
-            executor.terminate();
+            executor.end(self.pool, self.job_id).await;
         }
         sqlx::query("update job set state = 'success', end_date = now() where id = $1")
             .bind(self.job_id)
@@ -1253,9 +1257,22 @@ impl Scheduler {
         actions += self.check_trigger_timeouts().await?;
         actions += self.check_awaiting_input_timeouts().await?;
         if let Some(executor) = &self.local_executor {
-            for result in executor.poll_results() {
-                crate::local_executor::apply_result(self.pool, self.job_id, &result).await?;
-                actions += 1;
+            executor.ensure_running(self.pool, self.job_id).await?;
+            let results = executor.poll_results();
+            let mut index = 0;
+            while index < results.len() {
+                match crate::local_executor::apply_result(self.pool, self.job_id, &results[index])
+                    .await
+                {
+                    Ok(()) => {
+                        executor.remove_in_flight(&results[index].external_id);
+                        index += 1;
+                    }
+                    Err(err) => {
+                        executor.defer_results(results[index..].to_vec());
+                        return Err(err);
+                    }
+                }
             }
             if executor.is_fatal() {
                 return Err(SchedulerError::Config(

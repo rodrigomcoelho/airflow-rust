@@ -2,12 +2,13 @@
 //! `airflow-worker --local-executor` supervisor process per scheduler, talking over a
 //! private pipe pair instead of Redis.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airflow_worker::local::{Inbound, Outbound, Outcome};
 
@@ -16,7 +17,8 @@ use sqlx::PgPool;
 use crate::port::SchedulerError;
 
 const MAX_RESTARTS: u32 = 5;
-const QUEUE_CAPACITY: usize = 64;
+const HEALTHY_RESET_SECS: u64 = 60;
+const QUEUE_CAPACITY_FACTOR: usize = 1;
 
 pub struct LocalExecutorSupervisor {
     parallelism: i64,
@@ -26,7 +28,10 @@ pub struct LocalExecutorSupervisor {
 struct Inner {
     running: Option<Running>,
     restarts: u32,
+    last_spawn: Option<Instant>,
     fatal: bool,
+    in_flight: HashMap<String, String>, // external_id -> ti id
+    pending_results: Vec<Outbound>,
 }
 
 struct Running {
@@ -35,7 +40,6 @@ struct Running {
     result_rx: mpsc::Receiver<Outbound>,
     dead: Arc<AtomicBool>,
     _threads: Vec<JoinHandle<()>>,
-    _child: Option<Child>,
 }
 
 impl LocalExecutorSupervisor {
@@ -45,59 +49,19 @@ impl LocalExecutorSupervisor {
             inner: Arc::new(Mutex::new(Inner {
                 running: None,
                 restarts: 0,
+                last_spawn: None,
                 fatal: false,
+                in_flight: HashMap::new(),
+                pending_results: Vec::new(),
             })),
         };
-        supervisor.ensure_running()?;
+        // spawn synchronously for the first attempt; death handling is not needed yet
+        supervisor.spawn_sync()?;
         Ok(supervisor)
     }
 
-    pub fn ensure_running(&self) -> Result<(), SchedulerError> {
+    fn spawn_sync(&self) -> Result<(), SchedulerError> {
         let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if inner.fatal {
-            return Err(SchedulerError::Config(
-                "local executor supervisor is not running and its restart limit was reached".into(),
-            ));
-        }
-        if let Some(running) = &inner.running
-            && !running.dead.load(Ordering::SeqCst)
-        {
-            return Ok(());
-        }
-        if inner.running.is_some() {
-            inner.running = None;
-        }
-        // Restart path (or first spawn).
-        if inner.running.is_none() && inner.restarts > 0 {
-            inner.restarts += 1;
-        }
-        if inner.restarts > MAX_RESTARTS {
-            inner.fatal = true;
-            return Err(SchedulerError::Config(format!(
-                "local executor supervisor exceeded {MAX_RESTARTS} restarts; refusing to run without an executor"
-            )));
-        }
-        match spawn(self.parallelism) {
-            Ok(running) => {
-                inner.running = Some(running);
-                Ok(())
-            }
-            Err(err) => {
-                inner.restarts += 1;
-                if inner.restarts > MAX_RESTARTS {
-                    inner.fatal = true;
-                }
-                Err(err)
-            }
-        }
-    }
-
-    pub fn send(&self, inbound: &Inbound) -> Result<(), SchedulerError> {
-        self.ensure_running()?;
-        let inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -106,20 +70,229 @@ impl LocalExecutorSupervisor {
                 "local executor supervisor is not available".into(),
             ));
         }
-        let Some(running) = &inner.running else {
-            return Err(SchedulerError::Config(
-                "local executor supervisor is not running".into(),
-            ));
+        let was_restart = inner.running.is_some() || inner.last_spawn.is_some();
+        if was_restart {
+            inner.restarts += 1;
+            if inner.restarts > MAX_RESTARTS {
+                inner.fatal = true;
+                return Err(SchedulerError::Config(format!(
+                    "local executor supervisor exceeded {MAX_RESTARTS} restarts; refusing to run without an executor"
+                )));
+            }
+        }
+        let worker_bin = worker_binary();
+        let capacity = (self.parallelism as usize).max(1) * QUEUE_CAPACITY_FACTOR;
+        let spawned = airflow_worker::sys::spawn_local_supervisor(&worker_bin, self.parallelism)
+            .map_err(|err| {
+                SchedulerError::Config(format!(
+                    "cannot start the local executor supervisor ({worker_bin}): {err}"
+                ))
+            })?;
+        let pgid = spawned.pgid;
+        let child = spawned.child;
+        let stdin = spawned.stdin;
+        let stdout = spawned.stdout;
+
+        let (to_child_tx, to_child_rx) = mpsc::sync_channel::<String>(capacity);
+        let (from_child_tx, from_child_rx) = mpsc::channel();
+        let dead = Arc::new(AtomicBool::new(false));
+
+        let dead_reader = dead.clone();
+        let tx_reader = from_child_tx.clone();
+        let reader_handle = std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty()
+                            && let Ok(outbound) = Outbound::parse(trimmed)
+                        {
+                            let _ = tx_reader.send(outbound);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            dead_reader.store(true, Ordering::SeqCst);
+        });
+
+        let dead_writer = dead.clone();
+        let writer_handle = std::thread::spawn(move || {
+            let mut stdin = stdin;
+            while let Ok(line) = to_child_rx.recv() {
+                let mut payload = line.into_bytes();
+                payload.push(b'\n');
+                if stdin.write_all(&payload).is_err() || stdin.flush().is_err() {
+                    break;
+                }
+            }
+            dead_writer.store(true, Ordering::SeqCst);
+        });
+
+        let dead_monitor = dead.clone();
+        let monitor_handle = std::thread::spawn(move || {
+            let mut child = child;
+            let _ = child.wait();
+            dead_monitor.store(true, Ordering::SeqCst);
+        });
+
+        inner.running = Some(Running {
+            pgid,
+            to_child: to_child_tx,
+            result_rx: from_child_rx,
+            dead,
+            _threads: vec![reader_handle, writer_handle, monitor_handle],
+        });
+        inner.last_spawn = Some(Instant::now());
+        if !was_restart {
+            inner.restarts = 0;
+        }
+        Ok(())
+    }
+
+    pub async fn ensure_running(&self, pool: &PgPool, job_id: i32) -> Result<(), SchedulerError> {
+        // Handle a dead supervisor before (re)spawning.
+        let dead_running = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if inner.fatal {
+                return Err(SchedulerError::Config(
+                    "local executor supervisor is not available".into(),
+                ));
+            }
+            if let Some(running) = &inner.running {
+                if running.dead.load(Ordering::SeqCst) {
+                    inner.running.take()
+                } else {
+                    // healthy long enough: reset the restart counter
+                    if let Some(spawned) = inner.last_spawn
+                        && spawned.elapsed().as_secs() >= HEALTHY_RESET_SECS
+                    {
+                        inner.restarts = 0;
+                    }
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some(running) = dead_running {
+            // Drain whatever results arrived before death.
+            let mut drained = Vec::new();
+            while let Ok(result) = running.result_rx.try_recv() {
+                drained.push(result);
+            }
+            let in_flight = {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                std::mem::take(&mut inner.in_flight)
+            };
+            // Apply drained results first.
+            for result in &drained {
+                let _ = crate::local_executor::apply_result(pool, job_id, result).await;
+            }
+            // Then fail the rest at once.
+            for (external_id, ti_id) in &in_flight {
+                let guard = crate::port::FailureGuard {
+                    external_executor_id: external_id,
+                    queued_by_job_id: job_id,
+                    reject_resumed_success: false,
+                    log_event: None,
+                };
+                let _ = crate::port::handle_attempt_failure(
+                    pool,
+                    ti_id,
+                    &["queued", "running"],
+                    "local executor supervisor died",
+                    None,
+                    Some(guard),
+                )
+                .await;
+            }
+            // Stash nothing; drained applied.
+        }
+
+        // Spawn if needed.
+        let needs_spawn = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.running.is_none()
+        };
+        if needs_spawn {
+            self.spawn_sync()?;
+        }
+        Ok(())
+    }
+
+    pub async fn send(
+        &self,
+        pool: &PgPool,
+        job_id: i32,
+        inbound: &Inbound,
+    ) -> Result<(), SchedulerError> {
+        self.ensure_running(pool, job_id).await?;
+        // extract ti id
+        let ti_id = inbound
+            .workload
+            .get("ti")
+            .and_then(|v| v.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        // insert in_flight
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.in_flight.insert(inbound.external_id.clone(), ti_id);
+        }
+        let to_child = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner
+                .running
+                .as_ref()
+                .map(|running| running.to_child.clone())
+                .ok_or_else(|| {
+                    SchedulerError::Config("local executor supervisor is not running".into())
+                })?
         };
         let line = inbound.line();
-        match running.to_child.try_send(line) {
+        match to_child.try_send(line) {
             Ok(()) => Ok(()),
-            Err(mpsc::TrySendError::Full(_)) => Err(SchedulerError::Config(
-                "local executor supervisor queue is full; the scheduler will retry next pass"
-                    .into(),
-            )),
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .in_flight
+                    .remove(&inbound.external_id);
+                Err(SchedulerError::Config(
+                    "local executor supervisor queue is full; retry next pass".into(),
+                ))
+            }
             Err(mpsc::TrySendError::Disconnected(_)) => {
-                running.dead.store(true, Ordering::SeqCst);
+                if let Some(running) = &self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .running
+                {
+                    running.dead.store(true, Ordering::SeqCst);
+                }
                 Err(SchedulerError::Config(
                     "local executor supervisor pipe closed".into(),
                 ))
@@ -127,18 +300,39 @@ impl LocalExecutorSupervisor {
         }
     }
 
+    // Running is not Clone; store Arc? We used inner.running.clone() but Running not Clone.
+    // Fix: avoid clone by not holding running outside lock. We'll adjust below.
     pub fn poll_results(&self) -> Vec<Outbound> {
-        let inner = self
+        let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut results = Vec::new();
+        let mut results = std::mem::take(&mut inner.pending_results);
         if let Some(running) = &inner.running {
             while let Ok(result) = running.result_rx.try_recv() {
                 results.push(result);
             }
         }
         results
+    }
+
+    pub fn defer_results(&self, results: Vec<Outbound>) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // prepend
+        let mut combined = results;
+        combined.append(&mut inner.pending_results);
+        inner.pending_results = combined;
+    }
+
+    pub fn remove_in_flight(&self, external_id: &str) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.in_flight.remove(external_id);
     }
 
     pub fn is_fatal(&self) -> bool {
@@ -148,12 +342,52 @@ impl LocalExecutorSupervisor {
             .fatal
     }
 
+    pub async fn end(&self, pool: &PgPool, job_id: i32) {
+        let running = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.running.take()
+        };
+        if let Some(running) = running {
+            // close stdin -> EOF after running tasks
+            drop(running.to_child);
+            // read results until disconnected/dead
+            loop {
+                match running.result_rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(result) => {
+                        let _ = crate::local_executor::apply_result(pool, job_id, &result).await;
+                        self.remove_in_flight(&result.external_id);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if running.dead.load(Ordering::SeqCst) {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            // kill group if still alive
+            if !running.dead.load(Ordering::SeqCst) {
+                kill_group(running.pgid, "-TERM");
+                std::thread::sleep(Duration::from_millis(200));
+                if !running.dead.load(Ordering::SeqCst) {
+                    kill_group(running.pgid, "-KILL");
+                }
+            }
+        }
+    }
+
     pub fn terminate(&self) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(running) = inner.running.take() {
+        let running = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.running.take()
+        };
+        if let Some(running) = running {
             kill_group(running.pgid, "-TERM");
             std::thread::sleep(Duration::from_millis(200));
             if !running.dead.load(Ordering::SeqCst) {
@@ -167,76 +401,6 @@ impl Drop for LocalExecutorSupervisor {
     fn drop(&mut self) {
         self.terminate();
     }
-}
-
-fn spawn(parallelism: i64) -> Result<Running, SchedulerError> {
-    let worker_bin = worker_binary();
-    let spawned =
-        airflow_worker::sys::spawn_local_supervisor(&worker_bin, parallelism).map_err(|err| {
-            SchedulerError::Config(format!(
-                "cannot start the local executor supervisor ({worker_bin}): {err}"
-            ))
-        })?;
-    let pgid = spawned.pgid;
-    let child = spawned.child;
-    let stdin = spawned.stdin;
-    let stdout = spawned.stdout;
-
-    let (to_child_tx, to_child_rx) = mpsc::sync_channel::<String>(QUEUE_CAPACITY);
-    let (from_child_tx, from_child_rx) = mpsc::channel();
-    let dead = Arc::new(AtomicBool::new(false));
-
-    let dead_reader = dead.clone();
-    let tx_reader = from_child_tx.clone();
-    let reader_handle = std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty()
-                        && let Ok(outbound) = Outbound::parse(trimmed)
-                    {
-                        let _ = tx_reader.send(outbound);
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        dead_reader.store(true, Ordering::SeqCst);
-    });
-
-    let dead_writer = dead.clone();
-    let writer_handle = std::thread::spawn(move || {
-        let mut stdin = stdin;
-        while let Ok(line) = to_child_rx.recv() {
-            let mut payload = line.into_bytes();
-            payload.push(b'\n');
-            if stdin.write_all(&payload).is_err() || stdin.flush().is_err() {
-                break;
-            }
-        }
-        dead_writer.store(true, Ordering::SeqCst);
-    });
-
-    let dead_monitor = dead.clone();
-    let monitor_handle = std::thread::spawn(move || {
-        let mut child = child;
-        let _ = child.wait();
-        dead_monitor.store(true, Ordering::SeqCst);
-    });
-
-    Ok(Running {
-        pgid,
-        to_child: to_child_tx,
-        result_rx: from_child_rx,
-        dead,
-        _threads: vec![reader_handle, writer_handle, monitor_handle],
-        _child: None,
-    })
 }
 
 fn worker_binary() -> String {

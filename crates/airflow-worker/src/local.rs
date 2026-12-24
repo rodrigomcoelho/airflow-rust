@@ -46,6 +46,7 @@ pub fn run_local(args: &[String]) -> i32 {
             return 1;
         }
     };
+    let _ = crate::sys::set_parent_death_signal();
     if let Err(err) = crate::sys::install_local_sigint() {
         eprintln!("airflow-worker: cannot install the local executor signal handlers: {err}");
     }

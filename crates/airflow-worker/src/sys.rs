@@ -447,6 +447,27 @@ pub fn install_local_sigint() -> io::Result<()> {
         if libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut()) != 0 {
             return Err(io::Error::last_os_error());
         }
+        if libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Ask the kernel to deliver SIGTERM to this process if its parent dies (Linux only).
+pub fn set_parent_death_signal() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        if libc::prctl(
+            libc::PR_SET_PDEATHSIG,
+            libc::SIGTERM as libc::c_ulong,
+            0,
+            0,
+            0,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(())
 }
@@ -516,15 +537,6 @@ pub fn spawn_local_supervisor(
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
-        #[cfg(target_os = "linux")]
-        unsafe {
-            command.pre_exec(|| {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
     }
     let mut child = command.spawn()?;
     let pgid = child.id() as i32;
