@@ -1055,7 +1055,7 @@ impl Scheduler {
         let group_skips = group_skip_decisions(facts, &by_task, &skip);
         // `revised_expansion_keys`: the removed indexes of every `(task, region)` already
         // revised in this pass, so a task with many indexes is revised once.
-        let mut revised_regions: HashMap<String, Vec<i32>> = HashMap::new();
+        let mut revised_regions: HashMap<(String, String), Vec<i32>> = HashMap::new();
 
         let now = Utc::now();
         for ((task_id, region), (id, old_state, retry_at, region_id)) in &ids {
@@ -1208,7 +1208,17 @@ impl Scheduler {
                             // expanded length may have changed after a producer re-ran. It can
                             // mark this very instance removed, so check before scheduling it.
                             if facts.mapped.contains_key(task_id) {
-                                let key = region_id.clone().unwrap_or_default();
+                                let Some(region_id) = region_id.clone() else {
+                                    // No region: not an expanded instance, nothing to revise.
+                                    outcome.ready.push(ReadyTi {
+                                        id: id.clone(),
+                                        task_id: task_id.clone(),
+                                        old_state: old_state.clone(),
+                                        action: ReadyAction::Schedule,
+                                    });
+                                    continue;
+                                };
+                                let key = (task_id.clone(), region_id);
                                 if !revised_regions.contains_key(&key) {
                                     let mapped_pass =
                                         mapped_pass.as_ref().expect("loaded when a task is mapped");
