@@ -1107,6 +1107,7 @@ impl Scheduler {
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(16)),
             run_failures: std::sync::Mutex::new(HashMap::new()),
             effective: std::sync::Mutex::new(HashMap::new()),
+            executors: Vec::new(),
             warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
             last_pool_warning: std::sync::Mutex::new(None),
         }
