@@ -265,6 +265,15 @@ expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 elsewhere -
 expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 group.inside 0 skipped
 expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 group.inside 1 skipped
 
+# mapped_revise_probe: revision after producer clear (shrink/grow/cleared index 0).
+expect_ti mapped_revise_probe mapped_revise_manual_1 shrink_out 3 removed 1
+expect_ti mapped_revise_probe mapped_revise_manual_1 shrink_out 0 success 2
+expect_ti mapped_revise_probe mapped_revise_manual_1 shrink_out 2 success 1
+expect_ti mapped_revise_probe mapped_revise_manual_1 grow_out 2 success 1
+expect_ti mapped_revise_probe mapped_revise_manual_1 grow_out 0 success 2
+expect_ti mapped_revise_probe mapped_revise_manual_1 grow_cleared_out 2 success 1
+expect_ti mapped_revise_probe mapped_revise_manual_1 grow_cleared_out 0 success 3
+
 dump() {
   local dag="$1" run="$2"
   printf '### %s/%s\n' "$dag" "$run"

@@ -732,7 +732,7 @@ async fn insert_map_instances(
     tries: &[i32],
     task_retries: i32,
     state: &Option<String>,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<String>, sqlx::Error> {
     let run_carrier: Option<Value> =
         sqlx::query_scalar("select context_carrier from dag_run where dag_id = $1 and run_id = $2")
             .bind(dag_id)
@@ -767,8 +767,7 @@ async fn insert_map_instances(
                old.unixname, old.queue, old.pool, old.pool_slots, old.priority_weight,
                slot.max_tries, old.executor, old.executor_config, old.operator,
                old.custom_operator_name, old.is_stub, slot.idx, old.region_id, $7, true,
-               -- 3.4.1 creates these instances without a display name: only the creation path sets it.
-               null, old.dag_version_id, slot.carrier, now()
+               old.task_display_name, old.dag_version_id, slot.carrier, now()
           from unnest($2::text[], $3::int[], $4::int[], $5::int[], $6::jsonb[])
                as slot(id, idx, try_number, max_tries, carrier)
          cross join task_instance old
@@ -784,7 +783,7 @@ async fn insert_map_instances(
     .bind(state)
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    Ok(ids)
 }
 
 /// What [`revise_map_indexes`] did.
@@ -794,6 +793,8 @@ pub struct Revised {
     pub removed: Vec<i32>,
     /// Whether a state changed or an instance was created.
     pub changed: bool,
+    /// Ids of missing indexes created by revision (state NULL, schedulable).
+    pub created: Vec<String>,
 }
 
 /// `_revise_map_indexes_if_mapped` (`dagrun.py:2575-2652`): the length of an already expanded
@@ -883,7 +884,7 @@ pub async fn revise_map_indexes(
             .iter()
             .map(|index| last.get(index).map(|last| last + 1).unwrap_or(0))
             .collect();
-        insert_map_instances(
+        let created = insert_map_instances(
             tx,
             dag_id,
             run_id,
@@ -894,10 +895,16 @@ pub async fn revise_map_indexes(
             &None,
         )
         .await?;
+        return Ok(Revised {
+            changed: true,
+            removed,
+            created,
+        });
     }
     Ok(Revised {
-        changed: updated > 0 || !missing.is_empty(),
+        changed: updated > 0,
         removed,
+        created: Vec::new(),
     })
 }
 
@@ -1812,6 +1819,16 @@ mod tests {
         .expect("promoted");
         // Promotion keeps the original max_tries (3), not retries + promoted_try (4).
         assert_eq!(row, (0, 2, 3));
+        let row1: (i32, i32) = sqlx::query_as(
+            "select try_number, max_tries from task_instance               where dag_id = $1 and run_id = $2 and task_id = 'm' and region_index = 1",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("index 1");
+        // New index uses task.retries (2) + try_number (0), not the template's max_tries.
+        assert_eq!(row1, (0, 2));
     }
 
     #[tokio::test]

@@ -1233,6 +1233,14 @@ impl Scheduler {
                                         mapped_pass,
                                     )
                                     .await?;
+                                    for created_id in &revised.created {
+                                        outcome.ready.push(ReadyTi {
+                                            id: created_id.clone(),
+                                            task_id: task_id.clone(),
+                                            old_state: None,
+                                            action: ReadyAction::Schedule,
+                                        });
+                                    }
                                     outcome.changed |= revised.changed;
                                     revised_regions.insert(key.clone(), revised.removed);
                                 }
