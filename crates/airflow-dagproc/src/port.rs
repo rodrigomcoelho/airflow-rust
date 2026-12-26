@@ -48,9 +48,9 @@ use crate::store;
 const PRIORITY_CHANNEL: &str = "airflow_dagproc_priority";
 /// Reference loop poll cadence (`manager.py:607-619`: at most 1 s between loops).
 const POLL_INTERVAL: f64 = 1.0;
-/// Periodic unchanged-file reparse chunk per slot; keeps a full-world pass from blocking changed or
-/// priority files while still honouring `min_file_process_interval`.
-const PERIODIC_CHUNK_PER_SLOT: usize = 4;
+/// Files per slot parsed in one pass, so a large load or a full-world reparse does not keep
+/// callbacks, changed files and bundle refresh waiting.
+const CHUNK_PER_SLOT: usize = 4;
 /// Retry/bundle-list failure logs are throttled while the same error repeats every pass.
 const SCAN_ERROR_LOG_INTERVAL: f64 = 60.0;
 /// The configured default heuristic does not need the Python discovery child.
@@ -2004,11 +2004,26 @@ impl DagProcessor {
         self.parsed.retain(|key, _| live_keys.contains(key));
         self.write_retries.retain(&live_keys);
 
+        let chunk = (self.workers.size() * CHUNK_PER_SLOT).max(1);
         let (batch, pending) = if !urgent.is_empty() {
-            let pending = !periodic.is_empty();
+            let mut pending = !periodic.is_empty();
+            // Callbacks, the file scan and bundle refresh run between slices, as in the reference
+            // loop. `--num-runs` counts passes, so it takes everything at once.
+            // shortcut: a slice waits for its slowest file; keep the round open across passes if
+            // that idle time shows up in throughput.
+            if self.config.max_runs.is_none() && urgent.len() > chunk {
+                // Never parsed, then oldest parse first, so files that keep changing cannot
+                // hold back the others; a file whose write failed goes last.
+                urgent.sort_by_cached_key(|(bundle, _, file)| {
+                    let key = (bundle.clone(), file.clone());
+                    let parsed_at = self.parsed.get(&key).map(|state| state.parsed_at);
+                    (self.write_retries.entries.contains_key(&key), parsed_at)
+                });
+                urgent.truncate(chunk);
+                pending = true;
+            }
             (urgent, pending)
         } else if !periodic.is_empty() {
-            let chunk = (self.workers.size() * PERIODIC_CHUNK_PER_SLOT).max(1);
             let pending = periodic.len() > chunk;
             periodic.truncate(chunk);
             (periodic, pending)
@@ -5311,5 +5326,74 @@ done
             .await
             .expect("dags");
         assert_eq!(dags, 1, "the other bundle's Dag stays");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_large_load_is_parsed_in_slices_between_passes() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        let root = self::scratch("slices");
+        let worker = root.join("worker.sh");
+        std::fs::write(
+            &worker,
+            r#"root="$1"
+printf '{"ok":true,"ready":true}\n'
+while IFS= read -r line; do
+  case "$line" in
+    *'"mode":"shutdown"'*) exit 0 ;;
+    *'"mode":"bundles"'*)
+      printf '{"ok":true,"result":[{"name":"b","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle","kwargs":{},"path":"%s"}]}\n' "$root"
+      continue ;;
+  esac
+  file=$(printf '%s\n' "$line" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')
+  printf '{"ok":true,"result":{"fileloc":"%s","relative":"%s","bundle_name":"b"}}\n' "$file" "${file##*/}"
+done
+"#,
+        )
+        .expect("worker");
+        let chunk = CHUNK_PER_SLOT;
+        for index in 0..chunk + 1 {
+            std::fs::write(
+                root.join(format!("{index}.py")),
+                "from airflow.sdk import DAG\n",
+            )
+            .expect("dag file");
+        }
+        let mut settings = config(
+            vec![
+                "sh".to_string(),
+                worker.to_string_lossy().to_string(),
+                root.to_string_lossy().to_string(),
+            ],
+            5.0,
+        );
+        settings.workdir = root.to_string_lossy().to_string();
+        settings.child_work = settings.workdir.clone();
+        settings.min_file_process_interval = 60.0;
+        let mut processor = parse_processor_with_pool(settings, pool);
+
+        let first = processor.pass().await.expect("first pass");
+        assert_eq!(
+            processor.parsed.len(),
+            chunk,
+            "one slice, then back to the loop"
+        );
+        assert!(first.periodic_pending, "no wait before the next slice");
+        // A file that keeps changing does not push the one still waiting out of the next slice.
+        for index in 0..chunk {
+            std::fs::write(
+                root.join(format!("{index}.py")),
+                "from airflow.sdk import DAG  #\n",
+            )
+            .expect("change");
+        }
+        processor.pass().await.expect("second pass");
+        assert_eq!(
+            processor.parsed.len(),
+            chunk + 1,
+            "the waiting file goes first"
+        );
+        processor.workers.shutdown().await;
     }
 }
