@@ -961,7 +961,7 @@ impl Scheduler {
                 .await?;
             if actions == 0 {
                 return self
-                    .schedule_tis(&mut tx, dag_id, run_id, &facts, &ready)
+                    .schedule_tis(&mut tx, dag_id, run_id, &version, &facts, &ready)
                     .await;
             }
             Ok(actions)
@@ -1483,10 +1483,12 @@ impl Scheduler {
         tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
         run_id: &str,
+        version: &str,
         facts: &crate::state::DagFacts,
         ready: &ReadyOutcome,
     ) -> Result<usize, SchedulerError> {
-        self.retry_hook(tx, dag_id, run_id, ready).await?;
+        let mut refreshed = self.retry_hook(tx, dag_id, run_id, version, ready).await?;
+        let mut written: Vec<&str> = Vec::new();
         let mut count = 0;
         // The team is a property of the Dag's bundle: read it once per Dag, not once per TI.
         let mut team: Option<Option<String>> = None;
@@ -1511,8 +1513,15 @@ impl Scheduler {
                 {
                     // Deferred: the triggerer starts it. Superseded: the row changed, so the
                     // stale ready item is not scheduled either.
-                    crate::start_from_trigger::Outcome::Deferred
-                    | crate::start_from_trigger::Outcome::Superseded => continue,
+                    crate::start_from_trigger::Outcome::Deferred => {
+                        // `defer_task` sets the state after the hook, so its state wins.
+                        for result in refreshed.iter_mut().filter(|r| r.id == item.id) {
+                            result.changes.remove("state");
+                        }
+                        written.push(&item.id);
+                        continue;
+                    }
+                    crate::start_from_trigger::Outcome::Superseded => continue,
                     crate::start_from_trigger::Outcome::Unreadable => {
                         let err = task.start_trigger_args_error.as_deref().unwrap_or_default();
                         self.warn_invalid_start_trigger_args(tx, dag_id, &item.task_id, err)
@@ -1524,162 +1533,88 @@ impl Scheduler {
                     crate::start_from_trigger::Outcome::NoArgs => {}
                 }
             }
-            count += write_ready(tx, item, task).await? as usize;
+            let affected = write_ready(tx, item, task).await?;
+            if affected > 0 {
+                written.push(&item.id);
+            }
+            count += affected as usize;
+        }
+        // 3.4.1 runs with autoflush off: the bulk state update goes first and the refreshed
+        // columns, a hook-set state included, are flushed over it.
+        refreshed.retain(|result| written.contains(&result.id.as_str()));
+        if !refreshed.is_empty() {
+            let rows = ti_rows(tx, &written).await?;
+            airflow_dags::ti_mutation::apply_changes(tx, &rows, &refreshed).await?;
         }
         Ok(count)
     }
 
     /// `schedule_tis` first refreshes every `up_for_retry` instance from its task
     /// (`dagrun.py:2705-2715`), and `refresh_from_task` re-runs `task_instance_mutation_hook`
-    /// (`taskinstance.py:1602`). The hook's changed columns are written before the state write;
-    /// with no hook registered nothing here runs.
+    /// (`taskinstance.py:1602`) with the run's Dag (`version`). Returns the changed columns per
+    /// instance; with no hook registered nothing here runs.
     async fn retry_hook(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
         run_id: &str,
+        version: &str,
         ready: &ReadyOutcome,
-    ) -> Result<(), SchedulerError> {
+    ) -> Result<Vec<airflow_dags::ti_mutation::MutationResult>, SchedulerError> {
         use airflow_dags::ti_mutation;
 
         if !ti_mutation::enabled() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let retried: Vec<&ReadyTi> = ready
+        let ids: Vec<&str> = ready
             .ready
             .iter()
             .filter(|item| {
                 item.action == ReadyAction::Schedule
                     && item.old_state.as_deref() == Some("up_for_retry")
             })
+            .map(|item| item.id.as_str())
             .collect();
-        if retried.is_empty() {
-            return Ok(());
+        if ids.is_empty() {
+            return Ok(Vec::new());
         }
-        let ids: Vec<String> = retried.iter().map(|item| item.id.clone()).collect();
-        let version_rows = sqlx::query(
-            r#"
-            select ti.id::text as id,
-                   coalesce(ti.dag_version_id, dr.created_dag_version_id)::text as version
-              from task_instance ti
-              join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
-             where ti.id::text = any($1::text[])
-            "#,
-        )
-        .bind(&ids)
-        .fetch_all(&mut **tx)
-        .await?;
-        let mut version_by_id: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        for row in version_rows {
-            let id: String = row.get("id");
-            let version: Option<String> = row.try_get("version")?;
-            if let Some(version) = version.filter(|value| !value.is_empty()) {
-                version_by_id.insert(id, version);
-            } else {
-                eprintln!(
-                    "airflow-scheduler: skipping retry mutation hook for {dag_id} {id}: dag version is missing"
-                );
-            }
-        }
-        let run = ti_mutation::run_payload(tx, dag_id, run_id).await?;
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "select to_jsonb(ti) from task_instance ti where ti.id::text = any($1::text[])",
-        )
-        .bind(&ids)
-        .fetch_all(&mut **tx)
-        .await?;
-        let mut by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
-        for row in rows {
-            let Some(id) = row.get("id").and_then(Value::as_str) else {
-                return Err(super::dag_data_error(
-                    dag_id,
-                    None,
-                    "task instance row is missing id",
-                ));
-            };
-            by_id.insert(id.to_string(), row);
-        }
-        let mut grouped: std::collections::BTreeMap<String, Vec<ti_mutation::TiPayload>> =
-            std::collections::BTreeMap::new();
-        for item in &retried {
-            let Some(version) = version_by_id.get(&item.id).cloned() else {
-                eprintln!(
-                    "airflow-scheduler: skipping retry mutation hook for {dag_id} {}: dag version is missing",
-                    item.id
-                );
-                continue;
-            };
-            let Some(row) = by_id.get(&item.id).cloned() else {
-                return Err(super::dag_data_error(
-                    dag_id,
-                    Some(&version),
-                    format!("task instance row is missing for {}", item.id),
-                ));
-            };
-            let Some(region_id) = row.get("region_id").and_then(Value::as_str) else {
-                return Err(super::dag_data_error(
-                    dag_id,
-                    Some(&version),
-                    format!("task instance row is missing region_id for {}", item.id),
-                ));
-            };
-            let Some(region_index) = row.get("region_index").and_then(Value::as_i64) else {
-                return Err(super::dag_data_error(
-                    dag_id,
-                    Some(&version),
-                    format!("task instance row is missing region_index for {}", item.id),
-                ));
-            };
-            grouped
-                .entry(version.clone())
-                .or_default()
-                .push(ti_mutation::TiPayload {
-                    id: item.id.clone(),
-                    task_id: item.task_id.clone(),
+        let payloads: Vec<ti_mutation::TiPayload> = ti_rows(tx, &ids)
+            .await?
+            .into_iter()
+            .map(|(id, row)| {
+                let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
+                ti_mutation::TiPayload {
+                    id,
+                    task_id: text("task_id"),
                     run_id: run_id.to_string(),
-                    region_id: region_id.to_string(),
-                    region_index: region_index as i32,
-                    dag_version_id: Some(version),
+                    region_id: text("region_id"),
+                    region_index: row["region_index"].as_i64().unwrap_or(-1) as i32,
+                    dag_version_id: row["dag_version_id"].as_str().map(str::to_string),
                     row,
-                });
-        }
-        for (version, payloads) in grouped {
-            let Some(data) = super::dag_document(&mut **tx, dag_id, &version).await? else {
-                return Err(super::dag_data_error(
-                    dag_id,
-                    Some(&version),
-                    "serialized DAG data is missing",
-                ));
-            };
-            let document = ti_mutation::DagDocument {
-                version_id: &version,
-                data: &data,
-            };
-            let mut results =
-                ti_mutation::mutate(ti_mutation::Mode::Refresh, &document, &run, &payloads)
-                    .await
-                    .map_err(|error| {
-                        SchedulerError::DagData(DagDataError {
-                            dag_id: dag_id.to_string(),
-                            version: Some(version.clone()),
-                            reason: error.to_string(),
-                        })
-                    })?;
-            for result in &mut results {
-                for blocked in [
-                    "state",
-                    "try_number",
-                    "queued_dttm",
-                    "scheduled_dttm",
-                    "queued_by_job_id",
-                ] {
-                    result.changes.remove(blocked);
                 }
-            }
-            ti_mutation::apply_changes_when_state(tx, &by_id, &results, "up_for_retry").await?;
-        }
-        Ok(())
+            })
+            .collect();
+        let Some(data) = super::dag_document(&mut **tx, dag_id, version).await? else {
+            return Err(super::dag_data_error(
+                dag_id,
+                Some(version),
+                "serialized DAG data is missing",
+            ));
+        };
+        let run = ti_mutation::run_payload(tx, dag_id, run_id).await?;
+        let document = ti_mutation::DagDocument {
+            version_id: version,
+            data: &data,
+        };
+        ti_mutation::mutate(ti_mutation::Mode::Refresh, &document, &run, &payloads)
+            .await
+            .map_err(|error| {
+                SchedulerError::DagData(DagDataError {
+                    dag_id: dag_id.to_string(),
+                    version: Some(version.to_string()),
+                    reason: error.to_string(),
+                })
+            })
     }
 
     /// `DagRun.update_state`: the run's terminal state from its effective leaves, plus the
@@ -1968,6 +1903,19 @@ impl Scheduler {
 /// One ready action as a state-checked write. It targets the row id and the state that was
 /// read for it - never `(dag_id, run_id, task_id)`, which hits every mapped row of the task
 /// and would run a finished row again.
+async fn ti_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[&str],
+) -> Result<HashMap<String, Value>, sqlx::Error> {
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        "select id::text, to_jsonb(ti) from task_instance ti where id = any($1::text[]::uuid[])",
+    )
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 async fn write_ready(
     tx: &mut Transaction<'_, Postgres>,
     item: &ReadyTi,
@@ -2919,310 +2867,6 @@ mod tests {
         tx.rollback().await.expect("rollback");
     }
 
-    /// Two retried instances of one run can belong to different Dag versions; refresh must read
-    /// each version's document, not reuse the first instance's version for the whole batch.
-    #[tokio::test]
-    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN and a python3 interpreter"]
-    async fn retry_hook_groups_retried_instances_by_dag_version() {
-        use crate::port::SchedulerConfig;
-        use std::sync::Mutex;
-
-        // A fake hook child that echoes the dag version into queue, proving each TI was
-        // mutated with its own version's document.
-        let script = std::env::temp_dir().join(format!(
-            "retry-hook-fake-{}-{}.py",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::write(
-            &script,
-            r#"
-import json, sys
-def reply(r):
-    sys.stdout.write(json.dumps(r) + "\n"); sys.stdout.flush()
-dags=[]
-reply({"ok": True, "hook": True})
-for line in sys.stdin:
-    req = json.loads(line)
-    doc = req.get("dag") or {}
-    ver = doc.get("version_id")
-    if doc.get("data") is not None:
-        if ver in dags: dags.remove(ver)
-        dags.append(ver)
-        while len(dags) > 4: dags.pop(0)
-    elif ver not in dags:
-        reply({"id": req.get("id"), "ok": False, "error": {"type":"DagNotLoaded","message":ver}})
-        continue
-    answers=[]
-    for item in req.get("tis") or []:
-        answers.append({"id": item["id"], "changes": {"queue": ver}})
-    reply({"id": req.get("id"), "ok": True, "tis": answers})
-"#,
-        )
-        .expect("write fake hook");
-        // SAFETY: this ignored test runs in isolation and no other thread reads this var.
-        unsafe {
-            std::env::set_var(
-                "RUST_TI_MUTATION_CHILD",
-                format!("python3 {}", script.display()),
-            );
-        }
-        airflow_dags::ti_mutation::initialize()
-            .await
-            .expect("initialize fake hook");
-
-        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&dsn)
-            .await
-            .expect("connect");
-        let pool: &'static sqlx::PgPool = Box::leak(Box::new(pool));
-        let mut tx = pool.begin().await.expect("transaction");
-        sqlx::raw_sql(
-            r#"
-            create temp table dag_version (
-                id uuid primary key,
-                dag_id varchar(250),
-                version_number integer
-            );
-            create temp table serialized_dag (
-                dag_id varchar(250),
-                dag_version_id uuid,
-                dag_hash varchar(64),
-                data jsonb,
-                data_compressed bytea
-            );
-            create temp table dag_run (
-                id integer primary key,
-                dag_id varchar(250),
-                run_id varchar(250),
-                queued_at timestamptz,
-                logical_date timestamptz,
-                start_date timestamptz,
-                end_date timestamptz,
-                state varchar(50),
-                run_type varchar(50),
-                conf jsonb,
-                data_interval_start timestamptz,
-                data_interval_end timestamptz,
-                run_after timestamptz,
-                triggered_by varchar(50),
-                triggering_user_name varchar(250),
-                partition_key varchar(250),
-                bundle_version varchar(250),
-                clear_number integer,
-                created_dag_version_id uuid
-            );
-            create temp table task_instance (
-                id uuid primary key,
-                dag_id varchar(250),
-                run_id varchar(250),
-                task_id varchar(250),
-                region_id varchar(250),
-                region_index integer,
-                dag_version_id uuid,
-                state varchar(50),
-                try_number integer,
-                max_tries integer,
-                queue varchar(256),
-                pool varchar(256),
-                priority_weight integer,
-                operator varchar(250),
-                executor_config jsonb,
-                updated_at timestamptz
-            );
-            insert into dag_version values
-                ('00000000-0000-0000-0000-000000000001', 'd', 1),
-                ('00000000-0000-0000-0000-000000000002', 'd', 2);
-            insert into serialized_dag (dag_id, dag_version_id, dag_hash, data, data_compressed) values
-                ('d', '00000000-0000-0000-0000-000000000001', 'h1',
-                 '{"dag": {"tasks": [{"__var": {"task_id": "t1"}}]}}', null),
-                ('d', '00000000-0000-0000-0000-000000000002', 'h2',
-                 '{"dag": {"tasks": [{"__var": {"task_id": "t2"}}]}}', null);
-            insert into dag_run (id, dag_id, run_id, state, run_type, conf, clear_number, created_dag_version_id)
-            values (1, 'd', 'run1', 'running', 'manual', '{}'::jsonb, 0, '00000000-0000-0000-0000-000000000002');
-            insert into task_instance (id, dag_id, run_id, task_id, region_id, region_index, dag_version_id, state, try_number, max_tries, queue, pool, priority_weight, operator, executor_config)
-            values
-                ('00000000-0000-0000-0000-000000000101', 'd', 'run1', 't1', 'r', 0,
-                 '00000000-0000-0000-0000-000000000001', 'up_for_retry', 1, 1, 'default', 'default_pool', 1, 'BashOperator', '{}'::jsonb),
-                ('00000000-0000-0000-0000-000000000102', 'd', 'run1', 't2', 'r', 0,
-                 '00000000-0000-0000-0000-000000000002', 'up_for_retry', 1, 1, 'default', 'default_pool', 1, 'BashOperator', '{}'::jsonb);
-            "#,
-        )
-        .execute(&mut *tx)
-        .await
-        .expect("fixture");
-
-        let scheduler = Scheduler {
-            pool,
-            job_id: 0,
-            config: SchedulerConfig {
-                redis_url: String::new(),
-                heartbeat_secs: 1.0,
-                idle_sleep_secs: 0.1,
-                parallel_slots: 1,
-                max_dagruns_per_loop: 1,
-                max_dagruns_per_loop_to_schedule: 1,
-                max_tis_per_query: 1,
-                orphaned_check_interval_secs: 300.0,
-                task_queued_timeout_secs: 600.0,
-                stuck_retries: 2,
-                num_runs: 1,
-                only_idle: false,
-                max_consecutive_failed_dag_runs: 0,
-            },
-            last_adoption: Mutex::new(None),
-            last_drain: Mutex::new(None),
-            last_heartbeat_check: Mutex::new(None),
-            last_orphanage: Mutex::new(None),
-            last_executor_events: Mutex::new(None),
-            executor_events_down: Mutex::new(None),
-            result_source: crate::executor_events::ResultSource::Unsupported,
-            warned_asset_timetables: Mutex::new(std::collections::HashSet::new()),
-            partition_unreachable_seen: Mutex::new(std::collections::HashSet::new()),
-            dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
-            run_failures: Mutex::new(std::collections::HashMap::new()),
-            effective: Mutex::new(std::collections::HashMap::new()),
-            executors: Vec::new(),
-            warned_pool_lines: Mutex::new(std::collections::HashSet::new()),
-            last_pool_warning: Mutex::new(None),
-        };
-        let ready = ReadyOutcome {
-            ready: vec![
-                ReadyTi {
-                    id: "00000000-0000-0000-0000-000000000101".to_string(),
-                    task_id: "t1".to_string(),
-                    old_state: Some("up_for_retry".to_string()),
-                    action: ReadyAction::Schedule,
-                },
-                ReadyTi {
-                    id: "00000000-0000-0000-0000-000000000102".to_string(),
-                    task_id: "t2".to_string(),
-                    old_state: Some("up_for_retry".to_string()),
-                    action: ReadyAction::Schedule,
-                },
-            ],
-            ..ReadyOutcome::default()
-        };
-        scheduler
-            .retry_hook(&mut tx, "d", "run1", &ready)
-            .await
-            .expect("retry hook");
-
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("select id::text, queue from task_instance order by id::text")
-                .fetch_all(&mut *tx)
-                .await
-                .expect("rows");
-        assert_eq!(
-            rows,
-            vec![
-                (
-                    "00000000-0000-0000-0000-000000000101".to_string(),
-                    "00000000-0000-0000-0000-000000000001".to_string(),
-                ),
-                (
-                    "00000000-0000-0000-0000-000000000102".to_string(),
-                    "00000000-0000-0000-0000-000000000002".to_string(),
-                ),
-            ],
-            "each retried TI must be mutated with its own dag version document"
-        );
-    }
-
-    /// A retried TI with no TI/run Dag version must not block scheduling: skip hook refresh.
-    #[tokio::test]
-    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
-    async fn retry_hook_skips_when_dag_version_missing() {
-        use crate::port::SchedulerConfig;
-        use std::sync::Mutex;
-
-        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&dsn)
-            .await
-            .expect("connect");
-        let pool: &'static sqlx::PgPool = Box::leak(Box::new(pool));
-        let mut tx = pool.begin().await.expect("transaction");
-        sqlx::raw_sql(
-            r#"
-            create temp table dag_version (id uuid primary key, dag_id varchar(250), version_number integer);
-            create temp table serialized_dag (dag_id varchar(250), dag_version_id uuid, dag_hash varchar(64), data jsonb, data_compressed bytea);
-            create temp table dag_run (
-                id integer primary key, dag_id varchar(250), run_id varchar(250), queued_at timestamptz,
-                logical_date timestamptz, start_date timestamptz, end_date timestamptz, state varchar(50),
-                run_type varchar(50), conf jsonb, data_interval_start timestamptz, data_interval_end timestamptz,
-                run_after timestamptz, triggered_by varchar(50), triggering_user_name varchar(250),
-                partition_key varchar(250), bundle_version varchar(250), clear_number integer, created_dag_version_id uuid
-            );
-            create temp table task_instance (
-                id uuid primary key, dag_id varchar(250), run_id varchar(250), task_id varchar(250),
-                region_id varchar(250), region_index integer, dag_version_id uuid, state varchar(50),
-                try_number integer, max_tries integer, queue varchar(256), pool varchar(256),
-                priority_weight integer, operator varchar(250), executor_config jsonb, updated_at timestamptz
-            );
-            insert into dag_run (id, dag_id, run_id, state, run_type, conf, clear_number, created_dag_version_id)
-            values (1, 'd', 'run1', 'running', 'manual', '{}'::jsonb, 0, null);
-            insert into task_instance (id, dag_id, run_id, task_id, region_id, region_index, dag_version_id, state, try_number, max_tries, queue, pool, priority_weight, operator, executor_config)
-            values ('00000000-0000-0000-0000-000000000101', 'd', 'run1', 't1', 'r', 0, null, 'up_for_retry', 1, 1, 'default', 'default_pool', 1, 'BashOperator', '{}'::jsonb);
-            "#,
-        )
-        .execute(&mut *tx)
-        .await
-        .expect("fixture");
-        let scheduler = Scheduler {
-            pool,
-            job_id: 0,
-            config: SchedulerConfig {
-                redis_url: String::new(),
-                heartbeat_secs: 1.0,
-                idle_sleep_secs: 0.1,
-                parallel_slots: 1,
-                max_dagruns_per_loop: 1,
-                max_dagruns_per_loop_to_schedule: 1,
-                max_tis_per_query: 1,
-                orphaned_check_interval_secs: 300.0,
-                task_queued_timeout_secs: 600.0,
-                stuck_retries: 2,
-                num_runs: 1,
-                only_idle: false,
-                max_consecutive_failed_dag_runs: 0,
-            },
-            last_adoption: Mutex::new(None),
-            last_drain: Mutex::new(None),
-            last_heartbeat_check: Mutex::new(None),
-            last_orphanage: Mutex::new(None),
-            last_executor_events: Mutex::new(None),
-            executor_events_down: Mutex::new(None),
-            result_source: crate::executor_events::ResultSource::Unsupported,
-            warned_asset_timetables: Mutex::new(std::collections::HashSet::new()),
-            partition_unreachable_seen: Mutex::new(std::collections::HashSet::new()),
-            dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
-            run_failures: Mutex::new(std::collections::HashMap::new()),
-            effective: Mutex::new(std::collections::HashMap::new()),
-            executors: Vec::new(),
-            warned_pool_lines: Mutex::new(std::collections::HashSet::new()),
-            last_pool_warning: Mutex::new(None),
-        };
-        let ready = ReadyOutcome {
-            ready: vec![ReadyTi {
-                id: "00000000-0000-0000-0000-000000000101".to_string(),
-                task_id: "t1".to_string(),
-                old_state: Some("up_for_retry".to_string()),
-                action: ReadyAction::Schedule,
-            }],
-            ..ReadyOutcome::default()
-        };
-        scheduler
-            .retry_hook(&mut tx, "d", "run1", &ready)
-            .await
-            .expect("missing version should not block scheduling");
-    }
     #[test]
     fn max_task_retry_delay_must_be_integer() {
         assert_eq!(

@@ -197,26 +197,6 @@ pub async fn apply_changes(
     Ok(())
 }
 
-/// Same as `apply_changes`, but only touches rows still in `expected_state`. Used for retry
-/// refresh so a hook result never overwrites a concurrent state transition.
-pub async fn apply_changes_when_state(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    rows: &std::collections::HashMap<String, Value>,
-    results: &[MutationResult],
-    expected_state: &str,
-) -> Result<(), sqlx::Error> {
-    let merged = merged_rows(rows, results)?;
-    if merged.is_empty() {
-        return Ok(());
-    }
-    sqlx::query(UPDATE_ROW_WHEN_STATE)
-        .bind(Value::Array(merged))
-        .bind(expected_state)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
-}
-
 /// The full rows `UPDATE_ROW` writes: the inserted row with the hook changes on top. Unchanged
 /// columns keep the inserted value, so the update never clobbers a column with NULL.
 fn merged_rows(
@@ -289,52 +269,6 @@ update task_instance ti
   from jsonb_array_elements($1::jsonb) as element,
        jsonb_populate_record(null::task_instance, element) as r
  where ti.id = r.id
-"#;
-
-/// Same as `UPDATE_ROW` but only for rows still in the expected state, so a stale refresh
-/// never overwrites a concurrent scheduler transition.
-const UPDATE_ROW_WHEN_STATE: &str = r#"
-update task_instance ti
-   set start_date = r.start_date,
-       end_date = r.end_date,
-       duration = r.duration,
-       state = r.state,
-       try_number = r.try_number,
-       max_tries = r.max_tries,
-       working_set = r.working_set,
-       archived_reason = r.archived_reason,
-       hostname = r.hostname,
-       unixname = r.unixname,
-       pool = r.pool,
-       pool_slots = r.pool_slots,
-       queue = r.queue,
-       priority_weight = r.priority_weight,
-       operator = r.operator,
-       custom_operator_name = r.custom_operator_name,
-       is_stub = r.is_stub,
-       queued_dttm = r.queued_dttm,
-       scheduled_dttm = r.scheduled_dttm,
-       queued_by_job_id = r.queued_by_job_id,
-       last_heartbeat_at = r.last_heartbeat_at,
-       pid = r.pid,
-       executor = r.executor,
-       executor_config = r.executor_config,
-       updated_at = coalesce(r.updated_at, ti.updated_at),
-       rendered_map_index = r.rendered_map_index,
-       context_carrier = r.context_carrier,
-       external_executor_id = r.external_executor_id,
-       trigger_id = r.trigger_id,
-       trigger_timeout = r.trigger_timeout,
-       next_method = r.next_method,
-       next_kwargs = r.next_kwargs,
-       task_display_name = r.task_display_name,
-       retry_delay_override = r.retry_delay_override,
-       retry_reason = r.retry_reason,
-       retry_at = r.retry_at
-  from jsonb_array_elements($1::jsonb) as element,
-       jsonb_populate_record(null::task_instance, element) as r
- where ti.id = r.id
-   and ti.state is not distinct from $2::text
 "#;
 
 /// The `dag_run` fields the hook can read, as the child rebuilds them. The run row is already

@@ -67,12 +67,14 @@ with DAG(
 ) as retry:
     # Fails its first try; the retry is refreshed from the task at scheduling, where the hook
     # runs again (Mode Refresh).
-    BashOperator(
-        task_id="flaky",
-        bash_command="exit 1",
-        retries=1,
-        retry_delay=timedelta(seconds=5),
-    )
+    # `parked`: the hook changes the state of its retry, which wins over the scheduling write.
+    for task_id in ("flaky", "parked"):
+        BashOperator(
+            task_id=task_id,
+            bash_command="exit 1",
+            retries=1,
+            retry_delay=timedelta(seconds=5),
+        )
 
 # Six distinct Dag versions in one child exercise its four-document cache.
 for number in range(1, 6):

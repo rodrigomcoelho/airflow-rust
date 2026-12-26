@@ -415,6 +415,8 @@ def main():
         emit({"ok": False, "error": {"type": type(error).__name__, "message": str(error)}})
         raise
     emit({"ok": True, "hook": enabled})
+    if not enabled:
+        return
     for line in sys.stdin:
         line = line.strip()
         if not line:
