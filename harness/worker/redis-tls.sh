@@ -56,13 +56,14 @@ trap cleanup EXIT
 [ -n "$NETWORK" ] || { echo "the compose network is not up" >&2; exit 1; }
 
 # ---- certificates ---------------------------------------------------------------------------
+# Python 3.13 verifies with VERIFY_X509_STRICT: a CA without keyUsage is refused by 3.4.1.
 # The server name is localhost for the host processes and $NAME for the containers on the compose
 # network; 127.0.0.1 is deliberately absent, it is the refused host name.
 docker run --rm --user root -v "$CERTS:/tls" apache/airflow:3.4.1 bash -c "
 set -e
 cd /tls
 openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 1 -subj '/CN=harness-ca' \
-  -addext 'basicConstraints=critical,CA:TRUE' 2>/dev/null
+  -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj '/CN=localhost' 2>/dev/null
 printf 'subjectAltName=DNS:localhost,DNS:$NAME\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' > server.ext
 openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out server.crt -days 1 -extfile server.ext 2>/dev/null
@@ -70,7 +71,7 @@ openssl req -newkey rsa:2048 -nodes -keyout client.key -out client.csr -subj '/C
 printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n' > client.ext
 openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out client.crt -days 1 -extfile client.ext 2>/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes -keyout other-ca.key -out other-ca.crt -days 1 -subj '/CN=other-ca' \
-  -addext 'basicConstraints=critical,CA:TRUE' 2>/dev/null
+  -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null
 chmod -R a+rwX /tls
 " </dev/null
 
