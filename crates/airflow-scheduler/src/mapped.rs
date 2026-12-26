@@ -1190,6 +1190,8 @@ mod tests {
             ignore_first_depends_on_past: false,
             trigger_rule: airflow_readiness::TriggerRule::AllSuccess,
             retry_delay_secs: 0.0,
+            retry_exponential_backoff: 0.0,
+            max_retry_delay: None,
             max_active_tis_per_dag: None,
             max_active_tis_per_dagrun: None,
             start_date: None,

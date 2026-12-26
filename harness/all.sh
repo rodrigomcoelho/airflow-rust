@@ -344,6 +344,7 @@ step "dagproc/serializer" sh harness/dagproc/serializer.sh
 step "dagproc/pool" sh harness/dagproc/pool.sh
 step "dagproc/next-run" sh harness/dagproc/next-run.sh
 step "dagproc/bundles" sh harness/dagproc/bundles.sh
+step "dagproc/bundle-daemon" sh harness/dagproc/bundle-daemon.sh
 step "dagproc/discovery" sh harness/dagproc/discovery.sh
 step "dagproc/discovery-gap" sh harness/dagproc/discovery_gap.sh
 step "dagproc/write" sh harness/dagproc/write.sh
