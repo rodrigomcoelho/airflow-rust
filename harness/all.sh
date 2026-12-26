@@ -409,6 +409,7 @@ step "execution/version-kwargs" sh harness/execution/version-kwargs.sh
 step "execution/resume" sh harness/execution/resume.sh
 step "execution/deferral" sh harness/execution/deferral.sh
 [ -x harness/execution/routes.sh ] && step "execution/routes" sh harness/execution/routes.sh
+[ -x harness/execution/missing-routes.sh ] && step "execution/missing-routes" sh harness/execution/missing-routes.sh
 step "execution/trigger" sh harness/execution/trigger.sh
 step "execution/state-store" sh harness/execution/state-store.sh
 step "execution/asset-state-store" sh harness/execution/asset-state-store.sh
