@@ -166,6 +166,20 @@ async fn defer_creates_the_trigger_and_moves_the_ti() {
         Outcome::NoArgs
     );
 
+    // Args that are there but unreadable: not queued as a normal task, nothing written.
+    assert_eq!(
+        defer(
+            &mut tx,
+            "00000000-0000-0000-0000-000000000032",
+            Some("up_for_retry"),
+            None,
+            &facts(json!({"start_from_trigger": true, "start_trigger_args": "oops"}))
+        )
+        .await
+        .expect("defer"),
+        Outcome::Unreadable
+    );
+
     // The state moved between the read and the write: no trigger is left behind, and this is
     // not an unsupported task.
     assert_eq!(

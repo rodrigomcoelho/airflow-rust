@@ -1395,11 +1395,6 @@ impl Scheduler {
                 && task.start_from_trigger
                 && !task.runs_inline()
             {
-                if let Some(err) = &task.start_trigger_args_error {
-                    self.warn_invalid_start_trigger_args(tx, dag_id, &item.task_id, err)
-                        .await?;
-                    continue;
-                }
                 if team.is_none() {
                     team = Some(crate::start_from_trigger::dag_team(tx, dag_id).await?);
                 }
@@ -1416,6 +1411,12 @@ impl Scheduler {
                     // stale ready item is not scheduled either.
                     crate::start_from_trigger::Outcome::Deferred
                     | crate::start_from_trigger::Outcome::Superseded => continue,
+                    crate::start_from_trigger::Outcome::Unreadable => {
+                        let err = task.start_trigger_args_error.as_deref().unwrap_or_default();
+                        self.warn_invalid_start_trigger_args(tx, dag_id, &item.task_id, err)
+                            .await?;
+                        continue;
+                    }
                     // No start_trigger_args: schedule it like a normal task (3.4.1 defer_task
                     // returns False, so schedule_tis queues it).
                     crate::start_from_trigger::Outcome::NoArgs => {}

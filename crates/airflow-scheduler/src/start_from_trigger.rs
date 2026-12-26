@@ -33,6 +33,18 @@ impl StartTriggerArgs {
         if !value.is_object() {
             return Err("start_trigger_args must be an object".to_string());
         }
+        // `_decode_start_trigger_args` reads every key with `var[...]` (`serialized_objects.py:289`).
+        for key in [
+            "trigger_cls",
+            "trigger_kwargs",
+            "next_method",
+            "next_kwargs",
+            "timeout",
+        ] {
+            if value.get(key).is_none() {
+                return Err(format!("start_trigger_args lacks {key}"));
+            }
+        }
         Ok(Some(Self {
             trigger_cls: value
                 .get("trigger_cls")
@@ -44,7 +56,7 @@ impl StartTriggerArgs {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             next_kwargs: value.get("next_kwargs").cloned().unwrap_or(Value::Null),
-            timeout_secs: seconds(value.get("timeout").unwrap_or(&Value::Null))?,
+            timeout_secs: seconds(&value["timeout"])?,
         }))
     }
 }
@@ -113,6 +125,9 @@ pub enum Outcome {
     Deferred,
     /// The task has no usable `start_trigger_args`: schedule it to a worker as before.
     NoArgs,
+    /// `start_trigger_args` is there but cannot be read: nothing was written, the caller warns
+    /// and does not start the task.
+    Unreadable,
     /// The TI row changed between the read and the write: nothing was written and the orphan
     /// trigger was removed. The ready item is stale, so it is not scheduled either.
     Superseded,
@@ -130,6 +145,9 @@ pub async fn defer(
     team: Option<&str>,
     task: &TaskFacts,
 ) -> Result<Outcome, sqlx::Error> {
+    if task.start_trigger_args_error.is_some() {
+        return Ok(Outcome::Unreadable);
+    }
     let Some(args) = &task.start_trigger_args else {
         return Ok(Outcome::NoArgs);
     };
@@ -269,6 +287,10 @@ mod tests {
         assert!(StartTriggerArgs::from_serialized(&json!("oops")).is_err());
         assert!(StartTriggerArgs::from_serialized(&json!(["x"])).is_err());
         assert!(StartTriggerArgs::from_serialized(&json!(42)).is_err());
+        // One key short of the five the reference reads.
+        let short = json!({"trigger_cls": "a.b.T", "trigger_kwargs": null,
+            "next_method": "run", "next_kwargs": null});
+        assert!(StartTriggerArgs::from_serialized(&short).is_err());
     }
 
     #[test]
