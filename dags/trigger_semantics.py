@@ -172,6 +172,16 @@ with DAG(
         trigger_kwargs={"name": "no-retry"},
         retries=0,
     )
+    logging = DeferOperator(
+        task_id="logging", scenario="logging", trigger_name="LoggingTrigger"
+    )
+    flood = DeferOperator(
+        task_id="flood", scenario="logging", trigger_name="FloodTrigger"
+    )
+    timely = DeferOperator(
+        task_id="timely", scenario="logging", trigger_name="HealthyTrigger",
+        trigger_kwargs={"name": "timely"},
+    )
     bad_import = DeferOperator(
         task_id="bad_import", scenario="bad-import", trigger_name="BadImportTrigger"
     )

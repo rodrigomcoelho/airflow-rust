@@ -8,6 +8,9 @@ cd "$(dirname "$0")/../.."
 MODE="${1:-original}"
 TRIGGERER_PID="${2:-}"
 BASE="${BASE:-http://localhost:8080}"
+# The base log folder of the triggerer under test: the reference stack's mounted ./logs, or
+# the native triggerer's isolated folder (run.sh exports both).
+LOG_BASE="${TRIGGERER_LOG_BASE:-$PWD/logs}"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
 TOKEN="$(cat .dev-token)"
 MARKERS="$PWD/logs/trigger_fixture/markers.log"
@@ -23,6 +26,29 @@ yes_no() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }
 dag_warning() {
   $COMPOSE logs airflow-dag-processor 2>/dev/null \
     | grep "Task callback requested but is not a failure callback" | grep -c "$1" || true
+}
+# The trigger log file of a task: <rendered task log path>.trigger.<job id>.log of the
+# triggerer under test (the shared folder keeps files of other runs).
+log_file() {
+  local job_id
+  job_id=$(psql_q "select id from job where job_type = 'TriggererJob' and state = 'running' order by id desc limit 1")
+  find "$LOG_BASE" -type f -name "*.trigger.$job_id.log" -path "*task_id=$1*" 2>/dev/null | head -1
+}
+# The structured lines of that file whose event starts with a prefix, normalized to the fields
+# that must match the reference (the timestamp and ids are per run).
+log_lines() {
+  [ -n "$1" ] && .venv/bin/python - "$1" "$2" <<'PY'
+import json, sys
+path, prefix = sys.argv[1], sys.argv[2]
+for line in open(path, errors="replace"):
+    try:
+        event = json.loads(line)
+    except ValueError:
+        continue
+    name = str(event.get("event", ""))
+    if name.startswith(prefix):
+        print("log-line:", name, "level=" + str(event.get("level")))
+PY
 }
 
 for _ in $(seq 1 90); do
@@ -252,6 +278,68 @@ printf 'callbacks: failure=%s retry=%s\n' "$(count callback-fail-cb)" "$(count c
 [ "$(count callback-fail-cb)" = "1" ]
 [ "$(count callback-retry-cb)" = "1" ]
 
+# Trigger logs: every line lands in the file of its own trigger, in the reference format, with
+# secrets masked and prints kept out; the API log page of the deferred try serves the same lines;
+# a flood from one trigger still lets another event through.
+rm -f "$PWD/logs/trigger_fixture/logging-gate"
+trigger_run logging
+for _ in $(seq 1 120); do
+  logging_file=$(log_file logging)
+  [ -n "$logging_file" ] && grep -q logging-trigger-line-one "$logging_file" && break
+  sleep 1
+done
+run_id=$(psql_q "select run_id from dag_run where dag_id = 'trigger_semantics' order by id desc limit 1")
+try_number=$(psql_q "select try_number from task_instance where dag_id = 'trigger_semantics' and task_id = 'logging' and run_id = '$run_id' order by id desc limit 1")
+# Poll the API log page until all three trigger lines appear (the page is read while deferred).
+page_tmp=$(mktemp)
+for _ in $(seq 1 60); do
+  curl -sS -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json' \
+    "$BASE/api/v2/dags/trigger_semantics/dagRuns/$run_id/taskInstances/logging/logs/$try_number" > "$page_tmp" || true
+  got=$(.venv/bin/python -c '
+import json, sys
+try:
+    body = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+n = 0
+for item in body.get("content") or []:
+    event = item.get("event") if isinstance(item, dict) else item
+    if isinstance(event, str) and "logging-trigger" in event:
+        n += 1
+print(n)
+' "$page_tmp" 2>/dev/null || echo 0)
+  [ "${got:-0}" -ge 3 ] && break
+  sleep 1
+done
+.venv/bin/python -c '
+import json, sys
+try:
+    body = json.load(open(sys.argv[1]))
+except Exception as e:
+    print("page-error:", e)
+    sys.exit(0)
+for item in body.get("content") or []:
+    event = item.get("event") if isinstance(item, dict) else item
+    if isinstance(event, str) and "logging-trigger" in event:
+        print("page-line:", event)
+' "$page_tmp"
+rm -f "$page_tmp"
+touch "$PWD/logs/trigger_fixture/logging-gate"
+wait_ti_state logging success 120
+wait_ti_state timely success 120
+wait_ti_state flood success 240
+printf 'flood-timely: %s\n' "$(yes_no has timely-event)"
+flood_file=$(log_file flood)
+printf 'log-path: %s\n' "$(printf '%s' "${logging_file#"$LOG_BASE"/}" | sed -E 's|run_id=[^/]+|run_id=<run>|; s|trigger\.[0-9]+\.log|trigger.<job>.log|')"
+log_lines "$logging_file" logging-trigger
+# The runner's own lines of the same file; the run and trigger ids are per run.
+for prefix in "trigger " "Trigger fired event"; do
+  log_lines "$logging_file" "$prefix" | sed -E 's|/[^/ ]+__[^/]+/|/<run>/|; s|\(ID [0-9]+\)|(ID <id>)|'
+done
+printf 'print-in-file: %s\n' "$(grep -c logging-trigger-print "$logging_file" || true)"
+printf 'flood-lines: %s\n' "$(wc -l < "$flood_file" | tr -d ' ')"
+printf 'flood-dropped: %s\n' "$(grep -c 'were dropped' "$flood_file" || true)" 
+
 # Two triggerers at once: each trigger runs in exactly one of them.
 if [ "$MODE" = "--rust" ]; then
   second_home=$(mktemp -d)
@@ -261,7 +349,7 @@ if [ "$MODE" = "--rust" ]; then
     RUST_TRIGGERER_PYTHON="$PWD/.venv/bin/python" \
     TRIGGER_FIXTURE_DIR="$PWD/logs/trigger_fixture" \
     PYTHONPATH="$PWD/dags" \
-    sh scripts/run-rust-triggerer.sh --capacity 2 > /tmp/triggerer-native-2.log 2>&1 &
+    sh scripts/run-rust-triggerer.sh --capacity 2 --skip-serve-logs > /tmp/triggerer-native-2.log 2>&1 &
   second_pid=$!
   sleep 3
   trigger_run two

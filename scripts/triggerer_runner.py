@@ -14,9 +14,12 @@ import inspect
 import itertools
 import json
 import os
+import queue
 import signal
+import socket
 import sys
 import threading
+import time
 import traceback
 from datetime import datetime, timezone
 
@@ -25,6 +28,159 @@ _protocol_lock = threading.Lock()
 # The trigger whose code is running, attached to each SDK request so the Rust parent can
 # resolve its task instance and team. asyncio tasks inherit the value set in run_trigger.
 _current_trigger_id = contextvars.ContextVar("trigger_id", default=None)
+
+# A busy triggerer may log far faster than its disk writes: lines wait in this queue
+# (thread, not the event loop). Memory is bounded by bytes; when the bound is reached
+# writers block until the disk catches up, so lines are not dropped.
+LOG_QUEUE_BYTES_LIMIT = int(os.environ.get("RUST_TRIGGERER_LOG_QUEUE_BYTES_LIMIT", str(32 * 1024 * 1024)))
+LOG_PER_TRIGGER_BYTES_LIMIT = int(
+    os.environ.get("RUST_TRIGGERER_LOG_PER_TRIGGER_BYTES_LIMIT", str(4 * 1024 * 1024))
+)
+
+
+class TriggerLogRouter:
+    """Render trigger logs and hand each line to the Rust parent over a Unix socket.
+
+    The reference supervisor owns this routing: its trigger runner sends JSON log lines and
+    the parent writes each one to the file of the trigger that logged it
+    (``triggerer_job_runner.py:1183-1227``). Here the runner renders the line with the same
+    processors (so the file format and the secret masking are the reference ones) and the
+    Rust parent owns the files. Rendering happens on a writer thread: a slow disk or a full
+    queue never blocks the asyncio loop.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.send_lock = threading.Lock()
+        self.local = threading.local()
+        self.queue = queue.Queue()
+        self.queued_bytes = 0
+        self.pending_bytes = {}
+        self.space = threading.Condition(self.lock)
+        self.sock = None
+        self.writer = None
+        if path:
+            try:
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.connect(path)
+            except OSError as error:
+                self.sock = None
+                self._fallback(error)
+        if self.sock is None:
+            return
+        self.writer = threading.Thread(target=self._drain, name="trigger-logs", daemon=True)
+        self.writer.start()
+        try:
+            self._configure()
+        except Exception:
+            traceback.print_exc()
+            self.sock = None
+
+    def _fallback(self, error):
+        print(
+            f"trigger logs: {error}; log lines go to stderr instead",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    def _configure(self):
+        from airflow.sdk.log import configure_logging
+
+        # The supervisor's own configuration: masking included, output rendered by us.
+        configure_logging(json_output=True, output=self)
+
+    # The logging pipeline renders into this binary stream.
+    def write(self, data):
+        if isinstance(data, str):
+            data = data.encode()
+        # A record may arrive in several writes (the final writer adds its newline
+        # separately): buffer per thread until the line is complete.
+        buffer = getattr(self.local, "buffer", b"") + data
+        while b"\n" in buffer:
+            line, buffer = buffer.split(b"\n", 1)
+            if line:
+                self._enqueue(line)
+        self.local.buffer = buffer
+
+    def flush(self):
+        pass
+
+    def _enqueue(self, line):
+        trigger_id = _current_trigger_id.get()
+        if trigger_id is None:
+            # No trigger context (import time, a thread without the context variable): the
+            # triggerer's own log, never the file of some other trigger.
+            sys.stderr.write(line.decode("utf-8", "replace") + "\n")
+            return
+        if self.writer is None:
+            sys.stderr.write(line.decode("utf-8", "replace") + "\n")
+            return
+        size = len(line)
+        with self.space:
+            while (
+                self.queued_bytes + size > LOG_QUEUE_BYTES_LIMIT
+                or self.pending_bytes.get(trigger_id, 0) + size > LOG_PER_TRIGGER_BYTES_LIMIT
+            ):
+                # Bounded by bytes: wait for the writer to drain instead of dropping lines.
+                self.space.wait(timeout=1)
+            self.queued_bytes += size
+            self.pending_bytes[trigger_id] = self.pending_bytes.get(trigger_id, 0) + size
+        self.queue.put((trigger_id, line, size))
+
+    def close(self, trigger_id):
+        """The trigger is over: every line before this marker is written, then the file."""
+        if self.writer is None:
+            return
+        self.queue.put((trigger_id, None, 0))
+
+    def _drain(self):
+        while True:
+            item = self.queue.get()
+            if item is None:
+                return
+            trigger_id, line, size = item
+            try:
+                if line is None:
+                    self._close(trigger_id)
+                else:
+                    self._send({"id": trigger_id, "line": line.decode("utf-8", "replace")})
+            finally:
+                if size:
+                    with self.space:
+                        self.queued_bytes -= size
+                        left = self.pending_bytes.get(trigger_id, size) - size
+                        if left > 0:
+                            self.pending_bytes[trigger_id] = left
+                        else:
+                            self.pending_bytes.pop(trigger_id, None)
+                        self.space.notify_all()
+
+    def _close(self, trigger_id):
+        with self.lock:
+            self.pending_bytes.pop(trigger_id, None)
+        self._send({"id": trigger_id, "close": True})
+
+    def _send(self, record):
+        data = (json.dumps(record, separators=(",", ":")) + "\n").encode()
+        with self.send_lock:
+            sock = self.sock
+            if sock is None:
+                if "line" in record:
+                    sys.stderr.write(record["line"] + "\n")
+                return
+            try:
+                sock.sendall(data)
+            except OSError as error:
+                self.sock = None
+                self._fallback(error)
+
+    def stop(self):
+        """Best effort: flush what is queued before the process exits."""
+        if self.writer is None:
+            return
+        self.queue.put(None)
+        self.writer.join(timeout=5)
 
 
 class InvalidCallbackPathError(TypeError):
@@ -335,14 +491,51 @@ class TriggerComms:
 
 
 class Runner:
-    def __init__(self, job_id, on_kill_timeout, comms):
+    def __init__(self, job_id, on_kill_timeout, comms, logs):
         self.job_id = job_id
         self.on_kill_timeout = on_kill_timeout
         self.comms = comms
+        self.logs = logs
         self.triggers = {}
         self.trigger_cache = {}
         self.legacy = {}
         self.stopping = False
+
+    @staticmethod
+    def bind_log_context(trigger_id, ti=None):
+        """`run_trigger`'s context fields, which the reference merges into every log line.
+
+        The trigger id itself is not bound: the parent routes with it and 3.4.1 pops it
+        before writing the file. Callers that are not a long-lived task (the constructor)
+        clear the context again once the task has copied it.
+        """
+        import structlog
+
+        fields = {"ti_id": None, "dag_id": None, "task_id": None, "run_id": None,
+                  "try_number": None, "map_index": None}
+        if ti is not None:
+            fields = {
+                "ti_id": str(ti.get("id")),
+                "dag_id": ti.get("dag_id"),
+                "task_id": ti.get("task_id"),
+                "run_id": ti.get("run_id"),
+                "try_number": ti.get("try_number"),
+                "map_index": ti.get("map_index"),
+            }
+        structlog.contextvars.bind_contextvars(**fields)
+        return _current_trigger_id.set(trigger_id)
+
+    @staticmethod
+    def clear_log_context(token):
+        import structlog
+
+        _current_trigger_id.reset(token)
+        structlog.contextvars.clear_contextvars()
+
+    def finish(self, trigger_id):
+        """Close the trigger's log file before the parent may resume its task."""
+        self.logs.close(trigger_id)
+        emit({"type": "finished", "id": trigger_id})
 
     def emit_event(self, trigger_id, event):
         from airflow.sdk.serde import serialize
@@ -404,8 +597,26 @@ class Runner:
             self.trigger_cache[classpath] = trigger_class
         return self.trigger_cache[classpath]
 
-    async def run_trigger(self, trigger_id, trigger, timeout_after, context=None):
+    @staticmethod
+    def trigger_name(trigger_id, ti):
+        """`TriggerRunner.create_triggers`: the name its log lines carry."""
+        if not ti:
+            return f"ID {trigger_id}"
+        path = "/".join(
+            str(ti.get(key)) for key in ("dag_id", "run_id", "task_id", "map_index", "try_number")
+        )
+        return f"{path} (ID {trigger_id})"
+
+    @staticmethod
+    def trigger_log():
+        """`TriggerRunner.log`: its lines go to the trigger's own file, like the trigger's."""
+        import structlog
+
+        return structlog.get_logger()
+
+    async def run_trigger(self, trigger_id, trigger, timeout_after, context=None, name=None):
         token = _current_trigger_id.set(trigger_id)
+        log = self.trigger_log()
         try:
             # A portal lets the SDK's sync calls yield to the loop while they wait.
             try:
@@ -414,26 +625,31 @@ class Runner:
                 await greenback.ensure_portal()
             except ImportError:
                 pass
+            log.info("trigger %s starting", name)
             if context is not None:
                 trigger.render_template_fields(context=context)
             async for event in trigger.run():
+                await log.ainfo("Trigger fired event", name=name)
                 self.emit_event(trigger_id, event)
         except asyncio.CancelledError as error:
             reason = error.args[0] if error.args else None
             expired = timeout_after is not None and timeout_after < datetime.now(timezone.utc)
             if expired:
-                print(f"trigger {trigger_id} cancelled due to timeout", file=sys.stderr, flush=True)
+                await log.aerror("Trigger cancelled due to timeout")
+            elif reason == "release":
+                await log.ainfo(
+                    "Trigger reassigned to another triggerer, dropping it without on_kill", name=name
+                )
             elif reason == "user":
-                print(f"trigger {trigger_id} cancelled by user action", file=sys.stderr, flush=True)
+                await log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
                 try:
                     await asyncio.wait_for(trigger.on_kill(), timeout=self.on_kill_timeout)
                 except TimeoutError:
-                    print(f"trigger {trigger_id} on_kill() timed out", file=sys.stderr, flush=True)
+                    await log.awarning("on_kill() timed out", timeout=self.on_kill_timeout, name=name)
                 except asyncio.CancelledError:
                     pass
                 except Exception:
-                    print(f"trigger {trigger_id} on_kill() raised", file=sys.stderr, flush=True)
-                    traceback.print_exc()
+                    await log.awarning("on_kill() raised an exception", name=name, exc_info=True)
             raise
         except Exception:
             emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
@@ -443,11 +659,16 @@ class Runner:
                 await trigger.cleanup()
             except Exception:
                 traceback.print_exc()
+            await log.ainfo("trigger completed", name=name)
             _current_trigger_id.reset(token)
 
     async def run_callback(self, trigger_id, callback_path, kwargs):
+        # In 3.4.1 a callback is a `CallbackTrigger`: it logs the same lines as any trigger.
         token = _current_trigger_id.set(trigger_id)
+        log = self.trigger_log()
+        name = self.trigger_name(trigger_id, None)
         try:
+            log.info("trigger %s starting", name)
             from airflow.sdk.serde import serialize
 
             callback = import_string(callback_path)
@@ -457,8 +678,10 @@ class Runner:
                 result = await callback(**kwargs, context=context)
             else:
                 result = await callback(**kwargs)
+            await log.ainfo("Trigger fired event", name=name)
             emit({"type": "callback", "id": trigger_id, "ok": True, "result": serialize(result)})
         except Exception as error:
+            await log.ainfo("Trigger fired event", name=name)
             emit(
                 {
                     "type": "callback",
@@ -472,6 +695,7 @@ class Runner:
                 }
             )
         finally:
+            await log.ainfo("trigger completed", name=name)
             _current_trigger_id.reset(token)
 
     def track(self, trigger_id, task):
@@ -484,7 +708,7 @@ class Runner:
         if self.triggers.get(trigger_id) is task:
             del self.triggers[trigger_id]
         self.legacy.pop(trigger_id, None)
-        emit({"type": "finished", "id": trigger_id})
+        self.finish(trigger_id)
 
     async def create(self, command):
         trigger_id = command["id"]
@@ -492,8 +716,9 @@ class Runner:
             print(f"trigger {trigger_id} had insertion attempted twice", file=sys.stderr, flush=True)
             return
         # The constructor, the runtime TI and its template context run here, before the trigger
-        # task starts: they may already make SDK calls, so bind the trigger id for all of them.
-        token = _current_trigger_id.set(trigger_id)
+        # task starts: they may already make SDK calls or log, so bind the trigger id and its
+        # context for all of them. The task copies the context on creation.
+        token = self.bind_log_context(trigger_id, command.get("ti"))
         try:
             try:
                 import greenback
@@ -542,18 +767,24 @@ class Runner:
                             ]
                         )
                     task = asyncio.create_task(
-                        self.run_trigger(trigger_id, trigger, timeout_after, context)
+                        self.run_trigger(
+                            trigger_id,
+                            trigger,
+                            timeout_after,
+                            context,
+                            self.trigger_name(trigger_id, raw_ti),
+                        )
                     )
             except BaseException:
                 # A trigger module that raises SystemExit (or anything else) at import must fail
                 # only its own trigger, never end the shared runner. A template that cannot render
                 # fails only this trigger too, with its traceback.
                 emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
-                emit({"type": "finished", "id": trigger_id})
+                self.finish(trigger_id)
                 return
             self.track(trigger_id, task)
         finally:
-            _current_trigger_id.reset(token)
+            self.clear_log_context(token)
 
     async def handle(self, command):
         kind = command.get("type")
@@ -577,6 +808,22 @@ class Runner:
             task.cancel("shutdown")
         if tasks:
             await asyncio.wait(tasks, timeout=self.on_kill_timeout)
+
+
+async def block_watchdog(threshold):
+    """`TriggerRunner.block_watchdog`: warn when the shared event loop is blocked too long."""
+    interval = max(threshold / 2.0, 0.01)
+    while True:
+        started = time.monotonic()
+        await asyncio.sleep(interval)
+        blocked = time.monotonic() - started - interval
+        if blocked > threshold:
+            print(
+                f"trigger runner event loop is blocked for {blocked:.2f}s "
+                f"(threshold {threshold:.2f}s)",
+                file=sys.stderr,
+                flush=True,
+            )
 
 
 def start_stdin_reader(loop, commands, comms):
@@ -609,11 +856,15 @@ async def main():
     if command.get("type") != "start":
         print(f"expected a start command, got {command!r}", file=sys.stderr, flush=True)
         return 1
+    logs = TriggerLogRouter(command.get("log_socket"))
     runner = Runner(
         job_id=command.get("job_id"),
         on_kill_timeout=float(command.get("on_kill_timeout", 30.0)),
         comms=comms,
+        logs=logs,
     )
+    threshold = float(command.get("blocked_warning_threshold") or 0.0)
+    watchdog = asyncio.create_task(block_watchdog(threshold)) if threshold > 0 else None
 
     from airflow.sdk.execution_time import task_runner
 
@@ -655,7 +906,10 @@ async def main():
                     emit({"type": "finished", "id": trigger_id})
     finally:
         heartbeat.cancel()
+        if watchdog is not None:
+            watchdog.cancel()
         await runner.shutdown()
+        logs.stop()
     return 0
 
 

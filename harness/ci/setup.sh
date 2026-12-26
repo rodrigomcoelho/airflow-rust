@@ -13,9 +13,12 @@ psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "
 
 [ ! -e .env ] || { echo ".env already exists; this script is for a clean checkout" >&2; exit 1; }
 # The JWT secret is the public development value of the README; the Fernet key is thrown away.
+# The API secret key is shared by the apiserver and the triggerer log server (JWT audience
+# task-instance-logs): the triggerer comparison runs the native triggerer on the host.
 cat > .env <<ENV
 AIRFLOW_UID=$(id -u)
 FERNET_KEY=$(openssl rand -base64 32 | tr '+/' '-_')
+AIRFLOW__API__SECRET_KEY=rust-airflow-dev-api-secret-4f2c8d1a
 AIRFLOW__API_AUTH__JWT_SECRET=rust-airflow-dev-jwt-secret-1f4b8c2e
 AIRFLOW__API_AUTH__JWT_ISSUER=airflow
 _AIRFLOW_WWW_USER_USERNAME=airflow

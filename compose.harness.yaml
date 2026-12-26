@@ -11,6 +11,11 @@ services:
   redis:
     ports:
       - "127.0.0.1:${AIRFLOW_REDIS_PORT:-16379}:6379"
+  # The API server fetches a trigger log from the native triggerer's log server, which runs on
+  # the host (the reference triggerer runs inside the compose network instead).
+  airflow-apiserver:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
   # The triggerer imports the harness trigger classes from the DAG folder and writes its markers
   # into the shared logs volume.
   airflow-triggerer:
