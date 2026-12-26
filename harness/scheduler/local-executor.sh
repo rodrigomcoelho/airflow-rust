@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# WK-12: LocalExecutor runs tasks through the local supervisor (no Redis). Compares normal
+# success, a task process killed by SIGKILL, a task command that fails on import, and orphan
+# handling after scheduler restart. Both sides use LocalExecutor.
+# Usage: harness/scheduler/local-executor.sh [original|--rust]
+set -euo pipefail
+exec < /dev/null
+cd "$(dirname "$0")/../.."
+. harness/lib/own-processes.sh
+
+MODE="${1:-original}"
+COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
+TOKEN="$(cat .dev-token)"
+
+psql_q() {
+  $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null
+}
+
+cleanup() {
+  kill_own "airflow-scheduler"
+  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+wait_state() {
+  local dag_id="$1" run_id="$2" want="$3" tries="${4:-90}"
+  local got=""
+  for _ in $(seq 1 "$tries"); do
+    got="$(psql_q "select coalesce(state,'null') from dag_run where dag_id='${dag_id}' and run_id='${run_id}'")"
+    [ "$got" = "$want" ] && return 0
+    sleep 1
+  done
+  echo "timeout waiting for ${dag_id}.${run_id} state=${want} got=${got}" >&2
+  psql_q "select dag_id,run_id,state from dag_run where dag_id like 'local_executor_%' order by dag_id,run_id" >&2 || true
+  psql_q "select dag_id,run_id,task_id,state,try_number,max_tries from task_instance where dag_id like 'local_executor_%' order by dag_id,run_id,task_id" >&2 || true
+  return 1
+}
+
+dump() {
+  psql_q "select dag_id || '|' || run_id || '|' || coalesce(state,'null') from dag_run where dag_id like 'local_executor_%' order by dag_id,run_id"
+  psql_q "select dag_id || '|' || run_id || '|' || task_id || '|' || coalesce(state,'null') || '|' || try_number::text || '|' || max_tries::text from task_instance where dag_id like 'local_executor_%' order by dag_id,run_id,task_id"
+}
+
+sh scripts/db-reset.sh >/dev/null
+cp harness/scheduler/fixtures/local_executor_probe.py dags/
+$COMPOSE stop airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+kill_own "airflow-scheduler"
+$COMPOSE up -d --force-recreate airflow-dag-processor >/dev/null 2>&1 || true
+
+# Wait for the probe dags to be parsed.
+for dag in local_executor_ok local_executor_sigkill local_executor_import_error local_executor_long; do
+  for _ in $(seq 1 60); do
+    found="$(psql_q "select count(*) from dag where dag_id='${dag}'")"
+    [ "$found" = "1" ] && break
+    sleep 1
+  done
+  [ "${found:-0}" = "1" ] || { echo "dag ${dag} not parsed" >&2; exit 1; }
+  psql_q "update dag set is_paused = false where dag_id='${dag}'" >/dev/null
+done
+
+start_scheduler() {
+  if [ "$MODE" = "--rust" ]; then
+    (AIRFLOW__CORE__EXECUTOR=LocalExecutor sh scripts/run-rust-scheduler.sh > /tmp/scheduler-local-executor.log 2>&1 &)
+  else
+    $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+  fi
+}
+
+start_scheduler
+
+create_run() {
+  local dag_id="$1" run_id="$2" logical="$3"
+  curl -sS -f -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"dag_run_id\":\"${run_id}\",\"logical_date\":\"${logical}\"}" \
+    "http://localhost:8080/api/v2/dags/${dag_id}/dagRuns"
+}
+
+create_run local_executor_ok ok1 2026-12-01T00:00:00Z
+create_run local_executor_sigkill sigkill1 2026-12-01T00:00:00Z
+create_run local_executor_import_error import1 2026-12-01T00:00:00Z
+
+wait_state local_executor_ok ok1 success 90
+wait_state local_executor_sigkill sigkill1 failed 120
+wait_state local_executor_import_error import1 failed 120
+
+# Scheduler restart while a task is running (orphan handling).
+create_run local_executor_long long1 2026-12-01T00:00:00Z
+for _ in $(seq 1 60); do
+  st="$(psql_q "select coalesce(state,'null') from task_instance where dag_id='local_executor_long' and run_id='long1' and task_id='long_running'")"
+  [ "$st" = "running" ] && break
+  sleep 1
+done
+[ "${st:-}" = "running" ] || { echo "long task never reached running (state=${st:-null})" >&2; exit 1; }
+
+if [ "$MODE" = "--rust" ]; then
+  kill_own "airflow-scheduler"
+else
+  $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
+fi
+sleep 2
+start_scheduler
+
+# After restart the orphaned running attempt must be handled (reset/fail path) and run reaches a terminal state.
+wait_state local_executor_long long1 failed 180
+
+# Idle memory measurement (not compared): write scheduler+supervisor RSS on both sides.
+{
+  echo "===MEMORY ${MODE}==="
+  if [ "$MODE" = "--rust" ]; then
+    ps -o pid,rss,command -p $(pgrep -f "airflow-scheduler|airflow-worker --local-executor" | tr '\n' ',' | sed 's/,$//') 2>/dev/null || true
+  else
+    $COMPOSE exec -T airflow-scheduler sh -c 'ps -o pid,rss,args -p 1 $(pgrep -af "airflow scheduler|LocalExecutor" | cut -d" " -f1 | tr "\n" " ") 2>/dev/null || ps -o pid,rss,args' 2>/dev/null || true
+  fi
+} > "/tmp/local-executor-memory-${MODE#--}.txt" 2>&1 || true
+dump
