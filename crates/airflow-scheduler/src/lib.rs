@@ -10,6 +10,7 @@ pub mod deadlines;
 pub mod executor_events;
 pub mod mapped;
 pub mod port;
+pub mod start_from_trigger;
 pub mod state;
 
 pub use port::{

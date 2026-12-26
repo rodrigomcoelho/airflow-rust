@@ -631,19 +631,41 @@ fn parse_from_json(conn_id: &str, raw: &str) -> Result<Conn, ()> {
     build_fields(input)
 }
 
+fn env_extra_encrypted(
+    extra: Option<&str>,
+    from_json_body: bool,
+    has_fernet_key: bool,
+) -> Option<bool> {
+    match extra {
+        Some(extra) => Some(!extra.is_empty() && has_fernet_key),
+        None if from_json_body => Some(false),
+        None => None,
+    }
+}
+
 fn parse_env_connection(conn_id: &str, value: &str) -> Result<Conn, ()> {
-    let parsed = airflow_conn::secret::parse_env_connection(conn_id, value).map_err(|_| ())?;
+    parse_env_connection_keyed(conn_id, value, fernet_keys().is_some())
+}
+
+fn parse_env_connection_keyed(
+    conn_id: &str,
+    value: &str,
+    has_fernet_key: bool,
+) -> Result<Conn, ()> {
+    let (parsed, from_json_body) =
+        airflow_conn::secret::parse_env_connection_with_origin(conn_id, value).map_err(|_| ())?;
     Ok(Conn {
         id: None,
         is_encrypted: parsed
             .password
             .as_ref()
             .filter(|value| !value.is_empty())
-            .map(|_| fernet_keys().is_some()),
-        is_extra_encrypted: parsed
-            .extra
-            .as_ref()
-            .map(|extra| !extra.is_empty() && fernet_keys().is_some()),
+            .map(|_| has_fernet_key),
+        is_extra_encrypted: env_extra_encrypted(
+            parsed.extra.as_deref(),
+            from_json_body,
+            has_fernet_key,
+        ),
         conn_id: parsed.conn_id,
         conn_type: parsed.conn_type,
         description: parsed.description,
@@ -1911,6 +1933,52 @@ mod tests {
             parse_from_json("x", r#"{"conn_type":"http","host":"h","port":"8080"}"#).unwrap();
         assert_eq!(conn.port, Some(8080));
         assert_eq!(conn.get_uri().unwrap(), "http://h:8080");
+    }
+
+    #[test]
+    fn env_connection_extra_encryption_flags_match_airflow_341() {
+        // Airflow 3.4.1: JSON path always assigns extra (even None) so set_extra marks
+        // is_extra_encrypted False; URI path leaves it unset when there is no query.
+        let json_no_extra = parse_env_connection(
+            "c",
+            r#"{"conn_type":"http","host":"h","login":"u","password":"p"}"#,
+        )
+        .unwrap();
+        assert_eq!(json_no_extra.is_extra_encrypted, Some(false));
+
+        let json_empty_extra = parse_env_connection(
+            "c",
+            r#"{"conn_type":"http","host":"h","login":"u","password":"p","extra":""}"#,
+        )
+        .unwrap();
+        assert_eq!(json_empty_extra.is_extra_encrypted, Some(false));
+
+        let uri_no_query = parse_env_connection("c", "http://u:p@h").unwrap();
+        assert_eq!(uri_no_query.is_extra_encrypted, None);
+
+        let uri_empty_extra = parse_env_connection("c", "http://u:p@h/?__extra__=").unwrap();
+        assert_eq!(uri_empty_extra.is_extra_encrypted, Some(false));
+
+        // JSON envelope delegating to URI uses the URI path (not JSON-body flags).
+        let json_uri_no_query = parse_env_connection("c", r#"{"uri":"http://u:p@h"}"#).unwrap();
+        assert_eq!(json_uri_no_query.extra, None);
+        assert_eq!(json_uri_no_query.is_extra_encrypted, None);
+
+        let json_uri_empty_extra =
+            parse_env_connection("c", r#"{"uri":"http://u:p@h/?__extra__="}"#).unwrap();
+        assert_eq!(json_uri_empty_extra.extra.as_deref(), Some(""));
+        assert_eq!(json_uri_empty_extra.is_extra_encrypted, Some(false));
+
+        // With an extra, the flag follows the Fernet configuration on both paths.
+        for value in [
+            r#"{"conn_type":"http","host":"h","extra":"{\"a\":1}"}"#,
+            "http://u:p@h/?a=1",
+        ] {
+            for has_key in [false, true] {
+                let conn = parse_env_connection_keyed("c", value, has_key).unwrap();
+                assert_eq!(conn.is_extra_encrypted, Some(has_key), "{value}");
+            }
+        }
     }
 
     #[test]
