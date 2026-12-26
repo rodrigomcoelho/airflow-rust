@@ -11,6 +11,7 @@ pub mod executor_events;
 pub mod local_executor;
 pub mod mapped;
 pub mod port;
+pub mod start_from_trigger;
 pub mod state;
 
 pub use port::{

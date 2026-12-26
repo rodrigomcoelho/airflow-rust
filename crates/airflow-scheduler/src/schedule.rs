@@ -1375,8 +1375,9 @@ impl Scheduler {
     }
 
     /// `schedule_tis`: apply the ready actions with state-checked writes, short-circuiting
-    /// trivial `EmptyOperator`s to success and keeping `start_from_trigger` tasks queued with a
-    /// warning instead of deferring them.
+    /// trivial `EmptyOperator`s to success and deferring a `start_from_trigger` task (its trigger
+    /// row is created here, `start_from_trigger.rs`) instead of queueing it to a worker. A task
+    /// with no start trigger args falls through to normal scheduling, as in 3.4.1.
     async fn schedule_tis(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -1385,6 +1386,8 @@ impl Scheduler {
         ready: &ReadyOutcome,
     ) -> Result<usize, SchedulerError> {
         let mut count = 0;
+        // The team is a property of the Dag's bundle: read it once per Dag, not once per TI.
+        let mut team: Option<Option<String>> = None;
         for item in &ready.ready {
             let task = facts.tasks.get(&item.task_id);
             if item.action == ReadyAction::Schedule
@@ -1392,8 +1395,32 @@ impl Scheduler {
                 && task.start_from_trigger
                 && !task.runs_inline()
             {
-                self.warn_unsupported(tx, dag_id, &item.task_id, "start_from_trigger")
-                    .await?;
+                if team.is_none() {
+                    team = Some(crate::start_from_trigger::dag_team(tx, dag_id).await?);
+                }
+                match crate::start_from_trigger::defer(
+                    tx,
+                    &item.id,
+                    item.old_state.as_deref(),
+                    team.as_ref().and_then(Option::as_deref),
+                    task,
+                )
+                .await?
+                {
+                    // Deferred: the triggerer starts it. Superseded: the row changed, so the
+                    // stale ready item is not scheduled either.
+                    crate::start_from_trigger::Outcome::Deferred
+                    | crate::start_from_trigger::Outcome::Superseded => continue,
+                    crate::start_from_trigger::Outcome::Unreadable => {
+                        let err = task.start_trigger_args_error.as_deref().unwrap_or_default();
+                        self.warn_invalid_start_trigger_args(tx, dag_id, &item.task_id, err)
+                            .await?;
+                        continue;
+                    }
+                    // No start_trigger_args: schedule it like a normal task (3.4.1 defer_task
+                    // returns False, so schedule_tis queues it).
+                    crate::start_from_trigger::Outcome::NoArgs => {}
+                }
             }
             count += write_ready(tx, item, task).await? as usize;
         }
@@ -1635,6 +1662,36 @@ impl Scheduler {
                  queued to a worker instead. See docs/FUNCTIONAL_GAPS_SCHEDULER.md#{feature}"
             )
         };
+        sqlx::query(
+            r#"
+            insert into dag_warning (dag_id, warning_type, message, timestamp)
+            values ($1, $2, $3, now())
+            on conflict (dag_id, warning_type) do update
+               set message = excluded.message, timestamp = excluded.timestamp
+             where dag_warning.message is distinct from excluded.message
+            "#,
+        )
+        .bind(dag_id)
+        .bind(WARNING_TYPE)
+        .bind(message)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    /// A start-from-trigger task whose args are present but unreadable: warn and do not start it.
+    async fn warn_invalid_start_trigger_args(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+        task_id: &str,
+        err: &str,
+    ) -> Result<(), SchedulerError> {
+        let message = format!(
+            "Rust scheduler: start_from_trigger args could not be read (task {task_id}); \
+             the task was not started: {err}. See \
+             docs/FUNCTIONAL_GAPS_SCHEDULER.md#start_from_trigger"
+        );
         sqlx::query(
             r#"
             insert into dag_warning (dag_id, warning_type, message, timestamp)
