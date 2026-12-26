@@ -29,7 +29,7 @@ fail() {
 trap 'status=$?; echo "quick start failed (exit $status)" >&2; dump_logs; exit $status' ERR
 
 # 1. Fetch the compose file. Save it as docker-compose.yaml so `docker compose` finds it.
-curl -Lfo docker-compose.yaml "$COMPOSE_URL"
+curl --retry 5 -Lfo docker-compose.yaml "$COMPOSE_URL"
 
 # 2. Directories and .env.
 mkdir -p ./dags ./logs ./plugins ./config
@@ -44,7 +44,7 @@ _AIRFLOW_WWW_USER_PASSWORD=airflow
 EOF
 
 # 3. The example DAG.
-curl -Lfo dags/canary.py "$CANARY_URL"
+curl --retry 5 -Lfo dags/canary.py "$CANARY_URL"
 
 # 4. Database, admin user and config/airflow.cfg.
 docker compose up airflow-init
