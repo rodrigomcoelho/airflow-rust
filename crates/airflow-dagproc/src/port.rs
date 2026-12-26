@@ -1832,7 +1832,7 @@ impl DagProcessor {
                 "airflow-dagproc: parsing {} priority file(s)",
                 priority_due.len()
             );
-            let parsed = self.parse_batch(&priority_due, "priority", None).await?;
+            let parsed = self.parse_batch(&priority_due, "priority").await?;
             actions += parsed.len();
         }
 
@@ -2018,7 +2018,7 @@ impl DagProcessor {
         if !batch.is_empty() {
             println!("airflow-dagproc: parsing {} file(s)", batch.len());
             let started = std::time::Instant::now();
-            let parsed = self.parse_batch(&batch, "parse", Some(&live)).await?;
+            let parsed = self.parse_batch(&batch, "parse").await?;
             actions += parsed.len();
             println!(
                 "airflow-dagproc: {} file(s) parsed in {:.1}s",
@@ -2084,7 +2084,7 @@ impl DagProcessor {
         if !due.is_empty() {
             println!("airflow-dagproc: parsing {} file(s)", due.len());
             let started = std::time::Instant::now();
-            let parsed = self.parse_batch(&due, "parse", Some(&live)).await?;
+            let parsed = self.parse_batch(&due, "parse").await?;
             actions += parsed.len();
             println!(
                 "airflow-dagproc: {} file(s) parsed in {:.1}s",
@@ -2361,7 +2361,6 @@ impl DagProcessor {
         &mut self,
         files: &[(String, String, String)],
         mode: &str,
-        live: Option<&HashMap<String, Vec<String>>>,
     ) -> Result<Vec<ParsedFile>, Error> {
         if files.is_empty() {
             return Ok(Vec::new());
@@ -2401,7 +2400,6 @@ impl DagProcessor {
         let guard = Duration::from_secs_f64(timeout.max(1.0) + 30.0);
         // Priority files claimed mid-batch join the round as extra entries at the end.
         let mut entries: Vec<(String, String, String)> = files;
-        let mut injected: HashSet<usize> = HashSet::new();
         let mut results: Vec<Option<ParsedFile>> = entries.iter().map(|_| None).collect();
         let jobs: Vec<(usize, Value)> = (0..entries.len())
             .map(|index| parse_job(&entries, index, mode, serializer, timeout))
@@ -2423,19 +2421,8 @@ impl DagProcessor {
             };
             let (failed, reasons) = rust_serialize_dags(&mut result);
             if failed.is_empty() {
-                let live = if injected.contains(&index) {
-                    None
-                } else {
-                    live
-                };
                 match self
-                    .settle(
-                        &mut snapshots,
-                        mode,
-                        &mut result,
-                        live,
-                        &mut plugin_manifest,
-                    )
+                    .settle(&mut snapshots, mode, &mut result, &mut plugin_manifest)
                     .await
                 {
                     Ok(()) => {
@@ -2451,16 +2438,14 @@ impl DagProcessor {
             }
             // A priority request goes before the next queued file.
             if self.priority_waiting().await {
-                let added = self
-                    .claim_priority_into(
-                        &mut round,
-                        &mut entries,
-                        &mut results,
-                        &mut snapshots,
-                        serializer,
-                    )
-                    .await;
-                injected.extend(added);
+                self.claim_priority_into(
+                    &mut round,
+                    &mut entries,
+                    &mut results,
+                    &mut snapshots,
+                    serializer,
+                )
+                .await;
             }
             round.dispatch(slot).await;
         }
@@ -2533,19 +2518,8 @@ impl DagProcessor {
                 let Some(mut result) = results[index].take() else {
                     continue;
                 };
-                let live = if injected.contains(&index) {
-                    None
-                } else {
-                    live
-                };
                 match self
-                    .settle(
-                        &mut snapshots,
-                        mode,
-                        &mut result,
-                        live,
-                        &mut plugin_manifest,
-                    )
+                    .settle(&mut snapshots, mode, &mut result, &mut plugin_manifest)
                     .await
                 {
                     Ok(()) => {
@@ -2596,9 +2570,9 @@ impl DagProcessor {
         results: &mut Vec<Option<ParsedFile>>,
         snapshots: &mut HashMap<(String, String), Option<FileSnapshot>>,
         serializer: &str,
-    ) -> Vec<usize> {
+    ) {
         let Some(specs) = self.specs.as_ref() else {
-            return Vec::new();
+            return;
         };
         let paths: HashMap<String, String> = specs
             .iter()
@@ -2614,10 +2588,9 @@ impl DagProcessor {
             Ok(claimed) => claimed,
             Err(err) => {
                 println!("airflow-dagproc: priority claim failed: {err}");
-                return Vec::new();
+                return;
             }
         };
-        let mut added = Vec::new();
         for (bundle_name, relative) in claimed {
             let Some(bundle_path) = paths.get(&bundle_name) else {
                 continue;
@@ -2647,9 +2620,7 @@ impl DagProcessor {
                 serializer,
                 self.config.child_timeout,
             ));
-            added.push(index);
         }
-        added
     }
 
     /// Persist one file, write its next runs, and drop the document so a long batch stays
@@ -2659,52 +2630,44 @@ impl DagProcessor {
         snapshots: &mut HashMap<(String, String), Option<FileSnapshot>>,
         mode: &str,
         result: &mut ParsedFile,
-        live: Option<&HashMap<String, Vec<String>>>,
         plugin_manifest: &mut Vec<Value>,
     ) -> Result<(), WriteFailure> {
         self.persist(result).await?;
         self.write_retries
             .succeeded(&(result.bundle_name.clone(), result.relative.clone()));
-        if let Some(live) = live
-            && live
-                .get(&result.bundle_name)
-                .is_some_and(|files| files.iter().any(|file| file == &result.relative))
-        {
-            // Read the reference now, not before the batch: a run the scheduler created while
-            // this batch parsed must not be missed, or next_dagrun would go back.
-            let dag_ids: Vec<String> = result.dags.iter().map(|dag| dag.dag_id.clone()).collect();
-            let references: HashMap<String, Option<Value>> =
-                store::next_run_rows(self.pool, &dag_ids)
-                    .await?
-                    .into_iter()
-                    .collect();
-            let now = chrono::Utc::now();
-            let mut next_rows: Vec<(String, airflow_dagrow::NextRun)> = Vec::new();
-            for dag in &result.dags {
-                let reference = references.get(&dag.dag_id).and_then(Option::as_ref);
-                match crate::next_run::compute_next_run(&dag.data, reference, now) {
-                    Ok(next) => next_rows.push((dag.dag_id.clone(), next.unwrap_or_default())),
-                    Err(crate::next_run::NextRunError::Plugin(_)) => {
-                        match crate::next_run::restriction_fields(&dag.data) {
-                            Ok(restriction) => plugin_manifest.push(json!({
-                                "dag_id": dag.dag_id,
-                                "data": dag.data,
-                                "reference_run": reference,
-                                "restriction": restriction,
-                            })),
-                            Err(err) => println!(
-                                "airflow-dagproc: next run for {} failed: {err}",
-                                dag.dag_id
-                            ),
+        // `update_dags` computes the next run of every Dag it writes, whatever asked for the parse.
+        // Read the reference now, not before the batch: a run the scheduler created while
+        // this batch parsed must not be missed, or next_dagrun would go back.
+        let dag_ids: Vec<String> = result.dags.iter().map(|dag| dag.dag_id.clone()).collect();
+        let references: HashMap<String, Option<Value>> = store::next_run_rows(self.pool, &dag_ids)
+            .await?
+            .into_iter()
+            .collect();
+        let now = chrono::Utc::now();
+        let mut next_rows: Vec<(String, airflow_dagrow::NextRun)> = Vec::new();
+        for dag in &result.dags {
+            let reference = references.get(&dag.dag_id).and_then(Option::as_ref);
+            match crate::next_run::compute_next_run(&dag.data, reference, now) {
+                Ok(next) => next_rows.push((dag.dag_id.clone(), next.unwrap_or_default())),
+                Err(crate::next_run::NextRunError::Plugin(_)) => {
+                    match crate::next_run::restriction_fields(&dag.data) {
+                        Ok(restriction) => plugin_manifest.push(json!({
+                            "dag_id": dag.dag_id,
+                            "data": dag.data,
+                            "reference_run": reference,
+                            "restriction": restriction,
+                        })),
+                        Err(err) => {
+                            println!("airflow-dagproc: next run for {} failed: {err}", dag.dag_id)
                         }
                     }
-                    Err(err) => {
-                        println!("airflow-dagproc: next run for {} failed: {err}", dag.dag_id)
-                    }
+                }
+                Err(err) => {
+                    println!("airflow-dagproc: next run for {} failed: {err}", dag.dag_id)
                 }
             }
-            store::upsert_next_runs(self.pool, &next_rows).await?;
         }
+        store::upsert_next_runs(self.pool, &next_rows).await?;
         result.source_code = None;
         for dag in &mut result.dags {
             dag.source_code = None;
@@ -3738,11 +3701,7 @@ done
         let mut processor = parse_processor_with(config);
         // The lazy pool would fail every write: a Child error proves nothing was persisted.
         let err = processor
-            .parse_batch(
-                &[(String::new(), String::new(), String::new())],
-                "parse",
-                None,
-            )
+            .parse_batch(&[(String::new(), String::new(), String::new())], "parse")
             .await
             .expect_err("no worker can start");
         assert!(matches!(err, Error::Child(_)), "{err:?}");
@@ -5311,5 +5270,55 @@ done
             .await
             .expect("dags");
         assert_eq!(dags, 1, "the other bundle's Dag stays");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_priority_reparse_keeps_the_next_run() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let root = self::scratch("priority-next-run");
+        std::fs::write(root.join("fixture.py"), "from airflow.sdk import DAG\n").expect("dag file");
+        let dags = fixture_named(&["asset_produces_1"]);
+        let payload = json!({"ok": true, "result": {
+            "fileloc": root.join("fixture.py"),
+            "relative": "fixture.py",
+            "bundle_name": "dags-folder",
+            "dags": [{"dag_id": dags[0].0, "data": dags[0].1}],
+        }});
+        std::fs::write(root.join("reply.json"), format!("{payload}\n")).expect("reply");
+        let worker = root.join("worker.sh");
+        std::fs::write(
+            &worker,
+            r#"printf '{"ok":true,"ready":true}\n'
+while IFS= read -r line; do
+  case "$line" in *'"mode":"shutdown"'*) exit 0 ;; esac
+  cat "$(dirname "$0")/reply.json"
+done
+"#,
+        )
+        .expect("worker");
+        let settings = config(
+            vec!["sh".to_string(), worker.to_string_lossy().to_string()],
+            5.0,
+        );
+        let mut processor = parse_processor_with_pool(settings, pool.clone());
+        let due = [(
+            "dags-folder".to_string(),
+            root.to_string_lossy().to_string(),
+            "fixture.py".to_string(),
+        )];
+        processor
+            .parse_batch(&due, "priority")
+            .await
+            .expect("parse");
+        processor.workers.shutdown().await;
+        let scheduled: bool =
+            sqlx::query_scalar("select next_dagrun_create_after is not null from dag")
+                .fetch_one(&pool)
+                .await
+                .expect("dag");
+        assert!(scheduled, "the reparse computes the next run");
     }
 }
