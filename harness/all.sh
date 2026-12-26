@@ -468,6 +468,7 @@ step "api/tasks" tasks_ab
 step "api/task-instance-settings" task_instance_settings_ab
 step "api/compressed-dags" compressed_dags_ab
 step "api/compressed-dags-scale" sh harness/api/compressed-dags.sh --scale
+step "worker/redis-tls" sh harness/worker/redis-tls.sh
 step "worker/pidbox" sh harness/worker/pidbox.sh
 step "worker/canary" worker_canary
 step "worker/local" sh harness/worker/local.sh

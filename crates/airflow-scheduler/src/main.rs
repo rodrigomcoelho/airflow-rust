@@ -32,6 +32,17 @@ async fn main() {
             exit(2);
         }
     };
+    // Only a Celery scheduler has a broker: 3.4.1 does not read `[celery]` for other executors.
+    if config.redis_url.is_some() {
+        if let Err(err) = airflow_executor::RedisTls::install() {
+            eprintln!("airflow-scheduler: {err}");
+            exit(2);
+        }
+        airflow_executor::keys::set_prefix(
+            &airflow_config::get("celery_broker_transport_options", "global_keyprefix")
+                .unwrap_or_default(),
+        );
+    }
     let resolved = match resolve_run_options(&config, options) {
         Ok(resolved) => resolved,
         Err(err) => {
