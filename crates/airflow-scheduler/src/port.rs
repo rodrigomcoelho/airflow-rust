@@ -1216,11 +1216,23 @@ impl Scheduler {
         Ok(scheduler)
     }
 
-    /// `Job.complete_execution`: a finite loop leaves a finished job row, not a stale heartbeat.
+    /// `Job.complete_execution`: a finite or signalled loop leaves a finished job row, not a stale heartbeat.
     pub async fn complete(&self) -> Result<(), SchedulerError> {
         if let Some(executor) = &self.local_executor {
             executor.end(self.pool, self.job_id).await;
         }
+        self.finish_job().await
+    }
+
+    /// A second stop signal: `LocalExecutor.terminate`, without waiting for the tasks.
+    pub async fn terminate(&self) -> Result<(), SchedulerError> {
+        if let Some(executor) = &self.local_executor {
+            executor.kill();
+        }
+        self.finish_job().await
+    }
+
+    async fn finish_job(&self) -> Result<(), SchedulerError> {
         sqlx::query("update job set state = 'success', end_date = now() where id = $1")
             .bind(self.job_id)
             .execute(self.pool)
