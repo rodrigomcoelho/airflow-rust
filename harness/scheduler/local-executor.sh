@@ -143,7 +143,7 @@ done
 [ "${st:-}" = "running" ] || { echo "long task never reached running (state=${st:-null})" >&2; dump_scheduler_log; exit 1; }
 
 stop_scheduler
-sleep 15
+sleep 25
 start_scheduler
 
 # After restart the orphaned running attempt must be handled (reset/fail path) and run reaches a terminal state.
