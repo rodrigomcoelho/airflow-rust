@@ -2940,12 +2940,11 @@ for line in sys.stdin:
             .await
             .expect("retry hook");
 
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "select id::text, queue from task_instance order by id::text",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .expect("rows");
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("select id::text, queue from task_instance order by id::text")
+                .fetch_all(&mut *tx)
+                .await
+                .expect("rows");
         assert_eq!(
             rows,
             vec![
