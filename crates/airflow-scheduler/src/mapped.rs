@@ -767,7 +767,8 @@ async fn insert_map_instances(
                old.unixname, old.queue, old.pool, old.pool_slots, old.priority_weight,
                slot.max_tries, old.executor, old.executor_config, old.operator,
                old.custom_operator_name, old.is_stub, slot.idx, old.region_id, $7, true,
-               old.task_display_name, old.dag_version_id, slot.carrier, now()
+               -- 3.4.1 leaves display name unset on expansion-created mapped instances.
+               null, old.dag_version_id, slot.carrier, now()
           from unnest($2::text[], $3::int[], $4::int[], $5::int[], $6::jsonb[])
                as slot(id, idx, try_number, max_tries, carrier)
          cross join task_instance old
@@ -1339,6 +1340,8 @@ mod tests {
             ignore_first_depends_on_past: false,
             trigger_rule: airflow_readiness::TriggerRule::AllSuccess,
             retry_delay_secs: 0.0,
+            retry_exponential_backoff: 0.0,
+            max_retry_delay: None,
             retries: 0,
             max_active_tis_per_dag: None,
             max_active_tis_per_dagrun: None,

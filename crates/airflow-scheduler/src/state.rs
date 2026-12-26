@@ -37,6 +37,8 @@ pub struct TaskFacts {
     pub ignore_first_depends_on_past: bool,
     pub trigger_rule: TriggerRule,
     pub retry_delay_secs: f64,
+    pub retry_exponential_backoff: f64,
+    pub max_retry_delay: Option<f64>,
     pub retries: i32,
     pub max_active_tis_per_dag: Option<i64>,
     pub max_active_tis_per_dagrun: Option<i64>,
@@ -105,6 +107,10 @@ impl TaskFacts {
             retry_delay_secs: settings
                 .map(|settings| settings.retry_delay)
                 .unwrap_or(300.0),
+            retry_exponential_backoff: settings
+                .map(|settings| settings.retry_exponential_backoff)
+                .unwrap_or(0.0),
+            max_retry_delay: settings.and_then(|settings| settings.max_retry_delay),
             retries: settings
                 .map(|settings| settings.max_tries as i32)
                 .unwrap_or_else(|| {
