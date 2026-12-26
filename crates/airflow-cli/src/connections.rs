@@ -644,9 +644,16 @@ fn env_extra_encrypted(
 }
 
 fn parse_env_connection(conn_id: &str, value: &str) -> Result<Conn, ()> {
+    parse_env_connection_keyed(conn_id, value, fernet_keys().is_some())
+}
+
+fn parse_env_connection_keyed(
+    conn_id: &str,
+    value: &str,
+    has_fernet_key: bool,
+) -> Result<Conn, ()> {
     let (parsed, from_json_body) =
         airflow_conn::secret::parse_env_connection_with_origin(conn_id, value).map_err(|_| ())?;
-    let has_fernet_key = fernet_keys().is_some();
     Ok(Conn {
         id: None,
         is_encrypted: parsed
@@ -1962,26 +1969,16 @@ mod tests {
         assert_eq!(json_uri_empty_extra.extra.as_deref(), Some(""));
         assert_eq!(json_uri_empty_extra.is_extra_encrypted, Some(false));
 
-        // Extra-present cases depend on Fernet configuration: False without a key, True with one.
-        assert_eq!(
-            env_extra_encrypted(Some(r#"{"a":1}"#), true, false),
-            Some(false)
-        );
-        assert_eq!(
-            env_extra_encrypted(Some(r#"{"a":1}"#), true, true),
-            Some(true)
-        );
-        assert_eq!(
-            env_extra_encrypted(Some(r#"{"a":1}"#), false, false),
-            Some(false)
-        );
-        assert_eq!(
-            env_extra_encrypted(Some(r#"{"a":1}"#), false, true),
-            Some(true)
-        );
-        assert_eq!(env_extra_encrypted(Some(""), true, true), Some(false));
-        assert_eq!(env_extra_encrypted(None, true, true), Some(false));
-        assert_eq!(env_extra_encrypted(None, false, true), None);
+        // With an extra, the flag follows the Fernet configuration on both paths.
+        for value in [
+            r#"{"conn_type":"http","host":"h","extra":"{\"a\":1}"}"#,
+            "http://u:p@h/?a=1",
+        ] {
+            for has_key in [false, true] {
+                let conn = parse_env_connection_keyed("c", value, has_key).unwrap();
+                assert_eq!(conn.is_extra_encrypted, Some(has_key), "{value}");
+            }
+        }
     }
 
     #[test]

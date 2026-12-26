@@ -373,6 +373,8 @@ JSON
   run conn-list-masked connections list --show-values --hide-sensitive
   run_env conn-list-warning AIRFLOW_CONN_HIDDEN=x connections list
   run_env conn-get-env AIRFLOW_CONN_ENV_CONN='{"conn_type":"http","host":"envhost","login":"eu","password":"ep"}' connections get env_conn
+  run_env conn-get-env-json-extra AIRFLOW_CONN_ENV_CONN_EXTRA='{"conn_type":"http","host":"h","extra":"{\"a\":1}"}' connections get env_conn_extra
+  run_env conn-get-env-uri-query AIRFLOW_CONN_ENV_CONN_QUERY='http://u:p@h/?a=1' connections get env_conn_query
   run_env conn-get-env-json-uri AIRFLOW_CONN_ENV_CONN_URI='{"uri":"http://u:p@h"}' connections get env_conn_uri
   run_env conn-get-env-json-uri-empty-extra AIRFLOW_CONN_ENV_CONN_URI_EMPTY='{"uri":"http://u:p@h/?__extra__="}' connections get env_conn_uri_empty
   run conn-add-bad-id connections add 'bad id' --conn-type postgres
