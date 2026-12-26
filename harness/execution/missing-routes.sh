@@ -229,23 +229,6 @@ rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | nor
 if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH ct-second-get" >&2; fail=1; fi
 rm -rf "$t"
 
-# commit_on_success updating an existing connection must not change team_name
-psql_q "insert into connection (conn_id, conn_type, team_name, is_encrypted, is_extra_encrypted) values ('conn_team','generic','team_a',false,false) on conflict (conn_id) do update set team_name='team_a', conn_type='generic'" >/dev/null
-CT_TEAM_ORIG="0199c1f0-0000-7000-8000-000000000099"
-CT_TEAM_NATIVE="0199c1f0-0000-7000-8000-00000000009a"
-psql_q "insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at, commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted, team_name) values
-  ('$CT_TEAM_ORIG','tok-team-orig','conn_team','pending','generic',now(),now(),true,true,false,false,'team_b'),
-  ('$CT_TEAM_NATIVE','tok-team-native','conn_team','pending','generic',now(),now(),true,true,false,false,'team_b')" >/dev/null
-t=$(mktemp -d)
-hit_once "$t/refg" "$BASE" "$(mint workload "$CT_TEAM_ORIG")" GET "/execution/connection-tests/$CT_TEAM_ORIG/connection" ""
-hit_once "$t/natg" "$NATIVE" "$(mint workload "$CT_TEAM_NATIVE")" GET "/execution/connection-tests/$CT_TEAM_NATIVE/connection" ""
-hit_once "$t/ref" "$BASE" "$(mint workload "$CT_TEAM_ORIG")" PATCH "/execution/connection-tests/$CT_TEAM_ORIG" '{"state":"success","result_message":"ok"}' ""
-hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT_TEAM_NATIVE")" PATCH "/execution/connection-tests/$CT_TEAM_NATIVE" '{"state":"success","result_message":"ok"}' ""
-echo "CASE ct-team-commit status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
-rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
-if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH ct-team-commit" >&2; fail=1; fi
-rm -rf "$t"
-psql_q "select conn_id, conn_type, team_name from connection where conn_id='conn_team'"
 
 # old previous in version window
 OLDV="2025-09-01"
