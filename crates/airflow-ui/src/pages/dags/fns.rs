@@ -217,6 +217,7 @@ pub async fn delete_dag(dag_id: String) -> Result<(), ServerFnError> {
                 409,
                 format!("Task instances of dag with id: '{dag_id}' are still running"),
             ),
+            airflow_dags::DeleteDagError::Database(error) => server_error(500, error),
         })
 }
 

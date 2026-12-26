@@ -18,11 +18,18 @@ use sqlx::PgPool;
 pub enum DeleteDagError {
     NotFound,
     RunningTaskInstances,
+    Database(String),
+}
+
+fn database(error: sqlx::Error) -> DeleteDagError {
+    DeleteDagError::Database(error.to_string())
 }
 
 /// Deletes every metadata row of `dag_id`.
 pub async fn delete_dag(dag_id: &str) -> Result<(), DeleteDagError> {
-    let pool = airflow_db::pool().await.ok_or(DeleteDagError::NotFound)?;
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| DeleteDagError::Database("database unavailable".to_string()))?;
     delete_dag_in(pool, dag_id).await
 }
 
@@ -64,7 +71,7 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
     .bind(dag_id)
     .fetch_optional(pool)
     .await
-    .map_err(|_| DeleteDagError::NotFound)?
+    .map_err(database)?
     .ok_or(DeleteDagError::NotFound)?;
 
     let running: bool = sqlx::query_scalar(
@@ -73,7 +80,7 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
     .bind(dag_id)
     .fetch_one(pool)
     .await
-    .map_err(|_| DeleteDagError::NotFound)?;
+    .map_err(database)?;
     if running {
         return Err(DeleteDagError::RunningTaskInstances);
     }
@@ -88,7 +95,7 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
     )
     .fetch_all(pool)
     .await
-    .map_err(|_| DeleteDagError::NotFound)?;
+    .map_err(database)?;
     let edges: Vec<(String, String)> = sqlx::query_as(
         "select child.relname::text, parent.relname::text \
          from pg_constraint con \
@@ -99,10 +106,10 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
     )
     .fetch_all(pool)
     .await
-    .map_err(|_| DeleteDagError::NotFound)?;
+    .map_err(database)?;
     let tables = dependency_order(tables, &edges);
 
-    let mut transaction = pool.begin().await.map_err(|_| DeleteDagError::NotFound)?;
+    let mut transaction = pool.begin().await.map_err(database)?;
     for table in tables {
         let statement = format!(
             "delete from \"{}\" where dag_id = $1",
@@ -112,7 +119,7 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
             .bind(dag_id)
             .execute(&mut *transaction)
             .await
-            .map_err(|_| DeleteDagError::NotFound)?;
+            .map_err(database)?;
     }
     let (bundle_name, relative_fileloc) = location;
     if let Some(relative_fileloc) = relative_fileloc {
@@ -124,12 +131,9 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
         .bind(&relative_fileloc)
         .execute(&mut *transaction)
         .await
-        .map_err(|_| DeleteDagError::NotFound)?;
+        .map_err(database)?;
     }
-    transaction
-        .commit()
-        .await
-        .map_err(|_| DeleteDagError::NotFound)?;
+    transaction.commit().await.map_err(database)?;
     Ok(())
 }
 
