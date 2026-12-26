@@ -1488,7 +1488,6 @@ impl Scheduler {
         ready: &ReadyOutcome,
     ) -> Result<usize, SchedulerError> {
         let mut refreshed = self.retry_hook(tx, dag_id, run_id, version, ready).await?;
-        refreshed.clear(); // temporary: the harness must differ without the refresh
         let mut written: Vec<&str> = Vec::new();
         let mut count = 0;
         // The team is a property of the Dag's bundle: read it once per Dag, not once per TI.
