@@ -15,8 +15,10 @@ psql_q "with t as (insert into trigger (classpath, kwargs, queue, created_date)
          select '01a21331-0000-7000-8000-000000000001', 'triggerer', 'import_path', '{}', 'queued', 1, now(), id from t" >/dev/null
 TRIGGER=$(psql_q "select trigger_id from callback where id = '01a21331-0000-7000-8000-000000000001'")
 rm -f /tmp/deadline_probe.json
+LOG_DIR=$(mktemp -d)
 pkill -f "airflow-triggerer" 2>/dev/null || true
-(RUST_DEADLINE_PROBE=/tmp/deadline_probe.json sh scripts/run-rust-triggerer.sh > /tmp/deadline-triggerer.log 2>&1 &)
+(RUST_DEADLINE_PROBE=/tmp/deadline_probe.json AIRFLOW__LOGGING__BASE_LOG_FOLDER="$LOG_DIR" \
+  sh scripts/run-rust-triggerer.sh > /tmp/deadline-triggerer.log 2>&1 &)
 for _ in $(seq 1 30); do
   [ -f /tmp/deadline_probe.json ] && break
   sleep 1
@@ -27,5 +29,11 @@ $COMPOSE start airflow-triggerer >/dev/null 2>&1 || true
 printf 'probe='; cat /tmp/deadline_probe.json 2>/dev/null || echo missing; echo
 printf 'callback='; psql_q "select state || '|' || coalesce(output, '-') || '|' || (trigger_id is null) from callback where id = '01a21331-0000-7000-8000-000000000001'"
 printf 'trigger='; psql_q "select triggerer_id is not null from trigger where id = $TRIGGER"
+# The callback ran in the triggerer: its own log file holds its line, under the callback folder.
+callback_log=$(find "$LOG_DIR" -name callback.log 2>/dev/null | head -1)
+callback_lines=$(grep -c 'deadline callback ran' "$callback_log" 2>/dev/null || true)
+printf 'callback-log=%s\n' "${callback_lines:-0}"
+rm -rf "$LOG_DIR"
 [ -s /tmp/deadline_probe.json ]
+[ "${callback_lines:-0}" = "1" ]
 [ "$(psql_q "select state || '|' || coalesce(output, '-') || '|' || (trigger_id is null) from callback where id = '01a21331-0000-7000-8000-000000000001'")" = "success|probe-ok|true" ]
