@@ -142,12 +142,12 @@ fn non_empty(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-/// `extra` is omitted when it is the empty object, like the React mutation bodies.
+/// `extra` is omitted only when it is the empty object, like the React mutation bodies; anything
+/// else goes as typed for the server to validate.
 fn extra_body(extra: &str) -> Option<String> {
     match serde_json::from_str::<Value>(extra) {
         Ok(Value::Object(object)) if object.is_empty() => None,
-        Ok(_) => Some(extra.to_string()),
-        Err(_) => None,
+        _ => Some(extra.to_string()),
     }
 }
 
@@ -717,13 +717,20 @@ fn ConnectionForm(
         !current.port.trim().is_empty() && current.port.trim().parse::<i32>().is_err();
     let fields_state = fields();
     let flexible_error = !fields_state.is_valid();
-    let valid =
-        connection_id_error.is_none() && type_error.is_none() && !port_invalid && !flexible_error;
     let extra_differs = match (&initial_extra, parse_extra(&extra_text())) {
         (Ok(left), Ok(right)) => left != &right,
         _ => extra_text() != initial.extra,
     };
     let dirty = current != initial || extra_differs;
+    // A stored `extra` that is not JSON must not block edits to the other fields.
+    let extra_invalid = extra_differs
+        && !extra_text().trim().is_empty()
+        && parse_extra(&extra_text()).is_err();
+    let valid = connection_id_error.is_none()
+        && type_error.is_none()
+        && !port_invalid
+        && !flexible_error
+        && !extra_invalid;
 
     let selected_meta = types.get(&current.conn_type).cloned();
     let standard_fields: Vec<StandardFieldSpec> = selected_meta
@@ -1169,6 +1176,17 @@ mod tests {
             extra: Some(r#"{"timeout":30,"password":"***","nested":{"token":"***"}}"#.into()),
             team_name: None,
         }
+    }
+
+    #[test]
+    fn invalid_and_cleared_extra_reach_the_server() {
+        let mut values = ConnectionFormValues::blank();
+        for text in [r#"{"token":"new",}"#, ""] {
+            values.extra = text.to_string();
+            assert_eq!(request_body(&values).extra.as_deref(), Some(text));
+        }
+        values.extra = "{}".to_string();
+        assert_eq!(request_body(&values).extra, None);
     }
 
     #[test]
