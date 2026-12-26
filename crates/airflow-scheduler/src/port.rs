@@ -1880,7 +1880,7 @@ impl Scheduler {
         let rows = sqlx::query(
             r#"
             select ti.id::text as id, ti.dag_id, ti.run_id,
-                   ti.external_executor_id
+                   ti.external_executor_id, ti.executor
             from task_instance ti
             join job j on j.id = ti.queued_by_job_id
             join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -1897,10 +1897,15 @@ impl Scheduler {
         let mut actions = 0;
         for row in &rows {
             let id: String = row.get("id");
-            if row
+            let can_adopt = row
                 .try_get::<Option<String>, _>("external_executor_id")?
                 .is_some()
-            {
+                && row
+                    .try_get::<Option<String>, _>("executor")?
+                    .is_some_and(|executor| {
+                        !executor.to_ascii_lowercase().contains("localexecutor")
+                    });
+            if can_adopt {
                 sqlx::query(
                     "update task_instance set queued_by_job_id = $2, last_heartbeat_at = coalesce(last_heartbeat_at, now()), updated_at = now() where id = $1::uuid",
                 )

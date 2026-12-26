@@ -410,15 +410,20 @@ impl LocalExecutorSupervisor {
         if let Some(running) = running {
             // close stdin -> EOF after running tasks
             drop(running.to_child);
-            // read results until disconnected/dead
+            // read results until disconnected/dead, but do not hang forever on a stuck task
+            let deadline = Instant::now() + Duration::from_secs(30);
             loop {
                 match running.result_rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(result) => {
-                        let _ = crate::local_executor::apply_result(pool, job_id, &result).await;
-                        self.remove_in_flight(&result.external_id);
+                        if crate::local_executor::apply_result(pool, job_id, &result)
+                            .await
+                            .is_ok()
+                        {
+                            self.remove_in_flight(&result.external_id);
+                        }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if running.dead.load(Ordering::SeqCst) {
+                        if running.dead.load(Ordering::SeqCst) || Instant::now() >= deadline {
                             break;
                         }
                     }
@@ -426,8 +431,12 @@ impl LocalExecutorSupervisor {
                 }
             }
             while let Ok(result) = running.result_rx.try_recv() {
-                let _ = crate::local_executor::apply_result(pool, job_id, &result).await;
-                self.remove_in_flight(&result.external_id);
+                if crate::local_executor::apply_result(pool, job_id, &result)
+                    .await
+                    .is_ok()
+                {
+                    self.remove_in_flight(&result.external_id);
+                }
             }
             // Drain any deferred results and fail remaining in-flight attempts.
             self.poll_ready();
