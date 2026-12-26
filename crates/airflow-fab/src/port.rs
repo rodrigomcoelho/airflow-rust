@@ -1,11 +1,14 @@
 //! Werkzeug password hashes (`werkzeug/security.py:36-146`) and FAB's DB login
 //! (`providers/fab/auth_manager/security_manager/override.py:1641-1665,1740-1770`).
 
+use std::sync::{Arc, LazyLock};
+
 use airflow_auth::constant_time_eq;
 use pbkdf2::pbkdf2_hmac;
 use scrypt::{Params, scrypt};
 use sha2::Sha256;
 use sqlx::Row;
+use tokio::sync::Semaphore;
 
 /// A constant hash so a missing or inactive user costs the same scrypt work as a wrong password
 /// (`override.py:2285-2292`). The plaintext is irrelevant; it is never accepted.
@@ -73,6 +76,27 @@ pub fn verify_password(stored: &str, password: &str) -> bool {
         _ => return false,
     };
     constant_time_eq(computed.as_bytes(), expected.as_bytes())
+}
+
+/// [`verify_password`] on the blocking pool: a hash is tens of milliseconds of CPU and, for
+/// scrypt, 32 MiB, so at most one per core runs at a time.
+async fn check_password(stored: String, password: String) -> Result<bool, String> {
+    static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        Arc::new(Semaphore::new(cores))
+    });
+    let slot = SLOTS
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|err| err.to_string())?;
+    // The slot goes with the work: a dropped request does not free it while the hash still runs.
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        verify_password(&stored, &password)
+    })
+    .await
+    .map_err(|err| err.to_string())
 }
 
 /// The login form's CSRF token: `timestamp.hmac`, valid for an hour. The form is ours, so the
@@ -148,8 +172,9 @@ pub async fn authenticate(username: &str, password: &str) -> Result<Option<(i32,
         .await
         .map_err(|err| err.to_string())?;
     }
+    let fake = || check_password(FAKE_HASH.to_string(), password.to_string());
     let Some(row) = row else {
-        let _ = verify_password(FAKE_HASH, password);
+        fake().await?;
         return Ok(None);
     };
     let id: i32 = row.try_get("id").map_err(|err| err.to_string())?;
@@ -159,19 +184,19 @@ pub async fn authenticate(username: &str, password: &str) -> Result<Option<(i32,
         .map_err(|err| err.to_string())?;
     let stored: Option<String> = row.try_get("password").map_err(|err| err.to_string())?;
     let Some(stored) = stored else {
-        let _ = verify_password(FAKE_HASH, password);
+        fake().await?;
         return Ok(None);
     };
     if active != Some(true) {
-        let _ = verify_password(FAKE_HASH, password);
+        fake().await?;
         return Ok(None);
     }
     // FAB 3.12 `_verify_password`: an empty or NUL-only password never matches.
     if password.trim_matches('\0').is_empty() {
-        let _ = verify_password(FAKE_HASH, "password");
+        check_password(FAKE_HASH.to_string(), "password".to_string()).await?;
         return Ok(None);
     }
-    if verify_password(&stored, password) {
+    if check_password(stored, password.to_string()).await? {
         sqlx::query(
             "update ab_user
                 set login_count = coalesce(login_count, 0) + 1, fail_login_count = 0,
@@ -393,11 +418,30 @@ pub async fn profile(user_id: &str) -> Result<Option<(String, String)>, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     // Werkzeug 3.1 `generate_password_hash("airflow")` (scrypt defaults 32768/8/1).
     const SCRYPT: &str = "scrypt:32768:8:1$97fLf9LeYNaQa4Pr$141d4623143731275bdeeec6b3d7bd5212fafe05fd66999babc09c79bca135b07e3a5e1ec471c26eb0ffea7012110b0c2b5b1d1171179517efb2f0192777a2a5";
     // Werkzeug 3.1 `generate_password_hash("airflow", method="pbkdf2:sha256:600000")`.
     const PBKDF2: &str = "pbkdf2:sha256:600000$X7eyPBdz3DA0fzAv$3376eb4d7f85f07a2fad6a0a73e97aa492bb34e8a5bbd7c554375f65de891c65";
+
+    // `tokio::test` has one thread: the ticker only runs if the hash is not computed on it.
+    #[tokio::test]
+    async fn password_checks_leave_the_runtime_free() {
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counted = ticks.clone();
+        tokio::spawn(async move {
+            loop {
+                counted.fetch_add(1, Ordering::Relaxed);
+                tokio::task::yield_now().await;
+            }
+        });
+        tokio::task::yield_now().await;
+        let before = ticks.load(Ordering::Relaxed);
+        let matched = check_password(SCRYPT.to_string(), "airflow".to_string()).await;
+        assert_eq!(matched, Ok(true));
+        assert!(ticks.load(Ordering::Relaxed) > before);
+    }
 
     #[test]
     fn generated_hash_round_trips() {

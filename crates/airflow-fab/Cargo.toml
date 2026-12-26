@@ -27,5 +27,9 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 flate2 = { workspace = true }
 sha1 = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync"] }
 uuid = { workspace = true, features = ["v4"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
