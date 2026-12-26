@@ -1,4 +1,4 @@
-//! Native REST bulk Dag writes under SimpleAuthManager + `core.multi_team`.
+//! Native REST bulk Dag, Dag Run and Task Instance writes.
 
 use std::collections::HashMap;
 
@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use airflow_auth::Claims;
 use airflow_fab::authorize::{Entity, Permissions};
 
-const BODY_LIMIT: usize = 1 << 20;
+const BODY_LIMIT: usize = crate::original::MAX_PROXY_BODY;
 
 fn json(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
@@ -338,6 +338,39 @@ pub async fn handle_bulk_dag_runs(req: Request) -> Response {
         Ok(envelope) => json(StatusCode::OK, envelope.to_json()),
         Err(error) => api_response(error),
     }
+}
+
+/// `Err` hands the request to the original: a named Dag has a task whose `executor_config` a new
+/// attempt could not be written with natively.
+pub async fn unsupported_bulk_task_instances(req: Request) -> Result<Request, Box<Request>> {
+    let params = super::path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
+        req.uri().path(),
+    );
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await else {
+        return Err(Box::new(Request::from_parts(
+            parts,
+            axum::body::Body::empty(),
+        )));
+    };
+    let mut dag_ids: std::collections::BTreeSet<String> =
+        params.get("dag_id").cloned().into_iter().collect();
+    for action in airflow_dags::bulk::parse_bulk_task_instances(&bytes).unwrap_or_default() {
+        dag_ids.extend(
+            action
+                .entities
+                .into_iter()
+                .filter_map(|entity| entity.dag_id),
+        );
+    }
+    let req = Request::from_parts(parts, axum::body::Body::from(bytes));
+    for dag_id in dag_ids {
+        if airflow_dags::dag_has_unsupported_executor_config(&dag_id).await {
+            return Err(Box::new(req));
+        }
+    }
+    Ok(req)
 }
 
 pub async fn handle_bulk_task_instances(req: Request) -> Response {
