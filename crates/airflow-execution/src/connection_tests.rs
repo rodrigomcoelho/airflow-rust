@@ -89,11 +89,13 @@ pub async fn get_connection(pool: &PgPool, id: &str) -> Result<ConnectionData, E
     let password = decrypt(password, is_encrypted)?;
     let extra = decrypt(extra, is_extra_encrypted)?;
 
-    sqlx::query("update connection_test_request set state = 'running' where id = $1")
-        .bind(ct_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(ExecutionError::Database)?;
+    sqlx::query(
+        "update connection_test_request set state = 'running', updated_at = timezone('utc', now()) where id = $1",
+    )
+    .bind(ct_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(ExecutionError::Database)?;
     tx.commit().await.map_err(ExecutionError::Database)?;
 
     Ok(ConnectionData {
@@ -162,13 +164,15 @@ pub async fn patch(
         .map_err(ExecutionError::Database)?;
 
     // update state/result
-    sqlx::query("update connection_test_request set state = $2, result_message = $3 where id = $1")
-        .bind(ct_id)
-        .bind(state)
-        .bind(result_message)
-        .execute(&mut *tx)
-        .await
-        .map_err(ExecutionError::Database)?;
+    sqlx::query(
+        "update connection_test_request set state = $2, result_message = $3, updated_at = timezone('utc', now()) where id = $1",
+    )
+    .bind(ct_id)
+    .bind(state)
+    .bind(result_message)
+    .execute(&mut *tx)
+    .await
+    .map_err(ExecutionError::Database)?;
 
     if state == "success" && commit_on_success {
         let connection_id: String = row
@@ -245,7 +249,7 @@ pub async fn patch(
         if !committed {
             // revert state to failed with fixed message
             sqlx::query(
-                "update connection_test_request set state = 'failed', result_message = $2 where id = $1",
+                "update connection_test_request set state = 'failed', result_message = $2, updated_at = timezone('utc', now()) where id = $1",
             )
             .bind(ct_id)
             .bind(format!(
