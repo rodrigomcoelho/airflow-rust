@@ -712,13 +712,16 @@ pub async fn clear(
         return Err(ApiError::NotPorted(reason.to_string()));
     }
 
-    // The run fixes which Dag version its tasks are read from (`get_dag_for_run`); without one,
-    // the latest version answers (`get_latest_version_of_dag`).
+    // The run fixes which Dag version its tasks are read from (`get_dag_for_run`): its own only
+    // with a `bundle_version`; otherwise, or without a run, the latest one answers.
     let mut run_logical_date: Option<DateTime<Utc>> = None;
     let mut run_version_id: Option<String> = None;
+    let mut definition_run_version: Option<String> = None;
     if let Some(run_id) = &body.dag_run_id {
         let row = sqlx::query(
-            "select dr.logical_date, dr.created_dag_version_id::text as version_id from dag_run dr where dr.dag_id = $1 and dr.run_id = $2",
+            "select dr.logical_date, dr.created_dag_version_id::text as version_id, \
+                    case when dr.bundle_version <> '' then dr.created_dag_version_id::text end as definition_id \
+             from dag_run dr where dr.dag_id = $1 and dr.run_id = $2",
         )
         .bind(dag_id)
         .bind(run_id)
@@ -739,9 +742,10 @@ pub async fn clear(
         }
         run_logical_date = logical_date;
         run_version_id = row.try_get("version_id").map_err(internal)?;
+        definition_run_version = row.try_get("definition_id").map_err(internal)?;
     }
 
-    let serialized = serialized_for(pool, dag_id, run_version_id.as_deref())
+    let serialized = serialized_for(pool, dag_id, definition_run_version.as_deref())
         .await
         .map_err(internal)?;
     let Some(serialized) = serialized else {
@@ -781,7 +785,7 @@ pub async fn clear(
     }
 
     let mut tx = pool.begin().await.map_err(internal)?;
-    let definition_version: Option<String> = match run_version_id.clone() {
+    let definition_version: Option<String> = match definition_run_version {
         Some(version) => Some(version),
         None => task_version(&mut tx, dag_id, None)
             .await
@@ -1206,7 +1210,8 @@ pub async fn clear_task_instances_needs_proxy(
             .await
             .ok_or_else(|| ApiError::Internal("database unavailable".to_string()))?;
         let row = sqlx::query(
-            "select logical_date, created_dag_version_id::text as version_id \
+            "select logical_date, \
+                    case when bundle_version <> '' then created_dag_version_id::text end as version_id \
              from dag_run where dag_id = $1 and run_id = $2",
         )
         .bind(dag_id)
