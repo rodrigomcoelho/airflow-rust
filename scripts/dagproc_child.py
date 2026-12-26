@@ -17,8 +17,10 @@ Two modes:
 
     dagproc_child.py --pool
         long-lived warm parent for the Rust dag-processor pool: imports Airflow once, then reads
-        JSON request lines on stdin (`mode`: bundles, discover, parse, priority, next-runs,
-        callbacks, shutdown) and writes one JSON reply line per request. A `parse`/`priority`
+        JSON request lines on stdin (`mode`: bundles, bundle-refresh, discover, parse, priority,
+        next-runs, callbacks, shutdown) and writes one JSON reply line per request.
+        `bundle-refresh` initializes or refreshes one configured bundle in this process and
+        returns its working copy path and version; every other mode forks per file. A `parse`/`priority`
         request names one file and streams its payload back through a pipe without touching the
         disk (a `manifest`/`out_dir` request still writes per-file JSON). Every user Dag/plugin
         path forks a child; the parent never imports user Dag code.
@@ -1427,16 +1429,125 @@ def bundles() -> list[dict]:
     specs = []
     for name, config in manager._bundle_config.items():
         bundle_class = config.bundle_class
+        # The class may need its connection at construction time (GitHook): one broken bundle
+        # must not hide the others. Its refresh then reports the error and keeps the last copy.
+        try:
+            bundle = manager.get_bundle(name)
+            path = str(bundle.path)
+            refresh_interval = float(bundle.refresh_interval)
+            supports_versioning = bool(bundle.supports_versioning)
+        except Exception:
+            print(f"bundle {name}: {traceback.format_exc()}", file=sys.stderr)
+            path = ""
+            refresh_interval = None
+            supports_versioning = bool(getattr(bundle_class, "supports_versioning", False))
         specs.append(
             {
                 "name": name,
                 "classpath": f"{bundle_class.__module__}.{bundle_class.__qualname__}",
                 "kwargs": dict(config.kwargs),
-                "path": str(manager.get_bundle(name).path),
+                "path": path,
                 "custom_importers": _has_custom_importers(name),
+                "refresh_interval": refresh_interval,
+                "supports_versioning": supports_versioning,
             }
         )
     return specs
+
+
+_BUNDLE_CACHE: dict[tuple[str, str | None], object] = {}
+
+
+def _cached_bundle(name: str, version: str | None = None, version_data: dict | None = None):
+    """One bundle instance per (name, version) for the life of this child.
+
+    Keeping the instance is what makes a refresh cheap: the Git repo object, the S3 hook and
+    the initialized working copy survive between calls instead of being rebuilt each time.
+    """
+    from airflow.dag_processing.bundles.manager import DagBundlesManager
+
+    key = (name, version)
+    if key not in _BUNDLE_CACHE:
+        _BUNDLE_CACHE[key] = DagBundlesManager().get_bundle(
+            name=name, version=version, version_data=version_data
+        )
+    return _BUNDLE_CACHE[key]
+
+
+def _clear_interrupted_bundle_state(bundle) -> None:
+    """Remove git lock files a killed process left behind in the tracking copy.
+
+    Git checks for ``index.lock`` by existence, not by flock, so a killed checkout blocks every
+    later one. Only lock files inside a git directory are touched: a ``poetry.lock`` or
+    ``uv.lock`` of the user in the working copy is not Git's. ``versions/`` is skipped: those
+    copies belong to tasks and their locks are held by live processes. The same flock
+    ``BaseDagBundle.lock()`` takes is held while clearing, so a live git of another processor or
+    task is never disturbed. GitPython already drops and re-clones a half-written repository;
+    this handles only the lock files it does not.
+    """
+    import fcntl
+
+    from airflow.dag_processing.bundles.base import get_bundle_storage_root_path
+
+    lock_dir = get_bundle_storage_root_path() / "_locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with open(lock_dir / f"{bundle.name}.lock", "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            base = Path(bundle.base_dir)
+            if not base.exists():
+                return
+            for root, dirs, files in os.walk(base):
+                dirs[:] = [directory for directory in dirs if directory != "versions"]
+                is_git = os.path.basename(root) == ".git" or (
+                    "HEAD" in files and "objects" in dirs and "refs" in dirs
+                )
+                if not is_git:
+                    continue
+                for file in files:
+                    if file.endswith(".lock"):
+                        try:
+                            os.remove(os.path.join(root, file))
+                        except OSError:
+                            pass
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _ensure_bundle(bundle) -> None:
+    if not bundle.is_initialized:
+        bundle.initialize()
+    else:
+        bundle.refresh()
+
+
+def bundle_refresh(bundle_name: str, recover: bool = False) -> dict:
+    """Initialize or refresh one configured bundle and report its path and version.
+
+    ``recover`` is set by the manager when the previous call for this bundle was killed (a
+    timeout): the leftover git locks are cleared and the bundle is rebuilt once.
+    """
+    from airflow.dag_processing.bundles.base import unpack_bundle_version
+
+    bundle = _cached_bundle(bundle_name)
+    try:
+        _ensure_bundle(bundle)
+    except BaseException:
+        if not recover:
+            raise
+        print(f"bundle {bundle_name}: recovering after an interrupted call", file=sys.stderr)
+        _clear_interrupted_bundle_state(bundle)
+        _BUNDLE_CACHE.pop((bundle_name, None), None)
+        bundle = _cached_bundle(bundle_name)
+        _ensure_bundle(bundle)
+    version, version_data = unpack_bundle_version(bundle.get_current_version(), bundle)
+    return {
+        "path": str(bundle.path),
+        "version": version,
+        "version_data": version_data,
+        "supports_versioning": bool(bundle.supports_versioning),
+        "refresh_interval": float(bundle.refresh_interval),
+    }
 
 
 def list_bundle_definitions(bundle_name: str, root: str, safe_mode: bool = True) -> list[dict]:
@@ -1805,6 +1916,7 @@ def run_pool() -> int:
             continue
         shutdown = False
         reply = None
+        request = None
         try:
             request = json.loads(line)
             mode = request["mode"]
@@ -1871,10 +1983,22 @@ def run_pool() -> int:
                             request["manifest"], request["out_dir"], file_timeout
                         ),
                     }
+                elif mode == "bundle-refresh":
+                    # Runs in this process, not a fork: the bundle instance (Git repo, S3 hook,
+                    # working copy) is the cache the next call reuses.
+                    response = {
+                        "ok": True,
+                        "id": request.get("id"),
+                        "result": bundle_refresh(
+                            request["bundle_name"], bool(request.get("recover"))
+                        ),
+                    }
                 else:
                     raise ValueError(f"unknown pool mode {mode!r}")
         except BaseException:
             response = {"ok": False, "error": traceback.format_exc()}
+            if isinstance(request, dict) and request.get("id") is not None:
+                response["id"] = request["id"]
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
         if shutdown:

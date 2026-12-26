@@ -8,7 +8,6 @@ cd "$(dirname "$0")/../.."
 dir="${1:?usage: dagproc-roots.sh <dir>}"
 root="$(pwd)"
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"
-image="${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}"
 mkdir -p "$dir/trees"
 
 $COMPOSE run --rm -T --no-deps -v "$root/scripts:/scripts:ro" \
@@ -35,8 +34,10 @@ while IFS=$'\t' read -r container host; do
   [ -n "$container" ] || continue
   if [ "$host" != "$root/dags" ] && [ ! -d "$host" ]; then
     mkdir -p "$host"
-    docker run --rm --entrypoint tar "$image" -cf - -C "$container" . 2>/dev/null \
-      < /dev/null | tar -xf - -C "$host"
+    # Through the compose service: a bundle can live under a mount (e.g. config/) that a bare
+    # `docker run` of the image does not have.
+    $COMPOSE run --rm -T --no-deps --entrypoint tar airflow-dag-processor \
+      -cf - -C "$container" . 2>/dev/null < /dev/null | tar -xf - -C "$host"
   fi
 done < "$dir/specs.tsv"
 

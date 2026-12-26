@@ -22,6 +22,7 @@ airflow-config = { workspace = true }
 airflow-db = { workspace = true }
 airflow-execution = { workspace = true }
 airflow-executor = { workspace = true }
+airflow-worker = { workspace = true }
 airflow-fernet = { workspace = true }
 airflow-readiness = { workspace = true }
 airflow-timetable = { workspace = true }
@@ -29,7 +30,7 @@ airflow-dags = { workspace = true }
 chrono = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "signal", "time"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]

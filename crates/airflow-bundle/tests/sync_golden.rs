@@ -25,7 +25,7 @@ async fn syncs_and_deactivates() {
         .await
         .expect("stale error");
 
-    let deactivated = sync(&pool, &specs).await.expect("sync");
+    let deactivated = sync(&pool, &specs, true).await.expect("sync");
     assert_eq!(deactivated, 1);
 
     let active: Vec<(String, bool)> =

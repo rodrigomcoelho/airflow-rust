@@ -14,7 +14,7 @@ use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
-use airflow_config::executor::{CELERY_EXECUTOR_PATH, resolve_executor_name};
+use airflow_config::executor::{CELERY_EXECUTOR_PATH, LOCAL_EXECUTOR_PATH, resolve_executor_name};
 use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, token};
 
 use super::{
@@ -576,7 +576,11 @@ impl Scheduler {
         };
         let external_ids = mark_queued(&mut tx, &selected, self.job_id).await?;
         tx.commit().await?;
-        self.publish_queued(&selected, &external_ids).await?;
+        if self.local_executor.is_some() {
+            self.send_queued_local(&selected, &external_ids).await?;
+        } else {
+            self.publish_queued(&selected, &external_ids).await?;
+        }
         Ok(external_ids.len())
     }
 
@@ -699,7 +703,12 @@ impl Scheduler {
                         continue;
                     }
                 };
-                if executor.module_path != CELERY_EXECUTOR_PATH {
+                let runnable = if self.local_executor.is_some() {
+                    executor.module_path == LOCAL_EXECUTOR_PATH
+                } else {
+                    executor.module_path == CELERY_EXECUTOR_PATH
+                };
+                if !runnable {
                     println!(
                         "airflow-scheduler: executor {} cannot run {}.{} yet; leaving it scheduled",
                         executor.display_name(),
@@ -870,51 +879,11 @@ impl Scheduler {
             let Some(external_id) = external_ids.get(&candidate.id) else {
                 continue;
             };
-            let carrier = candidate
-                .context_carrier
-                .clone()
-                .and_then(|value| value.get("__var").cloned())
-                .unwrap_or(Value::Null);
-            let queue = candidate
-                .queue
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| default_queue.clone());
-            let ti = TiRef {
-                id: candidate.id.clone(),
-                task_id: candidate.task_id.clone(),
-                dag_id: candidate.dag_id.clone(),
-                run_id: candidate.run_id.clone(),
-                try_number: candidate.try_number as i64,
-                dag_version_id: candidate.dag_version_id.clone(),
-                map_index: candidate.region_index as i64,
-                hostname: Some(String::new()),
-                context_carrier: Some(carrier),
-                queue: queue.clone(),
-                pool_slots: candidate.pool_slots,
-                priority_weight: candidate.priority_weight,
-            };
-            let workload = Workload {
-                // `valid_for=[scheduler] task_queued_timeout` (`workloads/base.py:118-126`).
-                token: token(&ti, self.config.task_queued_timeout_secs.max(1.0) as i64)
-                    .map_err(SchedulerError::Workload)?,
-                dag_rel_path: candidate.relative_fileloc.clone().unwrap_or_default(),
-                bundle_info: BundleInfo {
-                    name: candidate.bundle_name.clone(),
-                    version: candidate.run_bundle_version.clone(),
-                    version_data: resolved_version_data(
-                        candidate.run_bundle_version.as_deref(),
-                        candidate.created_bundle_version.as_deref(),
-                        candidate.created_version_data.clone(),
-                    ),
-                },
-                log_path: Some(candidate.log_path.clone()),
-                ti,
-                sentry_integration: "sentry_sdk.integrations.celery.CeleryIntegration".to_string(),
-                type_: WorkloadType::ExecuteTask,
-            };
+            let (queue, workload) = self.build_workload(
+                candidate,
+                &default_queue,
+                "sentry_sdk.integrations.celery.CeleryIntegration",
+            )?;
             frames.push(frame(&workload, external_id));
             labels.push(format!(
                 "{}.{} try={}",
@@ -933,7 +902,10 @@ impl Scheduler {
             } else {
                 publish_max_retries()
             };
-            match publish_with_retries(&self.config.redis_url, &queue, value, retries).await {
+            let redis_url = self.config.redis_url.as_deref().ok_or_else(|| {
+                SchedulerError::Config("redis broker url is not configured".into())
+            })?;
+            match publish_with_retries(redis_url, &queue, value, retries).await {
                 Ok(()) => {
                     broker_down = false;
                     println!("airflow-scheduler: queued {label}");
@@ -968,6 +940,130 @@ impl Scheduler {
             }
             // The publish attempts can take seconds; keep the scheduler job alive meanwhile, but
             // do not pay an UPDATE on the job row for every task of a batch.
+            if last_heartbeat.elapsed().as_secs_f64() >= self.heartbeat_secs() {
+                self.heartbeat().await?;
+                last_heartbeat = std::time::Instant::now();
+            }
+        }
+        Ok(())
+    }
+
+    /// LocalExecutor path: send each workload to the supervisor process over its pipe instead of
+    /// publishing to Redis. The transaction that queued the rows is already committed.
+    fn build_workload(
+        &self,
+        candidate: &Candidate,
+        default_queue: &str,
+        sentry_integration: &str,
+    ) -> Result<(String, Workload), SchedulerError> {
+        let carrier = candidate
+            .context_carrier
+            .clone()
+            .and_then(|value| value.get("__var").cloned())
+            .unwrap_or(Value::Null);
+        let queue = candidate
+            .queue
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| default_queue.to_string());
+        let ti = TiRef {
+            id: candidate.id.clone(),
+            task_id: candidate.task_id.clone(),
+            dag_id: candidate.dag_id.clone(),
+            run_id: candidate.run_id.clone(),
+            try_number: candidate.try_number as i64,
+            dag_version_id: candidate.dag_version_id.clone(),
+            map_index: candidate.region_index as i64,
+            hostname: Some(String::new()),
+            context_carrier: Some(carrier),
+            queue: queue.clone(),
+            pool_slots: candidate.pool_slots,
+            priority_weight: candidate.priority_weight,
+        };
+        let workload = Workload {
+            token: token(&ti, self.config.task_queued_timeout_secs.max(1.0) as i64)
+                .map_err(SchedulerError::Workload)?,
+            dag_rel_path: candidate.relative_fileloc.clone().unwrap_or_default(),
+            bundle_info: BundleInfo {
+                name: candidate.bundle_name.clone(),
+                version: candidate.run_bundle_version.clone(),
+                version_data: resolved_version_data(
+                    candidate.run_bundle_version.as_deref(),
+                    candidate.created_bundle_version.as_deref(),
+                    candidate.created_version_data.clone(),
+                ),
+            },
+            log_path: Some(candidate.log_path.clone()),
+            ti,
+            sentry_integration: sentry_integration.to_string(),
+            type_: WorkloadType::ExecuteTask,
+        };
+        Ok((queue, workload))
+    }
+
+    async fn send_queued_local(
+        &self,
+        selected: &[Candidate],
+        external_ids: &HashMap<String, String>,
+    ) -> Result<(), SchedulerError> {
+        let default_queue = airflow_config::get("operators", "default_queue")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "default".to_string());
+        let mut last_heartbeat = std::time::Instant::now();
+        for candidate in selected {
+            let Some(external_id) = external_ids.get(&candidate.id) else {
+                continue;
+            };
+            let (_queue, workload) = self.build_workload(candidate, &default_queue, "")?;
+            let label = format!(
+                "{}.{} try={}",
+                candidate.dag_id, candidate.task_id, candidate.try_number
+            );
+            let inbound = airflow_worker::local::Inbound {
+                external_id: external_id.clone(),
+                workload: serde_json::to_value(&workload)
+                    .map_err(|err| SchedulerError::Config(err.to_string()))?,
+            };
+            let send_result = self
+                .local_executor
+                .as_ref()
+                .expect("local executor")
+                .send(&inbound);
+            match send_result {
+                Ok(()) => {
+                    println!("airflow-scheduler: queued {label}");
+                }
+                Err(err) => {
+                    eprintln!("airflow-scheduler: cannot send {label}: {err}");
+                    if let Some(executor) = &self.local_executor
+                        && executor.is_fatal()
+                    {
+                        return Err(err);
+                    }
+                    let message = err.to_string();
+                    if message.contains("queue is full") {
+                        sqlx::query(
+                            "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now(), updated_at = now() where id = $1::uuid and state = 'queued' and working_set",
+                        )
+                        .bind(&candidate.id)
+                        .execute(self.pool)
+                        .await?;
+                    } else {
+                        crate::port::handle_attempt_failure(
+                            self.pool,
+                            &candidate.id,
+                            &["queued"],
+                            &format!("Task could not be sent to the local executor ({err})."),
+                            None,
+                            None,
+                        )
+                        .await?;
+                    }
+                }
+            }
             if last_heartbeat.elapsed().as_secs_f64() >= self.heartbeat_secs() {
                 self.heartbeat().await?;
                 last_heartbeat = std::time::Instant::now();
@@ -1060,7 +1156,7 @@ mod tests {
 
     fn scheduler_at(pool: &'static PgPool) -> Scheduler {
         let mut config = SchedulerConfig::from_config().expect("config");
-        config.redis_url = String::new();
+        config.redis_url = None;
         config.parallel_slots = 32;
         config.max_tis_per_query = 16;
         Scheduler {
@@ -1081,6 +1177,7 @@ mod tests {
             result_source: crate::executor_events::ResultSource::Metadata,
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
                 .expect("valid executor config"),
+            local_executor: None,
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         }
