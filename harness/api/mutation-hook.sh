@@ -224,6 +224,7 @@ else
 fi
 if [ -z "$seen_ready" ]; then
   echo "retry try_number=2 never became scheduled/queued (flaky) and skipped (parked)" >&2
+  [ ! -f "$WORK/retry-scheduler.log" ] || tail -40 "$WORK/retry-scheduler.log" >&2
   P "select 'retry-state|' || task_id || '|' || try_number || '|' || coalesce(state,'null') || '|' || coalesce(queue,'null') from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' order by task_id, try_number" >&2
   exit 1
 fi

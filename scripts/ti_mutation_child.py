@@ -109,6 +109,12 @@ TASK_REFRESHED = frozenset(
     )
 )
 
+# Columns behind a read-only hybrid property: a stored row is written to the mapped attribute.
+MAPPED_ATTRIBUTE = {
+    "task_display_name": "_task_display_property_value",
+    "rendered_map_index": "_rendered_map_index",
+}
+
 DAG_CACHE = {}
 DAG_CACHE_LIMIT = 4
 
@@ -290,7 +296,7 @@ def apply_row(ti, row, include_refreshed=False):
             continue
         if column in TASK_REFRESHED and not include_refreshed:
             continue
-        setattr(ti, column, decode(column, row[column]))
+        setattr(ti, MAPPED_ATTRIBUTE.get(column, column), decode(column, row[column]))
 
 
 def build_run(payload, dag):
