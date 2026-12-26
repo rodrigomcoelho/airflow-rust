@@ -102,7 +102,11 @@ pub async fn claims(token: Option<String>) -> Result<airflow_auth::Claims, Respo
 /// `GET /api/v2/auth/logout`: persist the `jti` of every valid credential so the token stops
 /// working everywhere before its `exp` (`auth/tokens.py:355-376`). The mounted FAB
 /// `/auth/logout` only clears `_token` and the Flask session, matching 3.4.1.
-pub async fn revoke_tokens(tokens: Vec<String>) {
+///
+/// Returns how many revocations could not be recorded. Each one is logged and does not fail the
+/// logout, as in `JWTValidator.revoke_token`: that token stays valid until it expires.
+pub async fn revoke_tokens(tokens: Vec<String>) -> usize {
+    let mut unrecorded = 0;
     for token in tokens {
         let Ok(claims) = airflow_auth::verify(&token) else {
             continue;
@@ -110,8 +114,15 @@ pub async fn revoke_tokens(tokens: Vec<String>) {
         let Some(jti) = claims.jti.as_deref() else {
             continue;
         };
-        let _ = airflow_db::revoke(jti, claims.exp).await;
+        if let Err(err) = airflow_db::revoke(jti, claims.exp).await {
+            eprintln!(
+                "airflow: failed to record the revocation of token {jti}; it remains valid until \
+                 it expires: {err}"
+            );
+            unrecorded += 1;
+        }
     }
+    unrecorded
 }
 
 /// `requires_access_*` for the route: authentication first, then the `(action, resource)`
@@ -317,6 +328,16 @@ mod tests {
         let request = Request::builder().body(Body::empty()).expect("request");
         let response = require(token(&request)).await.expect("must reject");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_revocation_that_cannot_be_recorded_is_reported() {
+        // No database here. The secret only has to verify the token minted with it.
+        unsafe { std::env::set_var("AIRFLOW__API_AUTH__JWT_SECRET", "k".repeat(64)) };
+        let now = chrono::Utc::now().timestamp();
+        let token = airflow_auth::login_token("1", 0, now).expect("token");
+        assert!(airflow_auth::verify(&token).is_ok());
+        assert_eq!(revoke_tokens(vec![token]).await, 1);
     }
 
     #[test]
