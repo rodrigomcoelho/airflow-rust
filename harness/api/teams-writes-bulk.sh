@@ -1047,7 +1047,7 @@ PY
 nm_delete="$(curl -sS -o "$TMP/nm-del" -w '%{http_code}' -X DELETE \
   -H "Authorization: Bearer $ADMIN" "$NM_URL/api/v2/dags/does_not_exist")"
 [ "$nm_delete" = "404" ] || { echo "non-multi-team DELETE dag status=$nm_delete" >&2; exit 1; }
-[ -s "$TMP/fallback-nm" ] || { echo "expected the non-multi-team new REST route to proxy" >&2; exit 1; }
+[ ! -s "$TMP/fallback-nm" ] || { echo "non-multi-team DELETE dag must stay native" >&2; exit 1; }
 [ "$(psql_db airflow_rust "select count(*) from slot_pool where pool='ui_nonmt_pool'")" = "1" ] ||
   { echo "non-multi-team UI write did not use the Dioxus path" >&2; exit 1; }
 nm_mat="$(curl -sS -o "$TMP/nm-mat" -w '%{http_code}' -X POST \
@@ -1140,6 +1140,7 @@ fab_bulk_ui="$(curl -sS -o "$TMP/fab-bulk-ui" -w '%{http_code}' -X PATCH -H 'Con
 fab_bulk_rest="$(curl -sS -o "$TMP/fab-bulk-rest" -w '%{http_code}' -X PATCH -H 'Content-Type: application/json' \
   -d '{"actions":[]}' "$FAB_URL/api/v2/variables")"
 [ "$fab_bulk_rest" = "401" ] || { echo "FAB+multi_team REST bulk variables status=$fab_bulk_rest" >&2; exit 1; }
-[ ! -s "$TMP/fallback-fab" ] || { echo "FAB+multi_team bulk REST variables must stay native" >&2; exit 1; }
+# No native answer knows FAB's teams, so the gate proxies every data route.
+[ -s "$TMP/fallback-fab" ] || { echo "expected FAB+multi_team bulk REST variables to proxy" >&2; exit 1; }
 
 echo "teams-writes-bulk: $(grep -c '^###' "$TMP/ref.out") calls match 3.4.1, 0 fallbacks; non-multi-team and FAB+multi_team checks passed"

@@ -167,6 +167,11 @@ writes_ab() {
     sh harness/api/writes.sh --rust > /tmp/suite-writes-rust.txt &&
     diff -q /tmp/suite-writes-original.txt /tmp/suite-writes-rust.txt
 }
+native_writes_ab() {
+  sh harness/api/native-writes.sh original > /tmp/suite-native-writes-original.txt &&
+    sh harness/api/native-writes.sh --rust > /tmp/suite-native-writes-rust.txt &&
+    diff -q /tmp/suite-native-writes-original.txt /tmp/suite-native-writes-rust.txt
+}
 hitl_ab() {
   sh harness/execution/hitl.sh original > /tmp/suite-hitl-original.txt &&
     sh harness/execution/hitl.sh --rust > /tmp/suite-hitl-rust.txt &&
@@ -459,6 +464,11 @@ step "cli/db-shell" cli_db_shell_ab
 step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab
+step "api/native-writes" native_writes_ab
+# Multi-team (their own PostgreSQL and reference api-server): each script compares by itself.
+step "api/teams-writes-admin" sh harness/api/teams-writes-admin.sh
+step "api/teams-writes-bulk" sh harness/api/teams-writes-bulk.sh
+step "api/teams-writes-ui" sh harness/api/teams-writes-ui.sh
 step "api/connection-test" bash harness/api/connection-test.sh
 step "api/metadata" sh harness/api/metadata.sh
 step "api/task-instance-dry-run" task_instance_dry_run_ab

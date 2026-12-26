@@ -87,6 +87,7 @@ def snapshot() -> dict:
     ui_translations = plugins_manager.get_ui_translations()
     return {
         "plugins": plugin_info,
+        "partition_mappers": sorted(plugins_manager.get_partition_mapper_plugins()),
         "import_errors": import_errors,
         "providers": providers,
         "config": {"sections": sections},

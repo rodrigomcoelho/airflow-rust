@@ -937,5 +937,5 @@ fn state_store_error(err: airflow_assets::state_store::Error) -> Response {
     json(status, err.body())
 }
 
-/// Bodies are small JSON documents; the API's largest is a task state value.
-const BODY_LIMIT: usize = 1 << 20;
+/// The same bound a proxied request has.
+const BODY_LIMIT: usize = crate::original::MAX_PROXY_BODY;

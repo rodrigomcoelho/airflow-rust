@@ -32,16 +32,11 @@ const MIGRATIONS_LOCK_ID: i64 = 1;
 /// at API server startup.
 const FAB_SYNC_PERMISSIONS: &str = include_str!("../assets/fab_sync_permissions.sql");
 
-/// Harness overlay (`compose.harness.yaml`) exposes Postgres on 15432.
-pub const DEFAULT_DATABASE_URL: &str = "postgres://airflow:airflow@localhost:15432/airflow";
-
 const GRACE_MULTIPLIER: f64 = 2.1;
 
 /// The DSN as configured, `+driver` included: what log lines show.
 pub fn configured_dsn() -> String {
-    std::env::var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN").unwrap_or_else(|_| {
-        "postgresql+psycopg://airflow:airflow@localhost:15432/airflow".to_string()
-    })
+    airflow_config::get("database", "sql_alchemy_conn").unwrap_or_default()
 }
 
 fn stamp() -> String {
@@ -150,9 +145,7 @@ pub fn migrate_done_line() -> String {
 }
 
 pub fn database_url() -> String {
-    std::env::var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN")
-        .map(|dsn| normalize_dsn(&dsn))
-        .unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_string())
+    normalize_dsn(&configured_dsn())
 }
 
 /// SQLAlchemy drivers carry a `+driver` suffix that libpq does not understand. Also applies
