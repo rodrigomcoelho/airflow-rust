@@ -28,6 +28,7 @@ cleanup() { kill_own target/debug/run-original-stack; }
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
+psql_q "update dag set is_paused = false where dag_id = 'canary'" >/dev/null
 REST="$(cat .dev-token)"
 curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
   -d '{"dag_run_id":"xcom_1","logical_date":"2026-11-19T00:00:00Z"}' \

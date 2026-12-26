@@ -64,13 +64,18 @@ done
 # The other two tasks write their hitl_detail when they park too, but not necessarily before
 # "approve" does: wait for all three rows (their response timeout is one second) and print them in
 # task order, so the A/B output does not depend on who got there first.
-for _ in $(seq 1 20); do
-  [ "$(psql_q "select count(*) from hitl_detail h join task_instance ti on ti.id = h.ti_id where ti.dag_id='hitl' and ti.run_id='hitl_1'")" = "3" ] && break
+parked_rows=""
+for _ in $(seq 1 40); do
+  parked_rows=$(psql_q "select options::text || '|' || subject from hitl_detail h join task_instance ti on ti.id = h.ti_id where ti.dag_id='hitl' and ti.run_id='hitl_1' order by ti.task_id")
+  [ "$(printf '%s\n' "$parked_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = "3" ] && break
   sleep 0.2
 done
-hitl_rows=$(psql_q "select count(*) from hitl_detail h join task_instance ti on ti.id = h.ti_id where ti.dag_id='hitl' and ti.run_id='hitl_1'")
-[ "$hitl_rows" = "3" ] || { echo "the three HITL detail rows did not appear ($hitl_rows)" >&2; exit 1; }
-printf 'parked=%s|%s\n' "$state" "$(psql_q "select options::text || '|' || subject from hitl_detail h join task_instance ti on ti.id = h.ti_id where ti.dag_id='hitl' and ti.run_id='hitl_1' order by ti.task_id")"
+row_count=$(printf '%s\n' "$parked_rows" | sed '/^$/d' | wc -l | tr -d ' ')
+[ "$row_count" = "3" ] || {
+  echo "the three HITL detail rows did not appear ($row_count)" >&2
+  exit 1
+}
+printf 'parked=%s|%s\n' "$state" "$parked_rows"
 
 TI=$(psql_q "select id from task_instance where dag_id='hitl' and run_id='hitl_1' and task_id='approve'")
 code=$(curl -sS -o /tmp/hitl-response.json -w '%{http_code}' -X PATCH \
@@ -91,7 +96,9 @@ psql_q "select 'detail=' || (responded_at is not null)::text || '|' || coalesce(
 
 # The same run also has two tasks that nobody answers: the scheduler sweep must resolve them
 # without a human -- one with the configured defaults, one with the timeout failure event.
+# 3.4.1 checks HITL timeouts on trigger_timeout_check_interval (default 15s); 120s gives slack.
 swept=""
+sweep_start=$SECONDS
 for _ in $(seq 1 120); do
   swept=$(psql_q "select count(*) from task_instance
                    where dag_id = 'hitl' and run_id = 'hitl_1' and working_set
@@ -99,6 +106,7 @@ for _ in $(seq 1 120); do
   [ "$swept" = "2" ] && break
   sleep 1
 done
+echo "hitl sweep wait (${MODE}): $((SECONDS - sweep_start))s" >&2
 [ "$swept" = "2" ] || { echo "the timeout sweep did not resolve both tasks" >&2; exit 1; }
 psql_q "select string_agg(task_id || '|' || coalesce(state, 'null') || '|try=' || try_number, ','
                        order by task_id)

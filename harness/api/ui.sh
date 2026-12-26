@@ -60,6 +60,14 @@ fetch_header() {
   local value
   value=$(curl -sS -D - -o /dev/null "$BASE$path" | tr -d '\r' |
     awk -F': ' -v wanted="$name" 'tolower($1) == wanted { print $2 }')
+  case "$name" in
+    etag) value=$(printf '%s' "$value" | sed -E 's/[0-9]+(\.[0-9]+)?-/<mtime>-/') ;;
+    last-modified)
+      if printf '%s' "$value" | grep -Eq '^[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} [Gg][Mm][Tt]$'; then
+        value='<http-date>'
+      fi
+      ;;
+  esac
   printf '%s|%s\n' "$label" "$value"
 }
 
