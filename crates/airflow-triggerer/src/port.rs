@@ -926,18 +926,18 @@ impl Triggerer {
     }
 
     /// Current `triggerer_id` of each row that still exists.
-    async fn trigger_owners(&self, ids: &[i32]) -> HashMap<i32, Option<i32>> {
+    async fn trigger_owners(&self, ids: &[i32]) -> Result<HashMap<i32, Option<i32>>, sqlx::Error> {
         if ids.is_empty() {
-            return HashMap::new();
+            return Ok(HashMap::new());
         }
         let rows = sqlx::query("select id, triggerer_id from trigger where id = any($1::int4[])")
             .bind(ids.to_vec())
             .fetch_all(self.pool)
-            .await
-            .unwrap_or_default();
-        rows.iter()
+            .await?;
+        Ok(rows
+            .iter()
             .map(|row| (row.get("id"), row.get("triggerer_id")))
-            .collect()
+            .collect())
     }
 
     /// Diff the DB assignment against what the runner has: create new triggers, cancel gone ones
@@ -957,7 +957,15 @@ impl Triggerer {
                 .into_iter()
                 .collect()
         };
-        let owners = self.trigger_owners(&inspect).await;
+        // A missing owner means "row deleted" (`on_kill()`), so a failed lookup decides
+        // nothing: the next pass asks again.
+        let owners = match self.trigger_owners(&inspect).await {
+            Ok(owners) => owners,
+            Err(err) => {
+                eprintln!("airflow-triggerer: cannot read the trigger owners: {err}");
+                return;
+            }
+        };
         let now_epoch = epoch_now();
         let deadlines: HashMap<i32, Option<f64>> = assigned
             .iter()
@@ -3620,6 +3628,46 @@ mod tests {
         })
         .await;
         assert_eq!(attempts.load(Ordering::SeqCst), MAX_EVENT_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn a_failed_owner_lookup_cancels_nothing() {
+        // Nothing listens on port 1: every query fails.
+        let pool: &'static PgPool = Box::leak(Box::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .acquire_timeout(Duration::from_secs(1))
+                .connect_lazy("postgres://user:pass@localhost:1/none")
+                .expect("lazy pool"),
+        ));
+        let state = Arc::new(Mutex::new(State {
+            runner: None,
+            runs: HashMap::from([(
+                7,
+                TriggerRun {
+                    status: RunStatus::Running,
+                    timeout_at: None,
+                    events: 0,
+                    failed: false,
+                },
+            )]),
+            suppressed: HashSet::from([8]),
+            finished: FinishedSince::default(),
+            last_heartbeat: None,
+        }));
+        let triggerer = Triggerer {
+            pool,
+            job_id: 1,
+            config: TriggererConfig::from_config(),
+            state: state.clone(),
+            sender: mpsc::unbounded_channel().0,
+            logs: TriggerLogs::start(),
+        };
+        // Neither trigger is in the assignment, so both owners have to be looked up.
+        triggerer.reconcile(Vec::new(), 0).await;
+        let state = state.lock().await;
+        // Reading the error as a deleted row would cancel with `user` and run `on_kill()`.
+        assert!(matches!(state.runs[&7].status, RunStatus::Running));
+        assert!(state.suppressed.contains(&8));
     }
 
     #[tokio::test]
