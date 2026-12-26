@@ -610,13 +610,13 @@ async fn compute_retry_deadlines(
     let now = Utc::now();
     let candidates: Vec<String> = ids
         .iter()
-        .filter(|((task_id, _), (_, state, retry_at))| {
+        .filter(|((task_id, _), (_, state, retry_at, _))| {
             retry_at.is_none()
                 && state.as_deref() == Some("up_for_retry")
                 && airflow_readiness::is_scheduleable(state.as_deref())
                 && facts.tasks.contains_key(task_id)
         })
-        .map(|(_, (id, _, _))| id.clone())
+        .map(|(_, (id, _, _, _))| id.clone())
         .collect();
     if candidates.is_empty() {
         return Ok(HashMap::new());
@@ -667,7 +667,7 @@ async fn compute_retry_deadlines(
         parse_max_task_retry_delay(airflow_config::get("core", "max_task_retry_delay"))?;
 
     let mut out = HashMap::new();
-    for ((task_id, _), (id, state, retry_at)) in ids {
+    for ((task_id, _), (id, state, retry_at, _region_id)) in ids {
         if retry_at.is_some() || state.as_deref() != Some("up_for_retry") {
             continue;
         }
@@ -2835,6 +2835,8 @@ mod tests {
                     ignore_first_depends_on_past: false,
                     trigger_rule: airflow_readiness::TriggerRule::AllSuccess,
                     retry_delay_secs: 0.0,
+                    retry_exponential_backoff: 0.0,
+                    max_retry_delay: None,
                     retries: 0,
                     max_active_tis_per_dag: None,
                     max_active_tis_per_dagrun: None,
