@@ -102,7 +102,7 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, Error> {
         let child = std::env::var("RUST_DAGPROC_CHILD")
             .map(|command| command.split_whitespace().map(str::to_string).collect())
             .unwrap_or_else(|_| {
@@ -119,7 +119,7 @@ impl Config {
         });
         let child_work =
             std::env::var("RUST_DAGPROC_CHILD_WORK").unwrap_or_else(|_| workdir.clone());
-        Config {
+        Ok(Config {
             child,
             workdir,
             child_work,
@@ -159,8 +159,9 @@ impl Config {
             custom_might_contain_dag: custom_might_contain_dag(
                 airflow_config::get("core", "might_contain_dag_callable").as_deref(),
             ),
-            stale_dag_threshold: number("dag_processor", "stale_dag_threshold", 50.0),
-            parsing_cleanup_interval: number("scheduler", "parsing_cleanup_interval", 60.0),
+            stale_dag_threshold: config_int("dag_processor", "stale_dag_threshold", 50)? as f64,
+            parsing_cleanup_interval: config_int("scheduler", "parsing_cleanup_interval", 60)?
+                as f64,
             bundle_initialize_timeout: std::env::var("RUST_DAGPROC_BUNDLE_INIT_TIMEOUT")
                 .ok()
                 .and_then(|value| value.parse().ok())
@@ -169,11 +170,11 @@ impl Config {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(120.0),
-            bundle_refresh_check_interval: number(
+            bundle_refresh_check_interval: config_int(
                 "dag_processor",
                 "bundle_refresh_check_interval",
-                5.0,
-            ),
+                5,
+            )? as f64,
             bundle_names: Vec::new(),
             bundle_root_map: {
                 let mut map: Vec<(String, String)> = std::env::var("RUST_DAGPROC_BUNDLE_ROOT_MAP")
@@ -191,7 +192,7 @@ impl Config {
                 map.sort_by_key(|left| std::cmp::Reverse(left.0.len()));
                 map
             },
-        }
+        })
     }
 
     fn local_root(&self, path: &str) -> PathBuf {
@@ -216,6 +217,20 @@ fn number(section: &str, key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+fn config_int(section: &str, key: &str, default: i64) -> Result<i64, Error> {
+    match airflow_config::get(section, key) {
+        Some(value) => {
+            let value = value.trim();
+            value.parse().map_err(|_| {
+                Error::Config(format!(
+                    "[{section}] {key} value {value:?} is not a valid integer"
+                ))
+            })
+        }
+        None => Ok(default),
+    }
+}
+
 /// `validate_dag_bundle_arg` (`utils/cli.py:816-822`): every `--bundle-name` must be a configured
 /// bundle; 3.4.1 exits with `Bundles not found: <names>`. An unreadable list is left to the child,
 /// which reports its own configuration error.
@@ -226,7 +241,16 @@ fn validate_bundle_names(names: &[String]) -> Result<(), Error> {
     let Some(raw) = airflow_config::get("dag_processor", "dag_bundle_config_list") else {
         return Ok(());
     };
-    let unknown = unknown_bundle_names(names, &raw);
+    let known = parse_bundle_names(&raw).ok_or_else(|| {
+        Error::Config("dag_processor.dag_bundle_config_list is not a valid bundle list".to_string())
+    })?;
+    let mut unknown: Vec<String> = names
+        .iter()
+        .filter(|name| !known.iter().any(|known| known == name.as_str()))
+        .cloned()
+        .collect();
+    unknown.sort();
+    unknown.dedup();
     if unknown.is_empty() {
         Ok(())
     } else {
@@ -237,24 +261,18 @@ fn validate_bundle_names(names: &[String]) -> Result<(), Error> {
     }
 }
 
-fn unknown_bundle_names(names: &[String], raw: &str) -> Vec<String> {
+fn parse_bundle_names(raw: &str) -> Option<Vec<String>> {
     let parsed = serde_json::from_str::<Value>(raw)
         .or_else(|_| serde_json::from_str::<Value>(&raw.replace("{{", "{").replace("}}", "}")));
-    let Ok(Value::Array(items)) = parsed else {
-        return Vec::new();
+    let Value::Array(items) = parsed.ok()? else {
+        return None;
     };
-    let known: HashSet<&str> = items
-        .iter()
-        .filter_map(|item| item.get("name")?.as_str())
-        .collect();
-    let mut unknown: Vec<String> = names
-        .iter()
-        .filter(|name| !known.contains(name.as_str()))
-        .cloned()
-        .collect();
-    unknown.sort();
-    unknown.dedup();
-    unknown
+    Some(
+        items
+            .iter()
+            .filter_map(|item| item.get("name")?.as_str().map(str::to_string))
+            .collect(),
+    )
 }
 
 /// Make `path` a directory this process owns and only it can write. The work directory lives
@@ -1637,7 +1655,7 @@ impl DagProcessor {
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| Error::Database(sqlx::Error::PoolClosed))?;
-        let stale_after = number("dag_processor", "health_check_threshold", 30.0);
+        let stale_after = config_int("dag_processor", "health_check_threshold", 30)? as f64;
         sqlx::query(
             "update job set state = 'failed', end_date = now() where job_type = 'DagProcessorJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
         )
@@ -3069,8 +3087,10 @@ impl DagProcessor {
             .unwrap_or_else(|| result.fileloc.clone());
         let dag_relative_loc = dag_relative(dag, result);
         // `dm.exceeds_max_non_backfill = num_active_runs >= dm.max_active_runs`
-        // (`collection.py:834`); a Dag whose timetable cannot be scheduled counts no active runs.
-        let active_runs = if row.timetable_periodic || row.timetable_asset_gated {
+        // (`collection.py:834`); 3.4.1 counts only dags whose timetable `can_be_scheduled`
+        // (`_RunInfo.calculate` returns 0 otherwise), which is false only for NullTimetable and
+        // PartitionedAtRuntime (base default is true, including Once/Continuous/AssetTriggered).
+        let active_runs = if row.timetable_can_be_scheduled {
             active_runs.get(&dag.dag_id).copied().unwrap_or(0)
         } else {
             0
@@ -3349,7 +3369,7 @@ fn parse_child_date(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 }
 
 pub async fn run(max_runs: Option<u32>, bundle_names: Vec<String>) -> Result<(), Error> {
-    let mut config = Config::from_env();
+    let mut config = Config::from_env()?;
     config.max_runs = max_runs;
     config.bundle_names = bundle_names;
     let mut processor = DagProcessor::start(config).await?;
@@ -4892,16 +4912,15 @@ done
     #[test]
     fn an_unknown_bundle_name_is_reported_like_the_cli() {
         let raw = r#"[{"name": "a", "classpath": "x"}]"#;
-        assert!(unknown_bundle_names(&["a".to_string()], raw).is_empty());
-        assert_eq!(
-            unknown_bundle_names(&["b".to_string(), "a".to_string(), "b".to_string()], raw),
-            vec!["b".to_string()]
-        );
+        let known = parse_bundle_names(raw).expect("parsed");
+        assert!(known.iter().any(|name| name == "a"));
+        assert!(!known.iter().any(|name| name == "b"));
         // The double-brace form of the shipped default is parsed too.
-        assert_eq!(
-            unknown_bundle_names(&["a".to_string()], r#"[{{"name": "a"}}]"#),
-            Vec::<String>::new()
-        );
+        let known = parse_bundle_names(r#"[{{"name": "a"}}]"#).expect("parsed");
+        assert!(known.iter().any(|name| name == "a"));
+        // A present but unparsable list is a config error, not an unknown-name pass-through.
+        assert!(parse_bundle_names("not-json").is_none());
+        assert!(parse_bundle_names(r#"{"name":"a"}"#).is_none());
     }
 
     /// One active Dag run, of any type.
@@ -4938,6 +4957,29 @@ done
             "example_branch_datetime_operator",
             "canary",
         ]));
+        // Schedulable timetables that are not periodic and not asset-gated (Once/Continuous/
+        // AssetTriggered) must still count active runs (3.4.1 gates on can_be_scheduled).
+        let mut once = file.dags[0].clone();
+        once.dag_id = "once_at_limit".to_string();
+        once.data["dag"]["dag_id"] = json!("once_at_limit");
+        once.data["dag"]["max_active_runs"] = json!(1);
+        once.data["dag"]["timetable"] =
+            json!({"__type":"airflow.timetables.simple.OnceTimetable","__var":{}});
+        let mut continuous = file.dags[0].clone();
+        continuous.dag_id = "continuous_at_limit".to_string();
+        continuous.data["dag"]["dag_id"] = json!("continuous_at_limit");
+        continuous.data["dag"]["max_active_runs"] = json!(1);
+        continuous.data["dag"]["timetable"] =
+            json!({"__type":"airflow.timetables.simple.ContinuousTimetable","__var":{}});
+        let mut asset_triggered = file.dags[0].clone();
+        asset_triggered.dag_id = "asset_triggered_at_limit".to_string();
+        asset_triggered.data["dag"]["dag_id"] = json!("asset_triggered_at_limit");
+        asset_triggered.data["dag"]["max_active_runs"] = json!(1);
+        asset_triggered.data["dag"]["timetable"] = json!({
+            "__type":"airflow.timetables.assets.AssetTriggeredTimetable",
+            "__var":{"asset_condition":{"__type":"asset","name":"a","uri":"s3://a","group":"asset"}}
+        });
+        file.dags.extend([once, continuous, asset_triggered]);
         for index in 0..2 {
             file.dags[index].data["dag"]["max_active_runs"] = json!(2);
         }
@@ -4973,6 +5015,24 @@ done
         // a timetable that cannot be scheduled counts nothing, whatever runs exist
         insert_run(&pool, "canary", "cannot-1", "running", "scheduled").await;
         insert_run(&pool, "canary", "cannot-2", "running", "scheduled").await;
+        // can_be_scheduled timetables at the limit (not periodic, not asset_gated)
+        insert_run(&pool, "once_at_limit", "once-1", "queued", "scheduled").await;
+        insert_run(
+            &pool,
+            "continuous_at_limit",
+            "cont-1",
+            "running",
+            "scheduled",
+        )
+        .await;
+        insert_run(
+            &pool,
+            "asset_triggered_at_limit",
+            "asset-1",
+            "running",
+            "asset_triggered",
+        )
+        .await;
         processor.persist(&file).await.expect("second parse");
 
         let flags: HashMap<String, bool> =
@@ -4990,6 +5050,18 @@ done
         assert!(
             !flags["canary"],
             "a non-schedulable timetable counts no runs"
+        );
+        assert!(
+            flags["once_at_limit"],
+            "@once is can_be_scheduled and must count active runs"
+        );
+        assert!(
+            flags["continuous_at_limit"],
+            "@continuous is can_be_scheduled and must count active runs"
+        );
+        assert!(
+            flags["asset_triggered_at_limit"],
+            "asset-triggered is can_be_scheduled and must count active runs"
         );
 
         // only backfill runs: excluded from the count, so below the limit again

@@ -14,7 +14,7 @@ WORK="$(pwd)/harness/dagproc"
 CFG="config/airflow.cfg"
 SAVED="$WORK/config-options-airflow.cfg"
 EXTRA="config/config_options_dags"
-WANT="'config_options_owner_links','config_options_run_limit','config_options_extra','config_options_stale'"
+WANT="'config_options_owner_links','config_options_run_limit','config_options_once_limit','config_options_extra','config_options_stale'"
 TMP="$(mktemp -d "$WORK/.config-options.XXXXXX")"
 ROOTS=""
 NATIVE_PID=""
@@ -147,6 +147,15 @@ with DAG(
     catchup=False,
 ):
     EmptyOperator(task_id="probe")
+
+# @once is can_be_scheduled in 3.4.1: an active run reaches the [core] max_active_runs (1).
+with DAG(
+    dag_id="config_options_once_limit",
+    schedule="@once",
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+):
+    EmptyOperator(task_id="probe")
 PY
 cat > dags/config_options_broken.py <<'PY'
 from airflow.sdk import DAG
@@ -195,14 +204,17 @@ dump_scope() {
 # ---- reference run --------------------------------------------------------------------------
 phase "reference parse"
 sh scripts/db-reset.sh >/dev/null
-wait_for "select count(*) from dag where dag_id in ($WANT) and last_parsed_time is not null and not is_stale" 4 "${DAGPROC_REFERENCE_WAIT:-600}"
+wait_for "select count(*) from dag where dag_id in ($WANT) and last_parsed_time is not null and not is_stale" 5 "${DAGPROC_REFERENCE_WAIT:-600}"
 wait_for "select count(*) from import_error where filename in ('config_options_broken.py', 'broken.py')" 2 300
 
 # One active run reaches the [core] max_active_runs (1): re-parse and the flag is set.
 psql_q "insert into dag_run (dag_id, run_id, state, run_type, logical_date, run_after) \
         values ('config_options_run_limit', 'limit-run', 'running', 'scheduled', now(), now())" >/dev/null
+psql_q "insert into dag_run (dag_id, run_id, state, run_type, logical_date, run_after) \
+        values ('config_options_once_limit', 'once-run', 'running', 'scheduled', now(), now())" >/dev/null
 touch dags/config_options.py
 wait_for "select exceeds_max_non_backfill from dag where dag_id = 'config_options_run_limit'" t 300
+wait_for "select exceeds_max_non_backfill from dag where dag_id = 'config_options_once_limit'" t 300
 
 # The stale mark of a Dag the scoped processor does not parse must survive it.
 rm dags/config_options_stale.py
@@ -231,6 +243,8 @@ $COMPOSE stop airflow-dag-processor >/dev/null
 write_stale
 psql_q "insert into dag_run (dag_id, run_id, state, run_type, logical_date, run_after) \
         values ('config_options_run_limit', 'limit-run', 'running', 'scheduled', now(), now())" >/dev/null
+psql_q "insert into dag_run (dag_id, run_id, state, run_type, logical_date, run_after) \
+        values ('config_options_once_limit', 'once-run', 'running', 'scheduled', now(), now())" >/dev/null
 ROOTS="$(mktemp -d "$WORK/.roots.XXXXXX")"
 ROOTS_MAP="$(sh harness/lib/dagproc-roots.sh "$ROOTS")"
 CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $TMP:/work:rw --entrypoint python airflow-dag-processor /scripts/dagproc_child.py"
@@ -245,8 +259,9 @@ native() {
 
 native > "$TMP/native.log" 2>&1 &
 NATIVE_PID=$!
-wait_for "select count(*) from dag where dag_id in ($WANT) and last_parsed_time is not null and not is_stale" 4 600
+wait_for "select count(*) from dag where dag_id in ($WANT) and last_parsed_time is not null and not is_stale" 5 600
 wait_for "select exceeds_max_non_backfill from dag where dag_id = 'config_options_run_limit'" t 300
+wait_for "select exceeds_max_non_backfill from dag where dag_id = 'config_options_once_limit'" t 300
 rm dags/config_options_stale.py
 wait_for "select is_stale from dag where dag_id = 'config_options_stale'" t 300
 psql_q "update dag set is_paused = false" >/dev/null
@@ -301,6 +316,48 @@ NATIVE_PREFIX=()
 grep -q "max_active_runs_per_dag" "$TMP/native-invalid.log" || {
   echo "native invalid-integer message missing max_active_runs_per_dag" >&2
   tail -20 "$TMP/native-invalid.log" >&2
+  exit 1
+}
+
+# Invalid [dag_processor] health_check_threshold stops the start (conf.getint).
+if timeout 120 $COMPOSE run --rm -T --no-deps \
+  -e AIRFLOW__DAG_PROCESSOR__HEALTH_CHECK_THRESHOLD=abc \
+  airflow-dag-processor dag-processor --num-runs 1 > "$TMP/reference-bad-threshold.log" 2>&1; then
+  echo "the reference dag-processor accepted health_check_threshold = abc" >&2
+  tail -20 "$TMP/reference-bad-threshold.log" >&2
+  exit 1
+fi
+NATIVE_PREFIX=(timeout 120)
+if AIRFLOW__DAG_PROCESSOR__HEALTH_CHECK_THRESHOLD=abc native --num-runs 1 > "$TMP/native-bad-threshold.log" 2>&1; then
+  echo "the native dag-processor accepted health_check_threshold = abc" >&2
+  tail -20 "$TMP/native-bad-threshold.log" >&2
+  exit 1
+fi
+NATIVE_PREFIX=()
+grep -q "health_check_threshold" "$TMP/native-bad-threshold.log" || {
+  echo "native invalid-threshold message missing health_check_threshold" >&2
+  tail -20 "$TMP/native-bad-threshold.log" >&2
+  exit 1
+}
+
+# An unparsable dag_bundle_config_list must fail at start with --bundle-name (3.4.1).
+if timeout 120 $COMPOSE run --rm -T --no-deps \
+  -e AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=not-json \
+  airflow-dag-processor dag-processor --bundle-name does-not-exist > "$TMP/reference-bad-bundles.log" 2>&1; then
+  echo "the reference dag-processor accepted --bundle-name with an unparsable dag_bundle_config_list" >&2
+  tail -20 "$TMP/reference-bad-bundles.log" >&2
+  exit 1
+fi
+NATIVE_PREFIX=(timeout 120)
+if AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=not-json native --bundle-name does-not-exist > "$TMP/native-bad-bundles.log" 2>&1; then
+  echo "the native dag-processor accepted --bundle-name with an unparsable dag_bundle_config_list" >&2
+  tail -20 "$TMP/native-bad-bundles.log" >&2
+  exit 1
+fi
+NATIVE_PREFIX=()
+grep -q "dag_bundle_config_list" "$TMP/native-bad-bundles.log" || {
+  echo "native unparsable-bundle-list message missing dag_bundle_config_list" >&2
+  tail -20 "$TMP/native-bad-bundles.log" >&2
   exit 1
 }
 

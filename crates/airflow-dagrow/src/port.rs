@@ -96,6 +96,9 @@ pub struct DagRow {
     pub timetable_partitioned: bool,
     pub timetable_periodic: bool,
     pub timetable_asset_gated: bool,
+    /// Not a `dag` column; the 3.4.1 gate for active-run counting (`_RunInfo.calculate`).
+    #[serde(skip)]
+    pub timetable_can_be_scheduled: bool,
     pub partition_mapper_info: Vec<PartitionMapperInfo>,
     pub asset_expression: Option<Value>,
     pub deadline: Option<Value>,
@@ -224,6 +227,7 @@ pub fn project(data: &Value) -> Result<DagRow, ProjectError> {
         timetable_partitioned: facts.partitioned,
         timetable_periodic: facts.periodic,
         timetable_asset_gated: facts.asset_gated,
+        timetable_can_be_scheduled: facts.can_be_scheduled,
         partition_mapper_info: facts.mapper_info,
         asset_expression,
         deadline,
@@ -363,6 +367,7 @@ struct TimetableFacts {
     partitioned: bool,
     periodic: bool,
     asset_gated: bool,
+    can_be_scheduled: bool,
     asset_condition: Option<Value>,
     mapper_info: Vec<PartitionMapperInfo>,
 }
@@ -390,6 +395,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
         partitioned: false,
         periodic: true,
         asset_gated: false,
+        can_be_scheduled: true,
         asset_condition: None,
         mapper_info: Vec::new(),
     };
@@ -406,6 +412,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
             facts.summary = Some("None".to_owned());
             facts.description = Some("Never, external triggers only".to_owned());
             facts.periodic = false;
+            facts.can_be_scheduled = false;
         }
         "OnceTimetable" => {
             facts.summary = Some("@once".to_owned());
@@ -422,6 +429,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
             facts.summary = Some("PartitionedAtRuntime".to_owned());
             facts.description = Some("Never, partition key(s) set at runtime".to_owned());
             facts.periodic = false;
+            facts.can_be_scheduled = false;
         }
         "AssetTriggeredTimetable" => {
             facts.summary = Some("Asset".to_owned());
@@ -452,6 +460,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
                 .as_ref()
                 .map(|description| format!("Triggered by assets or {description}"));
             facts.periodic = inner.periodic;
+            facts.can_be_scheduled = inner.can_be_scheduled;
             facts.asset_condition = Some(asset_condition(var)?);
         }
         "AssetAndTimeSchedule" => {
@@ -468,6 +477,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
                 .as_ref()
                 .map(|description| format!("Triggered by assets and {description}"));
             facts.periodic = inner.periodic;
+            facts.can_be_scheduled = inner.can_be_scheduled;
             facts.asset_gated = true;
             facts.asset_condition = Some(asset_condition(var)?);
         }
