@@ -165,7 +165,9 @@ pub async fn patch(
 
     // update state/result
     sqlx::query(
-        "update connection_test_request set state = $2, result_message = $3, updated_at = timezone('utc', now()) where id = $1",
+        "update connection_test_request \
+            set state = $2, result_message = $3, active_connection_id = NULL, updated_at = timezone('utc', now()) \
+          where id = $1",
     )
     .bind(ct_id)
     .bind(state)
@@ -223,9 +225,11 @@ pub async fn patch(
             .await
             .map_err(ExecutionError::Database)?;
         } else if commit_allows_update {
+            // Match 3.4.1 ConnectionTestRequest.commit_to_connection_table(): only connection
+            // fields are updated; team ownership is unchanged on an existing row.
             sqlx::query(
                 "update connection set conn_type=$2, host=$3, login=$4, password=$5, \"schema\"=$6, \
-                                    port=$7, extra=$8, is_encrypted=$9, is_extra_encrypted=$10, team_name=$11 \
+                                    port=$7, extra=$8, is_encrypted=$9, is_extra_encrypted=$10 \
                  where conn_id=$1",
             )
             .bind(&connection_id)
@@ -238,7 +242,6 @@ pub async fn patch(
             .bind(&extra)
             .bind(is_encrypted)
             .bind(is_extra_encrypted)
-            .bind(&team_name)
             .execute(&mut *tx)
             .await
             .map_err(ExecutionError::Database)?;
@@ -249,7 +252,9 @@ pub async fn patch(
         if !committed {
             // revert state to failed with fixed message
             sqlx::query(
-                "update connection_test_request set state = 'failed', result_message = $2, updated_at = timezone('utc', now()) where id = $1",
+                "update connection_test_request \
+                    set state = 'failed', result_message = $2, active_connection_id = NULL, updated_at = timezone('utc', now()) \
+                  where id = $1",
             )
             .bind(ct_id)
             .bind(format!(

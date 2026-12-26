@@ -1505,7 +1505,7 @@ struct PreviousDagRunQuery {
 
 #[derive(serde::Deserialize, Default)]
 struct PreviousDagRunCompatQuery {
-    logical_date: Option<chrono::DateTime<chrono::Utc>>,
+    logical_date: Option<String>,
     state: Option<String>,
 }
 
@@ -2250,14 +2250,6 @@ async fn run_callback(
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ConnectionTestPatchBody {
-    state: String,
-    #[serde(default)]
-    result_message: Option<String>,
-}
-
 async fn get_connection_test_connection(
     State(app): State<std::sync::Arc<App>>,
     Path(connection_test_id): Path<String>,
@@ -2275,6 +2267,25 @@ async fn get_connection_test_connection(
     }
 }
 
+fn body_error(
+    type_: &str,
+    loc: &[&str],
+    msg: String,
+    input: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({"type": type_, "loc": loc, "msg": msg, "input": input})
+}
+
+fn body_error_ctx(
+    type_: &str,
+    loc: &[&str],
+    msg: String,
+    input: serde_json::Value,
+    ctx: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({"type": type_, "loc": loc, "msg": msg, "input": input, "ctx": ctx})
+}
+
 async fn patch_connection_test(
     State(app): State<std::sync::Arc<App>>,
     Path(connection_test_id): Path<String>,
@@ -2282,41 +2293,126 @@ async fn patch_connection_test(
     body: Bytes,
 ) -> Response {
     let _ = claims;
-    let body: ConnectionTestPatchBody = match serde_json::from_slice(&body) {
-        Ok(body) => body,
+    let value: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
         Err(err) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                [(header::CONTENT_TYPE, "application/json")],
-                serde_json::json!({"detail": err.to_string()}).to_string(),
-            )
-                .into_response();
+            return validation_422(vec![body_error(
+                "json_invalid",
+                &["body"],
+                err.to_string(),
+                serde_json::Value::Null,
+            )]);
         }
     };
-    if let Some(msg) = &body.result_message
-        && msg.chars().count() > 2000
-    {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            [(header::CONTENT_TYPE, "application/json")],
-            serde_json::json!({"detail": "result_message too long"}).to_string(),
-        )
-            .into_response();
+    let obj = match value.as_object() {
+        Some(obj) => obj,
+        None => {
+            return validation_422(vec![body_error(
+                "model_attributes_type",
+                &["body"],
+                "Input should be a valid dictionary or object to extract fields from".to_string(),
+                value,
+            )]);
+        }
+    };
+
+    let mut errors = Vec::new();
+    for key in obj.keys() {
+        if key != "state" && key != "result_message" {
+            errors.push(body_error(
+                "extra_forbidden",
+                &["body", key],
+                "Extra inputs are not permitted".to_string(),
+                obj.get(key).cloned().unwrap_or(serde_json::Value::Null),
+            ));
+        }
     }
-    // validate terminal state
-    if body.state != "success" && body.state != "failed" {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            [(header::CONTENT_TYPE, "application/json")],
-            serde_json::json!({"detail": [{"type":"enum","loc":["body","state"],"msg":"Input should be a valid enum","input":body.state}]}).to_string(),
-        )
-            .into_response();
+
+    let state = match obj.get("state") {
+        None => {
+            errors.push(serde_json::json!({
+                "type": "missing",
+                "loc": ["body", "state"],
+                "msg": "Field required",
+                "input": value.clone(),
+            }));
+            None
+        }
+        Some(v) => match v.as_str() {
+            Some(s) => Some(s.to_string()),
+            None => {
+                errors.push(body_error(
+                    "enum",
+                    &["body", "state"],
+                    "Input should be 'pending', 'queued', 'running', 'success' or 'failed'"
+                        .to_string(),
+                    v.clone(),
+                ));
+                None
+            }
+        },
+    };
+
+    let result_message = match obj.get("result_message") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => match v.as_str() {
+            Some(s) => Some(s.to_string()),
+            None => {
+                errors.push(body_error(
+                    "string_type",
+                    &["body", "result_message"],
+                    "Input should be a valid string".to_string(),
+                    v.clone(),
+                ));
+                None
+            }
+        },
+    };
+
+    if let Some(state_val) = &state {
+        let allowed = ["pending", "queued", "running", "success", "failed"];
+        let terminal = ["success", "failed"];
+        if !allowed.contains(&state_val.as_str()) {
+            errors.push(body_error_ctx(
+                "enum",
+                &["body", "state"],
+                "Input should be 'pending', 'queued', 'running', 'success' or 'failed'".to_string(),
+                serde_json::json!(state_val),
+                serde_json::json!({"expected": "'pending', 'queued', 'running', 'success' or 'failed'"}),
+            ));
+        } else if !terminal.contains(&state_val.as_str()) {
+            errors.push(body_error(
+                "value_error",
+                &["body", "state"],
+                format!("Value error, Workers may only report terminal states (success/failed); got '{state_val}'"),
+                serde_json::json!(state_val),
+            ));
+        }
     }
+
+    if let Some(msg) = &result_message {
+        let len = msg.chars().count();
+        if len > 2000 {
+            errors.push(body_error_ctx(
+                "string_too_long",
+                &["body", "result_message"],
+                "String should have at most 2000 characters".to_string(),
+                serde_json::json!(msg),
+                serde_json::json!({"max_length": 2000, "actual_length": len}),
+            ));
+        }
+    }
+
+    if !errors.is_empty() {
+        return validation_422(errors);
+    }
+
+    let state = state.expect("validated");
     match crate::connection_tests::patch(
         app.pool,
         &connection_test_id,
-        &body.state,
-        body.result_message.as_deref(),
+        &state,
+        result_message.as_deref(),
     )
     .await
     {
@@ -2357,10 +2453,11 @@ async fn clear_dag_run(
             }
         }
         Ok(None) => {
+            let msg = format!("Dag with dag_id: '{dag_id}' not found");
             return (
                 StatusCode::NOT_FOUND,
                 [(header::CONTENT_TYPE, "application/json")],
-                format!(r#"{{"detail":{{"reason":"not_found","message":"Dag with dag_id: '{dag_id}' not found"}}}}"#),
+                serde_json::json!({"detail": {"reason": "not_found", "message": msg}}).to_string(),
             )
                 .into_response();
         }
@@ -2432,6 +2529,64 @@ async fn clear_dag_run(
     }
 }
 
+fn validation_422(errors: Vec<serde_json::Value>) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::json!({"detail": errors}).to_string(),
+    )
+        .into_response()
+}
+
+fn query_missing(loc_name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "missing",
+        "loc": ["query", loc_name],
+        "msg": "Field required",
+        "input": null,
+    })
+}
+
+fn query_datetime_error(loc_name: &str, input: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "datetime_parsing",
+        "loc": ["query", loc_name],
+        "msg": "Input should be a valid datetime, invalid datetime separator, expected `T`, `t`, `_` or space",
+        "input": input,
+    })
+}
+
+fn query_enum_error(loc_name: &str, input: &str, expected: &[&str]) -> serde_json::Value {
+    let expected_str = expected
+        .iter()
+        .map(|v| format!("'{v}'"))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    serde_json::json!({
+        "type": "enum",
+        "loc": ["query", loc_name],
+        "msg": format!("Input should be {expected_str}"),
+        "input": input,
+        "ctx": {"expected": expected_str},
+    })
+}
+
+fn parse_utc_datetime(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|v| v.with_timezone(&chrono::Utc))
+        .or_else(|| {
+            chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S")
+                .ok()
+                .map(|v| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(v, chrono::Utc))
+        })
+        .or_else(|| {
+            chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S")
+                .ok()
+                .map(|v| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(v, chrono::Utc))
+        })
+}
+
 async fn get_previous_dag_run_compat(
     State(app): State<std::sync::Arc<App>>,
     Path(dag_id): Path<String>,
@@ -2443,7 +2598,7 @@ async fn get_previous_dag_run_compat(
     let in_window = ("2025-08-10".."2026-04-06").contains(&version);
     if !in_window {
         // fall through to GET /{dag_id}/{run_id} with run_id "previous"
-        match crate::runtime::dag_run(app.pool, &dag_id, "previous").await {
+        return match crate::runtime::dag_run(app.pool, &dag_id, "previous").await {
             Ok(dag) => (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "application/json")],
@@ -2451,36 +2606,47 @@ async fn get_previous_dag_run_compat(
             )
                 .into_response(),
             Err(err) => execution_error(err),
-        }
-    } else {
-        let parsed_ld = match q.logical_date {
-            Some(v) => v,
-            None => {
-                return (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    [(header::CONTENT_TYPE, "application/json")],
-                    r#"{"detail":"logical_date is required"}"#.to_string(),
-                )
-                    .into_response();
-            }
         };
-        match crate::runtime::previous_dag_run(app.pool, &dag_id, parsed_ld, q.state.as_deref())
-            .await
-        {
-            Ok(Some(dag_run)) => (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "application/json")],
-                dag_run.to_string(),
-            )
-                .into_response(),
-            Ok(None) => (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "application/json")],
-                "null",
-            )
-                .into_response(),
-            Err(err) => execution_error(err),
+    }
+
+    let mut errors = Vec::new();
+    let parsed_ld = match &q.logical_date {
+        Some(v) => match parse_utc_datetime(v) {
+            Some(dt) => Some(dt),
+            None => {
+                errors.push(query_datetime_error("logical_date", v));
+                None
+            }
+        },
+        None => {
+            errors.push(query_missing("logical_date"));
+            None
         }
+    };
+    if let Some(state) = &q.state {
+        let allowed = ["queued", "running", "success", "failed"];
+        if !allowed.contains(&state.as_str()) {
+            errors.push(query_enum_error("state", state, &allowed));
+        }
+    }
+    if !errors.is_empty() {
+        return validation_422(errors);
+    }
+    let parsed_ld = parsed_ld.expect("validated");
+    match crate::runtime::previous_dag_run(app.pool, &dag_id, parsed_ld, q.state.as_deref()).await {
+        Ok(Some(dag_run)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            dag_run.to_string(),
+        )
+            .into_response(),
+        Ok(None) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            "null",
+        )
+            .into_response(),
+        Err(err) => execution_error(err),
     }
 }
 

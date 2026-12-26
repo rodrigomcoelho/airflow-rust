@@ -5,6 +5,7 @@ use airflow_execution::ExecutionError;
 use airflow_execution::callback;
 use airflow_execution::connection_tests;
 use sqlx::PgPool;
+use sqlx::Row;
 
 const CB: &str = "00000000-0000-4000-8000-0000000000c1";
 const CT: &str = "00000000-0000-4000-8000-0000000000c2";
@@ -113,6 +114,39 @@ async fn callback_concurrent_exchange_one_wins() {
 
 #[tokio::test]
 #[ignore = "needs a PostgreSQL server in AIRFLOW_EXECUTION_DSN"]
+async fn commit_update_does_not_change_team_name() {
+    let dsn = std::env::var("AIRFLOW_EXECUTION_DSN").expect("AIRFLOW_EXECUTION_DSN");
+    let scratch = ScratchDatabase::migrated(&dsn).await;
+    let pool = scratch.pool();
+    let id = "00000000-0000-4000-8000-0000000000c3";
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"
+        insert into connection (conn_id, conn_type, team_name) values ('conn_team', 'generic', 'team_a')
+        on conflict do nothing;
+        insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at,
+                                            commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted, team_name)
+        values ('{id}'::uuid, 'tok', 'conn_team', 'running', 'snowflake', now(), now(), true, true, false, false, 'team_b')
+        on conflict (id) do nothing;
+        "#
+    )))
+    .execute(pool)
+    .await
+    .expect("seed");
+
+    connection_tests::patch(pool, id, "success", None)
+        .await
+        .expect("patch");
+    let team: Option<String> =
+        sqlx::query_scalar("select team_name from connection where conn_id = 'conn_team'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    // 3.4.1 commit_to_connection_table() does not update team_name on an existing connection.
+    assert_eq!(team.as_deref(), Some("team_a"));
+}
+
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_EXECUTION_DSN"]
 async fn commit_on_success_with_existing_connection_ends_failed() {
     let dsn = std::env::var("AIRFLOW_EXECUTION_DSN").expect("AIRFLOW_EXECUTION_DSN");
     let scratch = ScratchDatabase::migrated(&dsn).await;
@@ -125,22 +159,22 @@ async fn commit_on_success_with_existing_connection_ends_failed() {
     connection_tests::patch(pool, CT, "success", None)
         .await
         .expect("patch");
-    let state: String =
-        sqlx::query_scalar("select state from connection_test_request where id = $1::uuid")
-            .bind(CT)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    let msg: Option<String> = sqlx::query_scalar(
-        "select result_message from connection_test_request where id = $1::uuid",
+    let row = sqlx::query(
+        "select state, result_message, active_connection_id::text \
+           from connection_test_request where id = $1::uuid",
     )
     .bind(CT)
     .fetch_one(pool)
     .await
     .unwrap();
+    let state: String = row.try_get("state").unwrap();
+    let msg: Option<String> = row.try_get("result_message").unwrap();
+    let active: Option<String> = row.try_get("active_connection_id").unwrap();
     assert_eq!(state, "failed");
     assert!(
         msg.unwrap_or_default()
             .contains("was created by another request")
     );
+    // terminal state must release the active-connection unique slot (3.4.1 _sync_active_connection_id).
+    assert_eq!(active, None);
 }
