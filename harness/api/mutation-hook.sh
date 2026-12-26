@@ -24,8 +24,9 @@ PROBE=mutation_hook_probe
 SCHEDULED=mutation_hook_scheduled
 BOOM=mutation_hook_boom
 IDENTITY=mutation_hook_identity
+RETRY=mutation_hook_retry
 DAG_FILTER="dag_id like 'mutation_hook_%'"
-DAG_COUNT=9
+DAG_COUNT=10
 rm -rf "$WORK" && mkdir -p "$WORK"
 
 FRONT=""
@@ -47,6 +48,8 @@ trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
 $COMPOSE up -d >/dev/null 2>&1
+# create hook_pool so BashOperator tasks can run
+$COMPOSE exec -T postgres psql -U airflow -d airflow -c "insert into slot_pool (pool, slots, description, include_deferred) values ('hook_pool', 128, 'hook pool', false) on conflict do nothing"
 API_CTR=$($COMPOSE ps -q airflow-apiserver)
 DAGS_DIR=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/airflow/dags"}}{{.Source}}{{end}}{{end}}' "$API_CTR")
 CONFIG_DIR=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/opt/airflow/config"}}{{.Source}}{{end}}{{end}}' "$API_CTR")
@@ -174,6 +177,63 @@ P "
          || coalesce(priority_weight::text, 'null') || '|' || max_tries
     from task_instance where dag_id = '$SCHEDULED'
    order by task_id, region_index"
+
+# Retry refresh at scheduling: the successor of a failed try is up_for_retry, and
+# `schedule_tis` refreshes it from its task, which runs the hook again. The worker is stopped
+# before the retry becomes due, so nothing after the refresh overwrites the row.
+P "update dag set is_paused = true" >/dev/null
+P "update dag set is_paused = false where dag_id = '$RETRY'" >/dev/null
+$COMPOSE start airflow-worker >/dev/null
+if [ "$MODE" = "--rust" ]; then
+  # Starting the worker can bring the reference scheduler back: it must not do the retry.
+  $COMPOSE stop airflow-scheduler >/dev/null 2>&1
+  RUST_TI_MUTATION_CHILD="$CHILD" sh scripts/run-rust-scheduler.sh --num-runs 300 \
+    > "$WORK/retry-scheduler.log" 2>&1 &
+  SCHED=$!
+else
+  $COMPOSE start airflow-scheduler >/dev/null
+fi
+status=$(trigger "$RETRY" mh_retry_1 2026-12-01T00:00:00Z)
+[ "$status" = "200" ] || { echo "retry trigger failed: $status" >&2; exit 1; }
+seen_try2=
+for _ in $(seq 1 120); do
+  [ "$(P "select count(*) from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and try_number = 2")" = "2" ] && { seen_try2=1; break; }
+  sleep 2
+done
+if [ -z "$seen_try2" ]; then
+  echo "retry try_number=2 never appeared" >&2
+  P "select 'retry-state|' || task_id || '|' || try_number || '|' || coalesce(state,'null') || '|' || coalesce(queue,'null') from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' order by task_id, try_number" >&2
+  exit 1
+fi
+$COMPOSE stop airflow-worker >/dev/null 2>&1 || true
+seen_ready=
+for _ in $(seq 1 60); do
+  [ "$(P "select count(*) from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' and try_number = 2 and ((task_id = 'flaky' and state in ('scheduled', 'queued')) or (task_id = 'parked' and state = 'skipped'))")" = "2" ] && { seen_ready=1; break; }
+  sleep 2
+done
+if [ "$MODE" = "--rust" ]; then
+  if [ -n "$($COMPOSE ps -q --status running airflow-scheduler)" ]; then
+    echo "the reference scheduler ran during the native retry section" >&2
+    exit 1
+  fi
+  kill "$SCHED" 2>/dev/null || true
+  wait "$SCHED" 2>/dev/null || true
+  SCHED=""
+else
+  $COMPOSE stop airflow-scheduler >/dev/null
+fi
+if [ -z "$seen_ready" ]; then
+  echo "retry try_number=2 never became scheduled/queued (flaky) and skipped (parked)" >&2
+  [ ! -f "$WORK/retry-scheduler.log" ] || tail -40 "$WORK/retry-scheduler.log" >&2
+  P "select 'retry-state|' || task_id || '|' || try_number || '|' || coalesce(state,'null') || '|' || coalesce(queue,'null') from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1' order by task_id, try_number" >&2
+  exit 1
+fi
+echo "### retry rows"
+P "
+  select 'retry|' || task_id || '|' || try_number || '|' || coalesce(state, 'null') || '|' || coalesce(queue, 'null') || '|' || pool || '|'
+         || coalesce(priority_weight::text, 'null') || '|' || coalesce(encode(executor_config, 'hex'), 'null')
+    from task_instance where dag_id = '$RETRY' and run_id = 'mh_retry_1'
+   order by task_id, try_number"
 
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ]; then
   if grep -Eq 'mutation_hook|/backfills' "$FALLBACK_LOG"; then

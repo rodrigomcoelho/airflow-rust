@@ -109,6 +109,12 @@ TASK_REFRESHED = frozenset(
     )
 )
 
+# Columns behind a read-only hybrid property: a stored row is written to the mapped attribute.
+MAPPED_ATTRIBUTE = {
+    "task_display_name": "_task_display_property_value",
+    "rendered_map_index": "_rendered_map_index",
+}
+
 DAG_CACHE = {}
 DAG_CACHE_LIMIT = 4
 
@@ -284,11 +290,13 @@ def build_ti(task, item, active):
     return ti
 
 
-def apply_row(ti, row):
+def apply_row(ti, row, include_refreshed=False):
     for column in COLUMNS:
-        if column in TASK_REFRESHED or column not in row:
+        if column not in row:
             continue
-        setattr(ti, column, decode(column, row[column]))
+        if column in TASK_REFRESHED and not include_refreshed:
+            continue
+        setattr(ti, MAPPED_ATTRIBUTE.get(column, column), decode(column, row[column]))
 
 
 def build_run(payload, dag):
@@ -375,7 +383,7 @@ def mutate(request):
         baseline = build_ti(task, item, active=False)
         baseline.dag_run = run
         if mode == "refresh":
-            apply_row(baseline, row)
+            apply_row(baseline, row, include_refreshed=True)
         # Before the hook: it may mutate values shared with the baseline in place.
         before = snapshot(baseline)
         final = build_ti(task, item, active=mode in ("create", "mapped"))
