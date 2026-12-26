@@ -185,6 +185,8 @@ P "update dag set is_paused = true" >/dev/null
 P "update dag set is_paused = false where dag_id = '$RETRY'" >/dev/null
 $COMPOSE start airflow-worker >/dev/null
 if [ "$MODE" = "--rust" ]; then
+  # Starting the worker can bring the reference scheduler back: it must not do the retry.
+  $COMPOSE stop airflow-scheduler >/dev/null 2>&1
   RUST_TI_MUTATION_CHILD="$CHILD" sh scripts/run-rust-scheduler.sh --num-runs 300 \
     > "$WORK/retry-scheduler.log" 2>&1 &
   SCHED=$!
@@ -210,6 +212,10 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 if [ "$MODE" = "--rust" ]; then
+  if [ -n "$($COMPOSE ps -q --status running airflow-scheduler)" ]; then
+    echo "the reference scheduler ran during the native retry section" >&2
+    exit 1
+  fi
   kill "$SCHED" 2>/dev/null || true
   wait "$SCHED" 2>/dev/null || true
   SCHED=""
