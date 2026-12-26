@@ -2381,11 +2381,14 @@ async fn patch_connection_test(
                 serde_json::json!({"expected": "'pending', 'queued', 'running', 'success' or 'failed'"}),
             ));
         } else if !terminal.contains(&state_val.as_str()) {
-            errors.push(body_error(
+            errors.push(body_error_ctx(
                 "value_error",
                 &["body", "state"],
-                format!("Value error, Workers may only report terminal states (success/failed); got '{state_val}'"),
+                format!(
+                    "Value error, Workers may only report terminal states (success/failed); got '{state_val}'"
+                ),
                 serde_json::json!(state_val),
+                serde_json::json!({"error": {}}),
             ));
         }
     }
@@ -2548,20 +2551,33 @@ fn query_missing(loc_name: &str) -> serde_json::Value {
 }
 
 fn query_datetime_error(loc_name: &str, input: &str) -> serde_json::Value {
+    let error = if input.len() >= 4 && !input.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
+        "invalid character in year"
+    } else if input.len() < 10 {
+        "input is too short"
+    } else {
+        "invalid character in year"
+    };
     serde_json::json!({
-        "type": "datetime_parsing",
+        "type": "datetime_from_date_parsing",
         "loc": ["query", loc_name],
-        "msg": "Input should be a valid datetime, invalid datetime separator, expected `T`, `t`, `_` or space",
+        "msg": format!("Input should be a valid datetime or date, {error}"),
         "input": input,
+        "ctx": {"error": error},
     })
 }
 
 fn query_enum_error(loc_name: &str, input: &str, expected: &[&str]) -> serde_json::Value {
-    let expected_str = expected
-        .iter()
-        .map(|v| format!("'{v}'"))
-        .collect::<Vec<_>>()
-        .join(" or ");
+    let quoted: Vec<String> = expected.iter().map(|v| format!("'{v}'")).collect();
+    let expected_str = if quoted.len() <= 1 {
+        quoted.join("")
+    } else {
+        format!(
+            "{}, or {}",
+            quoted[..quoted.len() - 1].join(", "),
+            quoted[quoted.len() - 1]
+        )
+    };
     serde_json::json!({
         "type": "enum",
         "loc": ["query", loc_name],
