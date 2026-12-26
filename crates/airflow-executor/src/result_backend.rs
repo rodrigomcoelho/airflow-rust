@@ -21,8 +21,7 @@ pub enum ResultBackend {
 impl ResultBackend {
     /// `[celery] result_backend`, else `db+[database] sql_alchemy_conn`.
     pub fn from_config() -> Self {
-        let metadata = airflow_config::get("database", "sql_alchemy_conn")
-            .unwrap_or_else(airflow_db::database_url);
+        let metadata = airflow_db::configured_dsn();
         Self::parse(
             airflow_config::get("celery", "result_backend").as_deref(),
             &metadata,
