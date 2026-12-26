@@ -106,7 +106,19 @@ async fn log_file(State(state): State<Arc<Logs>>, request: Request) -> Response 
         return StatusCode::FORBIDDEN.into_response();
     }
     match read(&state.base, &relative).await {
-        Some(body) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response(),
+        // The API server drops a served log without `Content-Length`
+        // (`file_task_handler.py:_read_from_logs_server`).
+        Some((length, body)) => (
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "text/plain; charset=utf-8".to_string(),
+                ),
+                (header::CONTENT_LENGTH, length.to_string()),
+            ],
+            body,
+        )
+            .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -159,7 +171,7 @@ fn authorized(state: &Logs, request: &Request) -> Result<Claims, &'static str> {
 
 /// `FileTaskHandler._read_from_local` through StaticFiles: a path inside the base folder only.
 /// The file is streamed: a trigger log can be long and must not be loaded whole per request.
-async fn read(base: &Path, relative: &str) -> Option<axum::body::Body> {
+async fn read(base: &Path, relative: &str) -> Option<(u64, axum::body::Body)> {
     let path = Path::new(relative);
     let mut clean = PathBuf::new();
     for component in path.components() {
@@ -175,15 +187,18 @@ async fn read(base: &Path, relative: &str) -> Option<axum::body::Body> {
         return None;
     }
     let file = tokio::fs::File::open(full).await.ok()?;
-    Some(axum::body::Body::from_stream(FileChunks {
-        file,
+    let length = file.metadata().await.ok()?.len();
+    let body = axum::body::Body::from_stream(FileChunks {
+        // Never more than the announced length: the trigger may still be writing.
+        file: tokio::io::AsyncReadExt::take(file, length),
         buffer: vec![0; 64 * 1024].into_boxed_slice(),
-    }))
+    });
+    Some((length, body))
 }
 
 /// The file read in chunks, one chunk per poll.
 struct FileChunks {
-    file: tokio::fs::File,
+    file: tokio::io::Take<tokio::fs::File>,
     buffer: Box<[u8]>,
 }
 
@@ -340,8 +355,8 @@ mod tests {
     }
 
     /// The streamed body, collected: the test compares bytes, the server sends chunks.
-    async fn body(read: Option<axum::body::Body>) -> Option<Vec<u8>> {
-        let body = read?;
+    async fn body(read: Option<(u64, axum::body::Body)>) -> Option<Vec<u8>> {
+        let (_, body) = read?;
         axum::body::to_bytes(body, usize::MAX)
             .await
             .ok()
@@ -366,6 +381,20 @@ mod tests {
         assert!(body(read(&dir, "../x").await).await.is_none());
         assert!(body(read(&dir, "/etc/passwd").await).await.is_none());
         assert!(body(read(&dir, "dag_id=d").await).await.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reference client reads the body only when `Content-Length` is above zero.
+    #[tokio::test]
+    async fn a_served_log_announces_its_length() {
+        let dir = std::env::temp_dir().join(format!("aft-length-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("dag_id=d")).expect("folders");
+        std::fs::write(dir.join("dag_id=d/x.log"), b"line\n").expect("file");
+        let mut request = request(&token(Some("dag_id=d/x.log"), AUDIENCE, now()));
+        *request.uri_mut() = "/log/dag_id=d/x.log".parse().expect("uri");
+        let response = log_file(State(Arc::new(state(&dir))), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "5");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

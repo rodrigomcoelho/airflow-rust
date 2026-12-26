@@ -417,10 +417,14 @@ impl Triggerer {
 
     pub async fn run(&self) -> Result<(), TriggererError> {
         let log_server = crate::serve_logs::serve(self.config.skip_serve_logs).await;
+        // One listener for the whole loop: a new one per pass misses a signal that arrives
+        // during `run_once`.
+        let stop = shutdown();
+        tokio::pin!(stop);
         loop {
             self.run_once().await?;
             tokio::select! {
-                _ = shutdown() => break,
+                _ = &mut stop => break,
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {}
             }
         }
