@@ -2793,10 +2793,13 @@ for line in sys.stdin:
 "#,
         )
         .expect("write fake hook");
-        std::env::set_var(
-            "RUST_TI_MUTATION_CHILD",
-            format!("python3 {}", script.display()),
-        );
+        // SAFETY: this ignored test runs in isolation and no other thread reads this var.
+        unsafe {
+            std::env::set_var(
+                "RUST_TI_MUTATION_CHILD",
+                format!("python3 {}", script.display()),
+            );
+        }
         airflow_dags::ti_mutation::initialize()
             .await
             .expect("initialize fake hook");
