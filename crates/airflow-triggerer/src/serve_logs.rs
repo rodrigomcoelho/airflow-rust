@@ -90,7 +90,7 @@ async fn log_file(State(state): State<Arc<Logs>>, request: Request) -> Response 
     let Some(encoded) = uri.strip_prefix("/log/") else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let relative = airflow_dags::query::percent_decode(encoded);
+    let relative = airflow_dags::query::percent_decode_path(encoded);
     let claims = match authorized(&state, &request) {
         Ok(claims) => claims,
         Err(reason) => {
@@ -127,14 +127,17 @@ fn authorized(state: &Logs, request: &Request) -> Result<Claims, &'static str> {
     validation.set_required_spec_claims(&["exp", "nbf", "iat"]);
     validation.leeway = state.leeway;
     validation.validate_nbf = true;
-    let claims = decode::<Claims>(
+    let claims = match decode::<Claims>(
         token,
-        &DecodingKey::from_secret(secret.as_bytes())
-            .map_err(|_| "invalid secret key")?,
+        &DecodingKey::from_secret(secret.as_bytes()).map_err(|_| "invalid secret key")?,
         &validation,
-    )
-    .map_err(|_| "invalid or expired token")?
-    .claims;
+    ) {
+        Ok(data) => data.claims,
+        Err(err) => {
+            eprintln!("airflow-triggerer: trigger log token decode error: {err}");
+            return Err("invalid or expired token");
+        }
+    };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
@@ -253,30 +256,88 @@ mod tests {
             .as_secs() as i64
     }
 
+    /// A token shaped exactly like Airflow 3.4.1's log-server JWT (same claims, same header,
+    /// a manual run_id whose `+00:00` is kept as `+` in a URL path) must be accepted.
+    #[test]
+    fn accepts_token_shaped_like_airflow_341() {
+        let secret = "DjJPjwBb0OEOO4ueMJD6cg==";
+        let logs = Logs {
+            base: PathBuf::from("/tmp"),
+            secret: Some(secret.to_string()),
+            leeway: 30,
+        };
+        let now = now();
+        let claims = json!({
+            "aud": "task-instance-logs",
+            "exp": now + 30,
+            "filename": "dag_id=d/run_id=manual__2026-01-01T00:00:00+00:00/task_id=t/attempt=1.log.trigger.1.log",
+            "iat": now,
+            "jti": "abc123",
+            "nbf": now,
+        });
+        let mut header = Header::new(Algorithm::HS512);
+        header.kid = Some("not-used".to_string());
+        header.typ = Some("JWT".to_string());
+        let token = jsonwebtoken::encode(
+            &header,
+            &claims,
+            &EncodingKey::from_secret(secret.as_bytes()).expect("key"),
+        )
+        .expect("token");
+        let req = Request::builder()
+            .uri("/log/x")
+            .header(header::AUTHORIZATION, token)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let claims = authorized(&logs, &req).expect("3.4.1-shaped token must decode");
+        assert_eq!(
+            claims.filename.as_deref(),
+            Some("dag_id=d/run_id=manual__2026-01-01T00:00:00+00:00/task_id=t/attempt=1.log.trigger.1.log")
+        );
+    }
+
+    /// A manual run_id contains `+00:00` in the path. URL path decoding must keep `+` as `+`
+    /// (space is `%20` in paths); the query decoder would turn it into a space and reject the
+    /// token because the filename claim would no longer match.
+    #[test]
+    fn manual_run_id_plus_is_not_decoded_as_space() {
+        let encoded = "dag_id=d/run_id=manual__2026-01-01T00:00:00+00:00/task_id=t/attempt=1.log.trigger.1.log";
+        let decoded = airflow_dags::query::percent_decode_path(encoded);
+        assert_eq!(
+            decoded,
+            "dag_id=d/run_id=manual__2026-01-01T00:00:00+00:00/task_id=t/attempt=1.log.trigger.1.log"
+        );
+        // The query decoder would turn '+' into a space (wrong for paths).
+        assert_eq!(
+            airflow_dags::query::percent_decode(encoded),
+            "dag_id=d/run_id=manual__2026-01-01T00:00:00 00:00/task_id=t/attempt=1.log.trigger.1.log"
+        );
+    }
+
     #[test]
     fn only_a_valid_token_for_the_log_audience_is_accepted() {
         let logs = state(Path::new("/tmp"));
         let good = token(Some("dag_id=d/x.log"), AUDIENCE, now());
-        assert!(authorized(&logs, &request(&good)).is_some());
+        assert!(authorized(&logs, &request(&good)).is_ok());
         // The wrong audience, an expired token and one issued in the future are refused.
         let wrong = token(Some("dag_id=d/x.log"), "other", now());
-        assert!(authorized(&logs, &request(&wrong)).is_none());
+        assert!(authorized(&logs, &request(&wrong)).is_err());
         let expired = token(Some("x"), AUDIENCE, now() - 3600);
-        assert!(authorized(&logs, &request(&expired)).is_none());
+        assert!(authorized(&logs, &request(&expired)).is_err());
         let future = token(Some("x"), AUDIENCE, now() + 3600);
-        assert!(authorized(&logs, &request(&future)).is_none());
+        assert!(authorized(&logs, &request(&future)).is_err());
         // No secret configured: the reference signs with a random key, nothing validates.
         let keyless = Logs {
             secret: None,
             ..state(Path::new("/tmp"))
         };
-        assert!(authorized(&keyless, &request(&good)).is_none());
+        assert!(authorized(&keyless, &request(&good)).is_err());
         // A missing header is refused.
         let bare = Request::builder()
             .uri("/log/x")
             .body(axum::body::Body::empty())
             .expect("request");
-        assert!(authorized(&logs, &bare).is_none());
+        assert!(authorized(&logs, &bare).is_err());
     }
 
     /// The streamed body, collected: the test compares bytes, the server sends chunks.
