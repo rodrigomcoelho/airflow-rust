@@ -4,13 +4,13 @@
 //! → key_cmd → secrets → defaults), `parser.py:1189-1304` (each step),
 //! `airflow-core/src/airflow/__main__.py:54-60` (`config list` also writes the cfg when missing).
 //!
-//! `key_cmd`, secrets backends and `%` interpolation are not ported yet: the reference stack
-//! configures none of them, and no recorded case reaches them.
+//! `_cmd` is read for sensitive options only; secrets backends and `%` interpolation are not
+//! ported: a `_secret` option is refused.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use base64::Engine;
 use chrono::Utc;
@@ -121,8 +121,9 @@ pub fn config_file() -> Option<PathBuf> {
 pub fn seed_default_config() -> io::Result<()> {
     let path = config_path();
     let home = airflow_home();
-    let fernet_configured =
-        std::env::var("AIRFLOW__CORE__FERNET_KEY").is_ok_and(|value| !value.is_empty());
+    let fernet_configured = ["AIRFLOW__CORE__FERNET_KEY", "AIRFLOW__CORE__FERNET_KEY_CMD"]
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()));
     write_default_config(&path, &home, fernet_configured)
 }
 
@@ -277,27 +278,111 @@ fn expand(value: &str) -> String {
     expand_with(value, &airflow_home())
 }
 
+/// `sensitive_config_values` of 3.4.1: the only options whose `_cmd`/`_secret` variants are read.
+const SENSITIVE: [(&str, &str); 20] = [
+    ("api", "secret_key"),
+    ("api_auth", "jwt_secret"),
+    ("celery", "broker_url"),
+    ("celery", "flower_basic_auth"),
+    ("celery", "result_backend"),
+    ("celery_broker_transport_options", "sentinel_kwargs"),
+    ("celery_result_backend_transport_options", "sentinel_kwargs"),
+    ("core", "asset_manager_kwargs"),
+    ("core", "fernet_key"),
+    ("core", "sql_alchemy_conn"),
+    ("database", "sql_alchemy_conn"),
+    ("database", "sql_alchemy_conn_async"),
+    ("database", "sql_alchemy_engine_args"),
+    ("logging", "remote_task_handler_kwargs"),
+    ("opensearch", "password"),
+    ("opensearch", "username"),
+    ("secrets", "backend_kwargs"),
+    ("sentry", "sentry_dsn"),
+    ("webserver", "secret_key"),
+    ("workers", "secrets_backend_kwargs"),
+];
+
+/// The pre-3.0 section of a sensitive option that moved.
+fn old_section(section: &str, key: &str) -> Option<&'static str> {
+    match (section, key) {
+        ("database", "sql_alchemy_conn") => Some("core"),
+        ("api", "secret_key") => Some("webserver"),
+        _ => None,
+    }
+}
+
 /// Value of `[section] key`, or `None` when the option is unknown.
 ///
-/// Order: env → `airflow.cfg` → defaults. `key_cmd` and secrets backends come after the file and
-/// are not implemented (nothing in the reference stack configures them).
+/// Order: env → `airflow.cfg` → defaults; sensitive options also read `_cmd`/`_secret` (see
+/// [`sensitive`]).
+///
+/// # Panics
+/// When the `_cmd`/`_secret` of a sensitive option cannot be resolved. The reference raises too,
+/// and any fallback would use another key or database than the one configured.
 pub fn get(section: &str, key: &str) -> Option<String> {
     let section = section.to_lowercase();
     let key = key.to_lowercase();
     let section = section.as_str();
     let key = key.as_str();
-    if let Ok(value) = std::env::var(env_name(section, key)) {
-        return Some(value);
-    }
-    if let Some(value) = file_value(section, key) {
-        return Some(value);
+    let configured = if SENSITIVE.contains(&(section, key)) {
+        lookup(section, key).unwrap_or_else(|err| panic!("{err}"))
+    } else {
+        std::env::var(env_name(section, key))
+            .ok()
+            .or_else(|| file_value(section, key))
+    };
+    if configured.is_some() {
+        return configured;
     }
     let option = defaults().get(section)?.get(key)?;
     match option.get("default") {
+        // Template placeholders of options the reference leaves empty by default.
+        Some(serde_json::Value::String(text))
+            if text == "{FERNET_KEY}" || text == "{JWT_SECRET_KEY}" =>
+        {
+            Some(String::new())
+        }
         Some(serde_json::Value::String(text)) => Some(expand(text)),
         Some(serde_json::Value::Null) | None => Some(String::new()),
         Some(other) => Some(other.to_string()),
     }
+}
+
+/// The configured value of a sensitive option, `None` when only the default applies.
+///
+/// Order (`airflow_shared/configuration/parser.py:305-330`): environment value, environment
+/// `_cmd`, environment `_secret`, `airflow.cfg` value, `airflow.cfg` `_cmd`, `airflow.cfg`
+/// `_secret`; each step tries the option's old name after the new one.
+fn lookup(section: &str, key: &str) -> Result<Option<String>, String> {
+    let names = || std::iter::once(section).chain(old_section(section, key));
+    let cmd_key = format!("{key}_cmd");
+    let secret_key = format!("{key}_secret");
+    let env = |section: &str, name: &str| std::env::var(env_name(section, name)).ok();
+    for section in names() {
+        if let Some(value) = env(section, key) {
+            return Ok(Some(value));
+        }
+        if let Some(command) = env(section, &cmd_key) {
+            return command_value(section, &cmd_key, &command).map(Some);
+        }
+        if env(section, &secret_key).is_some() {
+            return Err(no_secrets_backend(section, &secret_key));
+        }
+    }
+    if let Some(value) = names().find_map(|section| file_value(section, key)) {
+        return Ok(Some(value));
+    }
+    for section in names() {
+        if let Some(command) = file_value(section, &cmd_key) {
+            return command_value(section, &cmd_key, &command).map(Some);
+        }
+    }
+    for section in names() {
+        if file_value(section, &secret_key).is_some() {
+            return Err(no_secrets_backend(section, &secret_key));
+        }
+    }
+    Ok(None)
 }
 
 /// A value from `airflow.cfg` only: no environment, no defaults.
@@ -368,49 +453,13 @@ pub fn celery_broker_url(override_var: &str, fallback: &str) -> Result<String, S
     Ok(url)
 }
 
-/// A configuration value with Airflow's `_cmd` and `_secret` variants resolved, for sensitive
-/// options such as `[celery] broker_url`, `[database] sql_alchemy_conn` or `result_backend`.
-///
-/// Order (`airflow_shared/configuration/parser.py:305-330`): environment value, environment
-/// `_cmd`, environment `_secret`, `airflow.cfg` value, `airflow.cfg` `_cmd`, `airflow.cfg`
-/// `_secret`. The caller applies its own default. A `_cmd` that fails and a `_secret` that cannot
-/// be resolved are errors: the reference raises and the service stops.
+/// A sensitive option with `_cmd`/`_secret` resolved, trimmed, for callers that apply their own
+/// default and report the error. A `_cmd` that fails and a `_secret` that cannot be resolved are
+/// errors: the reference raises and the service stops.
 pub fn sensitive(section: &str, key: &str) -> Result<Option<String>, String> {
-    let section = section.to_lowercase();
-    let key = key.to_lowercase();
-    let section = section.as_str();
-    let key = key.as_str();
-    let non_empty = |value: String| {
-        let value = value.trim().to_string();
-        (!value.is_empty()).then_some(value)
-    };
-    let cmd_key = format!("{key}_cmd");
-    let secret_key = format!("{key}_secret");
-    let env = |name: &str| {
-        std::env::var(env_name(section, name))
-            .ok()
-            .and_then(non_empty)
-    };
-    let file = |name: &str| file_value(section, name).and_then(non_empty);
-    if let Some(value) = env(key) {
-        return Ok(Some(value));
-    }
-    if let Some(command) = env(&cmd_key) {
-        return command_value(section, &cmd_key, &command).map(Some);
-    }
-    if env(&secret_key).is_some() {
-        return Err(no_secrets_backend(section, &secret_key));
-    }
-    if let Some(value) = file(key) {
-        return Ok(Some(value));
-    }
-    if let Some(command) = file(&cmd_key) {
-        return command_value(section, &cmd_key, &command).map(Some);
-    }
-    if file(&secret_key).is_some() {
-        return Err(no_secrets_backend(section, &secret_key));
-    }
-    Ok(None)
+    Ok(lookup(&section.to_lowercase(), &key.to_lowercase())?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty()))
 }
 
 fn no_secrets_backend(section: &str, key: &str) -> String {
@@ -418,7 +467,13 @@ fn no_secrets_backend(section: &str, key: &str) -> String {
 }
 
 /// `_get_cmd_option`: `shlex.split` and run the words directly (no shell), stdout is the value.
+/// A successful result is kept for the process: keys are read once per decrypted row.
 fn command_value(section: &str, key: &str, command: &str) -> Result<String, String> {
+    static CACHE: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let cache = || CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(value) = cache().get(command) {
+        return Ok(value.clone());
+    }
     let words =
         shlex_split(command).map_err(|err| format!("cannot parse [{section}] {key}: {err}"))?;
     let Some((program, args)) = words.split_first() else {
@@ -436,6 +491,7 @@ fn command_value(section: &str, key: &str, command: &str) -> Result<String, Stri
     if value.is_empty() {
         return Err(format!("[{section}] {key} printed an empty value"));
     }
+    cache().insert(command.to_string(), value.clone());
     Ok(value)
 }
 

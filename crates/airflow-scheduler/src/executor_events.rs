@@ -33,8 +33,7 @@ impl ResultSource {
     /// Resolves the backend and returns the one startup line to print.
     pub fn from_config() -> (Self, String) {
         let backend = ResultBackend::from_config();
-        let metadata = airflow_config::get("database", "sql_alchemy_conn")
-            .unwrap_or_else(airflow_db::database_url);
+        let metadata = airflow_db::configured_dsn();
         match &backend {
             ResultBackend::Database(dsn) => {
                 if airflow_db::port::normalize_dsn(dsn)
