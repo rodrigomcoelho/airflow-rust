@@ -28,7 +28,7 @@ expect() {
 # First attempt: both build jobs and their artifacts are new.
 started=2026-12-08T15:36:02Z
 jobs='Build the UI bundle|2026-12-08T15:36:10Z
-Build the server binaries (linux/amd64)|2026-12-08T15:36:12Z'
+Build the server binaries (amd64)|2026-12-08T15:36:12Z'
 artifacts='101|2026-12-08T15:45:00Z|build-ui
 102|2026-12-08T15:50:00Z|build-server-amd64'
 expect "first attempt" "" 101 102
@@ -36,7 +36,7 @@ expect "first attempt" "" 101 102
 # Attempt 2 with both build jobs rerun: the new copies win over the kept ones.
 started=2026-12-08T16:00:00Z
 jobs='Build the UI bundle|2026-12-08T16:00:10Z
-Build the server binaries (linux/amd64)|2026-12-08T16:00:12Z'
+Build the server binaries (amd64)|2026-12-08T16:00:12Z'
 artifacts='101|2026-12-08T15:45:00Z|build-ui
 102|2026-12-08T15:50:00Z|build-server-amd64
 201|2026-12-08T16:10:00Z|build-ui
@@ -46,7 +46,7 @@ expect "all rebuilt" "" 201 202
 # Attempt 2 with only the UI job rerun: the server artifact of attempt 1 is still the one.
 started=2026-12-08T16:00:00Z
 jobs='Build the UI bundle|2026-12-08T16:00:10Z
-Build the server binaries (linux/amd64)|2026-12-08T15:36:12Z'
+Build the server binaries (amd64)|2026-12-08T15:36:12Z'
 artifacts='101|2026-12-08T15:45:00Z|build-ui
 102|2026-12-08T15:50:00Z|build-server-amd64
 201|2026-12-08T16:10:00Z|build-ui'
@@ -54,7 +54,7 @@ expect "only UI rebuilt" "" 201 102
 
 # Attempt 2 with only the server job rerun; the kept UI job is not even listed.
 started=2026-12-08T16:00:00Z
-jobs='Build the server binaries (linux/amd64)|2026-12-08T16:00:12Z'
+jobs='Build the server binaries (amd64)|2026-12-08T16:00:12Z'
 artifacts='101|2026-12-08T15:45:00Z|build-ui
 102|2026-12-08T15:50:00Z|build-server-amd64
 202|2026-12-08T16:15:00Z|build-server-amd64'
