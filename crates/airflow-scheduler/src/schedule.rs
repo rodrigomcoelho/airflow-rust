@@ -568,6 +568,122 @@ struct ReadyOutcome {
     leaf_states: Vec<Option<String>>,
 }
 
+fn parse_max_task_retry_delay(value: Option<String>) -> Result<f64, SchedulerError> {
+    match value {
+        None => Ok(airflow_dags::task_settings::DEFAULT_MAX_TASK_RETRY_DELAY),
+        Some(value) => {
+            let trimmed = value.trim();
+            trimmed.parse::<i64>().map(|v| v as f64).map_err(|_| {
+                SchedulerError::Config(format!(
+                    "[core] max_task_retry_delay is not an integer: {trimmed:?}"
+                ))
+            })
+        }
+    }
+}
+
+/// Previous-attempt info needed to compute `retry_at` for a newly up-for-retry TI.
+struct RetryBase {
+    try_number: i32,
+    end_date: Option<DateTime<Utc>>,
+    retry_delay_override: Option<f64>,
+    prev_end_date: Option<DateTime<Utc>>,
+}
+
+async fn compute_retry_deadlines(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    ids: &HashMap<(String, i32), TiRow>,
+    facts: &crate::state::DagFacts,
+) -> Result<HashMap<String, DateTime<Utc>>, SchedulerError> {
+    let now = Utc::now();
+    let candidates: Vec<String> = ids
+        .iter()
+        .filter(|((task_id, _), (_, state, retry_at))| {
+            retry_at.is_none()
+                && state.as_deref() == Some("up_for_retry")
+                && airflow_readiness::is_scheduleable(state.as_deref())
+                && facts.tasks.contains_key(task_id)
+        })
+        .map(|(_, (id, _, _))| id.clone())
+        .collect();
+    if candidates.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let logical_date: Option<DateTime<Utc>> =
+        sqlx::query_scalar("select logical_date from dag_run where dag_id = $1 and run_id = $2")
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .flatten();
+
+    let rows = sqlx::query(
+        r#"
+        select cur.id::text as id,
+               cur.try_number,
+               cur.end_date,
+               cur.retry_delay_override,
+               prev.end_date as prev_end_date
+          from task_instance cur
+          left join task_instance prev
+            on prev.dag_id = cur.dag_id and prev.run_id = cur.run_id
+           and prev.task_id = cur.task_id and prev.region_id = cur.region_id
+           and prev.region_index = cur.region_index
+           and prev.try_number = cur.try_number - 1
+         where cur.id = any($1::uuid[])
+        "#,
+    )
+    .bind(&candidates)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut bases: HashMap<String, RetryBase> = HashMap::new();
+    for row in &rows {
+        bases.insert(
+            row.get("id"),
+            RetryBase {
+                try_number: row.get("try_number"),
+                end_date: row.get("end_date"),
+                retry_delay_override: row.get("retry_delay_override"),
+                prev_end_date: row.get("prev_end_date"),
+            },
+        );
+    }
+
+    let max_task_retry_delay =
+        parse_max_task_retry_delay(airflow_config::get("core", "max_task_retry_delay"))?;
+
+    let mut out = HashMap::new();
+    for ((task_id, _), (id, state, retry_at)) in ids {
+        if retry_at.is_some() || state.as_deref() != Some("up_for_retry") {
+            continue;
+        }
+        let Some(task) = facts.tasks.get(task_id) else {
+            continue;
+        };
+        let Some(base) = bases.get(id.as_str()) else {
+            continue;
+        };
+        let failed_end_date = base.prev_end_date.or(base.end_date).or(Some(now));
+        let deadline = airflow_dags::task_settings::retry_deadline(
+            dag_id,
+            task_id,
+            logical_date,
+            base.try_number - 1,
+            failed_end_date,
+            task.retry_delay_secs,
+            task.retry_exponential_backoff,
+            task.max_retry_delay,
+            base.retry_delay_override,
+            max_task_retry_delay,
+        );
+        out.insert(id.clone(), deadline);
+    }
+    Ok(out)
+}
 impl Scheduler {
     /// The parsed facts of a Dag version: from the bounded cache when the stored version and
     /// hash match, otherwise read once and cached. Only [`DagFacts`] is kept, never the raw
@@ -1046,6 +1162,7 @@ impl Scheduler {
         let group_skips = group_skip_decisions(facts, &by_task, &skip);
 
         let now = Utc::now();
+        let retry_deadlines = compute_retry_deadlines(tx, dag_id, run_id, &ids, facts).await?;
         for ((task_id, region), (id, old_state, retry_at)) in &ids {
             let Some(task) = facts.tasks.get(task_id) else {
                 continue;
@@ -1057,17 +1174,9 @@ impl Scheduler {
             let mut retry_at = *retry_at;
             let mut retry_pending = false;
             if scheduleable && old_state.as_deref() == Some("up_for_retry") {
-                if retry_at.is_none() {
-                    let base: Option<DateTime<Utc>> = sqlx::query_scalar(
-                        "select end_date from task_instance where id = $1::uuid",
-                    )
-                    .bind(id)
-                    .fetch_one(&mut **tx)
-                    .await?;
-                    let deadline = base.unwrap_or(now)
-                        + chrono::Duration::microseconds(
-                            (task.retry_delay_secs * 1_000_000.0) as i64,
-                        );
+                if retry_at.is_none()
+                    && let Some(deadline) = retry_deadlines.get(id.as_str()).copied()
+                {
                     sqlx::query(
                         "update task_instance set retry_at = $2, updated_at = now() \
                          where id = $1::uuid and retry_at is null and state = 'up_for_retry'",
@@ -1266,8 +1375,9 @@ impl Scheduler {
     }
 
     /// `schedule_tis`: apply the ready actions with state-checked writes, short-circuiting
-    /// trivial `EmptyOperator`s to success and keeping `start_from_trigger` tasks queued with a
-    /// warning instead of deferring them.
+    /// trivial `EmptyOperator`s to success and deferring a `start_from_trigger` task (its trigger
+    /// row is created here, `start_from_trigger.rs`) instead of queueing it to a worker. A task
+    /// with no start trigger args falls through to normal scheduling, as in 3.4.1.
     async fn schedule_tis(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -1276,6 +1386,8 @@ impl Scheduler {
         ready: &ReadyOutcome,
     ) -> Result<usize, SchedulerError> {
         let mut count = 0;
+        // The team is a property of the Dag's bundle: read it once per Dag, not once per TI.
+        let mut team: Option<Option<String>> = None;
         for item in &ready.ready {
             let task = facts.tasks.get(&item.task_id);
             if item.action == ReadyAction::Schedule
@@ -1283,8 +1395,32 @@ impl Scheduler {
                 && task.start_from_trigger
                 && !task.runs_inline()
             {
-                self.warn_unsupported(tx, dag_id, &item.task_id, "start_from_trigger")
-                    .await?;
+                if team.is_none() {
+                    team = Some(crate::start_from_trigger::dag_team(tx, dag_id).await?);
+                }
+                match crate::start_from_trigger::defer(
+                    tx,
+                    &item.id,
+                    item.old_state.as_deref(),
+                    team.as_ref().and_then(Option::as_deref),
+                    task,
+                )
+                .await?
+                {
+                    // Deferred: the triggerer starts it. Superseded: the row changed, so the
+                    // stale ready item is not scheduled either.
+                    crate::start_from_trigger::Outcome::Deferred
+                    | crate::start_from_trigger::Outcome::Superseded => continue,
+                    crate::start_from_trigger::Outcome::Unreadable => {
+                        let err = task.start_trigger_args_error.as_deref().unwrap_or_default();
+                        self.warn_invalid_start_trigger_args(tx, dag_id, &item.task_id, err)
+                            .await?;
+                        continue;
+                    }
+                    // No start_trigger_args: schedule it like a normal task (3.4.1 defer_task
+                    // returns False, so schedule_tis queues it).
+                    crate::start_from_trigger::Outcome::NoArgs => {}
+                }
             }
             count += write_ready(tx, item, task).await? as usize;
         }
@@ -1526,6 +1662,36 @@ impl Scheduler {
                  queued to a worker instead. See docs/FUNCTIONAL_GAPS_SCHEDULER.md#{feature}"
             )
         };
+        sqlx::query(
+            r#"
+            insert into dag_warning (dag_id, warning_type, message, timestamp)
+            values ($1, $2, $3, now())
+            on conflict (dag_id, warning_type) do update
+               set message = excluded.message, timestamp = excluded.timestamp
+             where dag_warning.message is distinct from excluded.message
+            "#,
+        )
+        .bind(dag_id)
+        .bind(WARNING_TYPE)
+        .bind(message)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    /// A start-from-trigger task whose args are present but unreadable: warn and do not start it.
+    async fn warn_invalid_start_trigger_args(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+        task_id: &str,
+        err: &str,
+    ) -> Result<(), SchedulerError> {
+        let message = format!(
+            "Rust scheduler: start_from_trigger args could not be read (task {task_id}); \
+             the task was not started: {err}. See \
+             docs/FUNCTIONAL_GAPS_SCHEDULER.md#start_from_trigger"
+        );
         sqlx::query(
             r#"
             insert into dag_warning (dag_id, warning_type, message, timestamp)
@@ -2246,7 +2412,7 @@ mod tests {
             pool,
             job_id: 0,
             config: SchedulerConfig {
-                redis_url: String::new(),
+                redis_url: None,
                 heartbeat_secs: 1.0,
                 idle_sleep_secs: 0.1,
                 parallel_slots: 1,
@@ -2273,6 +2439,7 @@ mod tests {
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
+            local_executor: None,
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };
@@ -2424,7 +2591,7 @@ mod tests {
             pool,
             job_id: 0,
             config: SchedulerConfig {
-                redis_url: String::new(),
+                redis_url: None,
                 heartbeat_secs: 1.0,
                 idle_sleep_secs: 0.1,
                 parallel_slots: 1,
@@ -2451,6 +2618,7 @@ mod tests {
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
+            local_executor: None,
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };
@@ -2481,6 +2649,23 @@ mod tests {
             );
         }
         tx.rollback().await.expect("rollback");
+    }
+
+    #[test]
+    fn max_task_retry_delay_must_be_integer() {
+        assert_eq!(
+            parse_max_task_retry_delay(None).unwrap(),
+            airflow_dags::task_settings::DEFAULT_MAX_TASK_RETRY_DELAY
+        );
+        assert_eq!(
+            parse_max_task_retry_delay(Some("120".into())).unwrap(),
+            120.0
+        );
+        let err = parse_max_task_retry_delay(Some("nan".into())).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("[core] max_task_retry_delay is not an integer")
+        );
     }
 
     /// 100k earlier task instances: the prior-TI read is one `exists` per task (index-backed),

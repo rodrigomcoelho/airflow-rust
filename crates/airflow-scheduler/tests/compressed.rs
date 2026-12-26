@@ -214,7 +214,7 @@ async fn scheduler_skips_unreadable_serialized_dag() {
     .await;
 
     let mut config = SchedulerConfig::from_config().unwrap();
-    config.redis_url = String::new();
+    config.redis_url = None;
     let scheduler = Scheduler::start(config).await.expect("scheduler start");
     scheduler.run_once().await.expect("scheduler loop");
     let _ = scheduler.complete().await;

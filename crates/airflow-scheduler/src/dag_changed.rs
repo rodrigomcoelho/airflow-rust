@@ -175,7 +175,7 @@ mod tests {
         .expect("seed");
 
         let mut config = SchedulerConfig::from_config().unwrap();
-        config.redis_url = String::new();
+        config.redis_url = None;
         let scheduler = Scheduler {
             pool,
             job_id: 0,
@@ -193,6 +193,7 @@ mod tests {
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
+            local_executor: None,
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };

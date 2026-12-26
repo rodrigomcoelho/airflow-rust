@@ -156,7 +156,7 @@ pub async fn queue(pool: &PgPool, dag_id: &str, asset_id: i32, event_id: i32) {
 
 pub fn config() -> SchedulerConfig {
     SchedulerConfig {
-        redis_url: String::new(),
+        redis_url: None,
         heartbeat_secs: 1.0,
         idle_sleep_secs: 0.1,
         parallel_slots: 0,

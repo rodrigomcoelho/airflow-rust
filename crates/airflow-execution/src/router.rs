@@ -21,7 +21,8 @@ use axum::extract::{DefaultBodyLimit, Extension, MatchedPath, Path, Query, Reque
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, put};
+use axum::routing::{delete, get, patch, post, put};
+use sqlx::Row;
 
 /// `bundle.versions[0].value` in Airflow 3.4.1 (`execution_api/versions/__init__.py:73-121`).
 pub(crate) const HEAD_VERSION: &str = "2026-12-01";
@@ -110,6 +111,10 @@ enum SelfScope {
     None,
     /// `ti:self`, checked against `{id}` (the reference's `{task_instance_id}`).
     TaskInstance,
+    /// `cb:self`, checked against `{callback_id}`.
+    Callback,
+    /// `ct:self`, checked against `{connection_test_id}`.
+    ConnectionTest,
 }
 
 /// What `require_auth` does about a mutation's attempt, per route (`security.py:261-278`).
@@ -155,12 +160,24 @@ fn policy(path: &str, method: &axum::http::Method) -> RoutePolicy {
     if path == "/execution/task-instances/{id}/run" {
         policy.token_types = TokenTypes::ExecutionOrWorkload;
     }
+    if path == "/execution/callbacks/{callback_id}/run" {
+        policy.token_types = TokenTypes::Callback;
+    }
+    if path.starts_with("/execution/connection-tests/") {
+        policy.token_types = TokenTypes::Workload;
+    }
     if path.starts_with("/execution/task-instances/{id}/")
         || path.starts_with("/execution/store/ti/{id}")
         || path.starts_with("/execution/hitlDetails/{id}")
         || path == "/execution/task-reschedules/{id}/start_date"
     {
         policy.self_scope = SelfScope::TaskInstance;
+    }
+    if path == "/execution/callbacks/{callback_id}/run" {
+        policy.self_scope = SelfScope::Callback;
+    }
+    if path.starts_with("/execution/connection-tests/{connection_test_id}") {
+        policy.self_scope = SelfScope::ConnectionTest;
     }
     if read {
         policy.liveness = Liveness::Read;
@@ -373,6 +390,22 @@ fn admit(
             "detail": "Token subject does not match task instance ID"
         })));
     }
+    if policy.self_scope == SelfScope::Callback
+        && let Some(id) = path_param(template, path, "callback_id")
+        && !same_id(subject, id)
+    {
+        return Err(forbidden(serde_json::json!({
+            "detail": "Token subject does not match callback ID"
+        })));
+    }
+    if policy.self_scope == SelfScope::ConnectionTest
+        && let Some(id) = path_param(template, path, "connection_test_id")
+        && !same_id(subject, id)
+    {
+        return Err(forbidden(serde_json::json!({
+            "detail": "Token subject does not match connection test ID"
+        })));
+    }
     Ok(())
 }
 
@@ -489,6 +522,26 @@ pub fn router(pool: &'static sqlx::PgPool, refresh: Option<Refresh>) -> Router {
             get(get_variable).put(put_variable).delete(delete_variable),
         )
         .route("/execution/connections/{*id}", get(get_connection))
+        .route(
+            "/execution/callbacks/{callback_id}/run",
+            patch(run_callback),
+        )
+        .route(
+            "/execution/connection-tests/{connection_test_id}/connection",
+            get(get_connection_test_connection),
+        )
+        .route(
+            "/execution/connection-tests/{connection_test_id}",
+            patch(patch_connection_test),
+        )
+        .route(
+            "/execution/dag-runs/{dag_id}/{run_id}/clear",
+            post(clear_dag_run),
+        )
+        .route(
+            "/execution/dag-runs/{dag_id}/previous",
+            get(get_previous_dag_run_compat),
+        )
         .layer(middleware::from_fn_with_state(
             app.clone(),
             crate::token_refresh::reissue,
@@ -1450,6 +1503,12 @@ struct PreviousDagRunQuery {
     state: Option<String>,
 }
 
+#[derive(serde::Deserialize, Default)]
+struct PreviousDagRunCompatQuery {
+    logical_date: Option<String>,
+    state: Option<String>,
+}
+
 async fn get_previous_dag_run(
     State(app): State<std::sync::Arc<App>>,
     Query(query): Query<PreviousDagRunQuery>,
@@ -2173,6 +2232,440 @@ async fn get_connection(
     }
 }
 
+async fn run_callback(
+    State(app): State<std::sync::Arc<App>>,
+    Path(callback_id): Path<String>,
+    Extension(claims): Extension<airflow_auth::Claims>,
+) -> Response {
+    let _ = claims;
+    match crate::callback::run(app.pool, app.refresh.as_ref(), &callback_id).await {
+        Ok(token) => {
+            let mut response = StatusCode::NO_CONTENT.into_response();
+            if let Ok(value) = token.parse() {
+                response.headers_mut().insert("Refreshed-API-Token", value);
+            }
+            response
+        }
+        Err(err) => execution_error(err),
+    }
+}
+
+async fn get_connection_test_connection(
+    State(app): State<std::sync::Arc<App>>,
+    Path(connection_test_id): Path<String>,
+    Extension(claims): Extension<airflow_auth::Claims>,
+) -> Response {
+    let _ = claims;
+    match crate::connection_tests::get_connection(app.pool, &connection_test_id).await {
+        Ok(data) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::to_string(&data).unwrap_or_default(),
+        )
+            .into_response(),
+        Err(err) => execution_error(err),
+    }
+}
+
+fn body_error(
+    type_: &str,
+    loc: &[&str],
+    msg: String,
+    input: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({"type": type_, "loc": loc, "msg": msg, "input": input})
+}
+
+fn body_error_ctx(
+    type_: &str,
+    loc: &[&str],
+    msg: String,
+    input: serde_json::Value,
+    ctx: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({"type": type_, "loc": loc, "msg": msg, "input": input, "ctx": ctx})
+}
+
+async fn patch_connection_test(
+    State(app): State<std::sync::Arc<App>>,
+    Path(connection_test_id): Path<String>,
+    Extension(claims): Extension<airflow_auth::Claims>,
+    body: Bytes,
+) -> Response {
+    let _ = claims;
+    let value: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            return validation_422(vec![body_error(
+                "json_invalid",
+                &["body"],
+                err.to_string(),
+                serde_json::Value::Null,
+            )]);
+        }
+    };
+    let obj = match value.as_object() {
+        Some(obj) => obj,
+        None => {
+            return validation_422(vec![body_error(
+                "model_attributes_type",
+                &["body"],
+                "Input should be a valid dictionary or object to extract fields from".to_string(),
+                value,
+            )]);
+        }
+    };
+
+    let mut errors = Vec::new();
+    for key in obj.keys() {
+        if key != "state" && key != "result_message" {
+            errors.push(body_error(
+                "extra_forbidden",
+                &["body", key],
+                "Extra inputs are not permitted".to_string(),
+                obj.get(key).cloned().unwrap_or(serde_json::Value::Null),
+            ));
+        }
+    }
+
+    let state = match obj.get("state") {
+        None => {
+            errors.push(serde_json::json!({
+                "type": "missing",
+                "loc": ["body", "state"],
+                "msg": "Field required",
+                "input": value.clone(),
+            }));
+            None
+        }
+        Some(v) => match v.as_str() {
+            Some(s) => Some(s.to_string()),
+            None => {
+                errors.push(body_error(
+                    "enum",
+                    &["body", "state"],
+                    "Input should be 'pending', 'queued', 'running', 'success' or 'failed'"
+                        .to_string(),
+                    v.clone(),
+                ));
+                None
+            }
+        },
+    };
+
+    let result_message = match obj.get("result_message") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => match v.as_str() {
+            Some(s) => Some(s.to_string()),
+            None => {
+                errors.push(body_error(
+                    "string_type",
+                    &["body", "result_message"],
+                    "Input should be a valid string".to_string(),
+                    v.clone(),
+                ));
+                None
+            }
+        },
+    };
+
+    if let Some(state_val) = &state {
+        let allowed = ["pending", "queued", "running", "success", "failed"];
+        let terminal = ["success", "failed"];
+        if !allowed.contains(&state_val.as_str()) {
+            errors.push(body_error_ctx(
+                "enum",
+                &["body", "state"],
+                "Input should be 'pending', 'queued', 'running', 'success' or 'failed'".to_string(),
+                serde_json::json!(state_val),
+                serde_json::json!({"expected": "'pending', 'queued', 'running', 'success' or 'failed'"}),
+            ));
+        } else if !terminal.contains(&state_val.as_str()) {
+            errors.push(body_error_ctx(
+                "value_error",
+                &["body", "state"],
+                format!(
+                    "Value error, Workers may only report terminal states (success/failed); got '{state_val}'"
+                ),
+                serde_json::json!(state_val),
+                serde_json::json!({"error": {}}),
+            ));
+        }
+    }
+
+    if let Some(msg) = &result_message {
+        let len = msg.chars().count();
+        if len > 2000 {
+            errors.push(body_error_ctx(
+                "string_too_long",
+                &["body", "result_message"],
+                "String should have at most 2000 characters".to_string(),
+                serde_json::json!(msg),
+                serde_json::json!({"max_length": 2000, "actual_length": len}),
+            ));
+        }
+    }
+
+    if !errors.is_empty() {
+        return validation_422(errors);
+    }
+
+    let state = state.expect("validated");
+    match crate::connection_tests::patch(
+        app.pool,
+        &connection_test_id,
+        &state,
+        result_message.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => execution_error(err),
+    }
+}
+
+async fn clear_dag_run(
+    State(app): State<std::sync::Arc<App>>,
+    Path((dag_id, run_id)): Path<(String, String)>,
+    Extension(claims): Extension<airflow_auth::Claims>,
+    body: Bytes,
+) -> Response {
+    let _ = claims;
+    // pre-checks: DagModel (not stale), import errors, run existence
+    let dag_row =
+        sqlx::query("select has_import_errors from dag where dag_id = $1 and not is_stale limit 1")
+            .bind(&dag_id)
+            .fetch_optional(app.pool)
+            .await;
+    match dag_row {
+        Ok(Some(row)) => {
+            let has_import_errors: bool = row.try_get("has_import_errors").unwrap_or(false);
+            if has_import_errors {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    {
+                        let msg = format!(
+                            "Dag with dag_id '{dag_id}' has import errors and cannot be triggered"
+                        );
+                        serde_json::json!({"detail": {"reason": "import_errors", "message": msg}})
+                            .to_string()
+                    },
+                )
+                    .into_response();
+            }
+        }
+        Ok(None) => {
+            let msg = format!("Dag with dag_id: '{dag_id}' not found");
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CONTENT_TYPE, "application/json")],
+                serde_json::json!({"detail": {"reason": "not_found", "message": msg}}).to_string(),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            eprintln!("airflow-execution: db error: {err}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONTENT_TYPE, "application/json")],
+                serde_json::json!({"detail": "Internal Server Error"}).to_string(),
+            )
+                .into_response();
+        }
+    }
+    // run existence
+    let run_exists = sqlx::query_scalar::<_, bool>(
+        "select exists(select 1 from dag_run where dag_id = $1 and run_id = $2)",
+    )
+    .bind(&dag_id)
+    .bind(&run_id)
+    .fetch_one(app.pool)
+    .await;
+    match run_exists {
+        Ok(true) => {}
+        Ok(false) => {
+            let msg = format!("Dag run with run_id: '{run_id}' not found");
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CONTENT_TYPE, "application/json")],
+                serde_json::json!({"detail": {"reason": "not_found", "message": msg}}).to_string(),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            eprintln!("airflow-execution: db error: {err}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"detail":"Internal Server Error"}"#.to_string(),
+            )
+                .into_response();
+        }
+    }
+    let _ = body;
+    let body_value = serde_json::json!({
+        "dry_run": false,
+        "dag_run_id": run_id,
+        "only_failed": false,
+        "only_running": false,
+        "reset_dag_runs": true,
+    });
+    let body_bytes = serde_json::to_vec(&body_value).unwrap_or_default();
+    // resolve_run_on_latest_version handled inside clear; pass through.
+    match airflow_dags::clear::clear(app.pool, &dag_id, &body_bytes, None).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => {
+            if err.status() == 501 {
+                eprintln!(
+                    "airflow-execution: clear shape not ported, proxied/501: {:?}",
+                    err
+                );
+            }
+            (
+                StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                [(header::CONTENT_TYPE, "application/json")],
+                err.body(),
+            )
+                .into_response()
+        }
+    }
+}
+
+fn validation_422(errors: Vec<serde_json::Value>) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::json!({"detail": errors}).to_string(),
+    )
+        .into_response()
+}
+
+fn query_missing(loc_name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "missing",
+        "loc": ["query", loc_name],
+        "msg": "Field required",
+        "input": null,
+    })
+}
+
+fn query_datetime_error(loc_name: &str, input: &str) -> serde_json::Value {
+    let error = if input.len() >= 4 && !input.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
+        "invalid character in year"
+    } else if input.len() < 10 {
+        "input is too short"
+    } else {
+        "invalid character in year"
+    };
+    serde_json::json!({
+        "type": "datetime_from_date_parsing",
+        "loc": ["query", loc_name],
+        "msg": format!("Input should be a valid datetime or date, {error}"),
+        "input": input,
+        "ctx": {"error": error},
+    })
+}
+
+fn query_enum_error(loc_name: &str, input: &str, expected: &[&str]) -> serde_json::Value {
+    let quoted: Vec<String> = expected.iter().map(|v| format!("'{v}'")).collect();
+    let expected_str = if quoted.len() <= 1 {
+        quoted.join("")
+    } else {
+        format!(
+            "{} or {}",
+            quoted[..quoted.len() - 1].join(", "),
+            quoted[quoted.len() - 1]
+        )
+    };
+    serde_json::json!({
+        "type": "enum",
+        "loc": ["query", loc_name],
+        "msg": format!("Input should be {expected_str}"),
+        "input": input,
+        "ctx": {"expected": expected_str},
+    })
+}
+
+fn parse_utc_datetime(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|v| v.with_timezone(&chrono::Utc))
+        .or_else(|| {
+            chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S")
+                .ok()
+                .map(|v| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(v, chrono::Utc))
+        })
+        .or_else(|| {
+            chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S")
+                .ok()
+                .map(|v| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(v, chrono::Utc))
+        })
+}
+
+async fn get_previous_dag_run_compat(
+    State(app): State<std::sync::Arc<App>>,
+    Path(dag_id): Path<String>,
+    Query(q): Query<PreviousDagRunCompatQuery>,
+    Extension(api_version): Extension<ApiVersion>,
+) -> Response {
+    // exists only from 2025-08-10 until 2026-04-06
+    let version = api_version.0;
+    let in_window = ("2025-08-10".."2026-04-06").contains(&version);
+    if !in_window {
+        // fall through to GET /{dag_id}/{run_id} with run_id "previous"
+        return match crate::runtime::dag_run(app.pool, &dag_id, "previous").await {
+            Ok(dag) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                dag.to_string(),
+            )
+                .into_response(),
+            Err(err) => execution_error(err),
+        };
+    }
+
+    let mut errors = Vec::new();
+    let parsed_ld = match &q.logical_date {
+        Some(v) => match parse_utc_datetime(v) {
+            Some(dt) => Some(dt),
+            None => {
+                errors.push(query_datetime_error("logical_date", v));
+                None
+            }
+        },
+        None => {
+            errors.push(query_missing("logical_date"));
+            None
+        }
+    };
+    if let Some(state) = &q.state {
+        let allowed = ["queued", "running", "success", "failed"];
+        if !allowed.contains(&state.as_str()) {
+            errors.push(query_enum_error("state", state, &allowed));
+        }
+    }
+    if !errors.is_empty() {
+        return validation_422(errors);
+    }
+    let parsed_ld = parsed_ld.expect("validated");
+    match crate::runtime::previous_dag_run(app.pool, &dag_id, parsed_ld, q.state.as_deref()).await {
+        Ok(Some(dag_run)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            dag_run.to_string(),
+        )
+            .into_response(),
+        Ok(None) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            "null",
+        )
+            .into_response(),
+        Err(err) => execution_error(err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2198,6 +2691,12 @@ mod tests {
     fn rejection(result: Result<(), AuthRejection>) -> (u16, String) {
         let rejection = result.expect_err("expected a refusal");
         (rejection.status.as_u16(), rejection.body)
+    }
+
+    #[test]
+    fn query_enum_error_has_no_oxford_comma() {
+        let error = query_enum_error("state", "x", &["a", "b", "c"]);
+        assert_eq!(error["msg"], "Input should be 'a', 'b' or 'c'");
     }
 
     #[test]
@@ -2615,6 +3114,41 @@ mod tests {
             ),
             (
                 "/execution/dags/{dag_id}",
+                Method::GET,
+                TokenTypes::Execution,
+                SelfScope::None,
+                Liveness::Read,
+            ),
+            (
+                "/execution/callbacks/{callback_id}/run",
+                Method::PATCH,
+                TokenTypes::Callback,
+                SelfScope::Callback,
+                Liveness::Automatic,
+            ),
+            (
+                "/execution/connection-tests/{connection_test_id}/connection",
+                Method::GET,
+                TokenTypes::Workload,
+                SelfScope::ConnectionTest,
+                Liveness::Read,
+            ),
+            (
+                "/execution/connection-tests/{connection_test_id}",
+                Method::PATCH,
+                TokenTypes::Workload,
+                SelfScope::ConnectionTest,
+                Liveness::Automatic,
+            ),
+            (
+                "/execution/dag-runs/{dag_id}/{run_id}/clear",
+                Method::POST,
+                TokenTypes::Execution,
+                SelfScope::None,
+                Liveness::Automatic,
+            ),
+            (
+                "/execution/dag-runs/{dag_id}/previous",
                 Method::GET,
                 TokenTypes::Execution,
                 SelfScope::None,
