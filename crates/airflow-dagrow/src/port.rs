@@ -19,6 +19,44 @@ const DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS: i64 = 0;
 /// `[operators] default_owner` (`config_templates/config.yml`).
 const DEFAULT_OWNER: &str = "airflow";
 
+/// A `[core]`/`[operators]` integer default, read at projection time so airflow.cfg applies.
+/// A value that is not an integer is an error naming the option: 3.4.1 raises
+/// `AirflowConfigException` from `conf.getint` instead of falling back to the default.
+fn configured_int(
+    section: &'static str,
+    key: &'static str,
+    fallback: i64,
+) -> Result<i64, ProjectError> {
+    match airflow_config::get(section, key) {
+        Some(value) => value
+            .trim()
+            .parse()
+            .map_err(|_| ProjectError::InvalidConfig(section, key)),
+        None => Ok(fallback),
+    }
+}
+
+/// Reads the `[core]` integer defaults once at service start, so a wrong value fails the service
+/// with its option name instead of being silently replaced by the built-in default.
+pub fn validate_config() -> Result<(), ProjectError> {
+    configured_int(
+        "core",
+        "max_active_tasks_per_dag",
+        DEFAULT_MAX_ACTIVE_TASKS_PER_DAG,
+    )?;
+    configured_int(
+        "core",
+        "max_active_runs_per_dag",
+        DEFAULT_MAX_ACTIVE_RUNS_PER_DAG,
+    )?;
+    configured_int(
+        "core",
+        "max_consecutive_failed_dag_runs_per_dag",
+        DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS,
+    )?;
+    Ok(())
+}
+
 /// Columns that are not a function of `serialized_dag.data`, or that need another table.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Gaps {
@@ -58,6 +96,9 @@ pub struct DagRow {
     pub timetable_partitioned: bool,
     pub timetable_periodic: bool,
     pub timetable_asset_gated: bool,
+    /// Not a `dag` column; the 3.4.1 gate for active-run counting (`_RunInfo.calculate`).
+    #[serde(skip)]
+    pub timetable_can_be_scheduled: bool,
     pub partition_mapper_info: Vec<PartitionMapperInfo>,
     pub asset_expression: Option<Value>,
     pub deadline: Option<Value>,
@@ -83,6 +124,8 @@ pub enum ProjectError {
     InvalidTimetable,
     /// An asset condition has an unknown `__type` or misses `name`/`uri`.
     InvalidAsset,
+    /// A `[core]` option is not an integer (`conf.getint` raises in 3.4.1).
+    InvalidConfig(&'static str, &'static str),
     /// Serialization of an already-built [`DagRow`] failed.
     Serialize,
 }
@@ -94,6 +137,9 @@ impl fmt::Display for ProjectError {
             Self::InvalidField(field) => write!(f, "invalid or missing `{field}`"),
             Self::InvalidTimetable => f.write_str("invalid timetable document"),
             Self::InvalidAsset => f.write_str("invalid asset condition"),
+            Self::InvalidConfig(section, key) => {
+                write!(f, "[{section}] {key} is not an integer")
+            }
             Self::Serialize => f.write_str("could not serialize the dag row"),
         }
     }
@@ -126,12 +172,32 @@ pub fn project(data: &Value) -> Result<DagRow, ProjectError> {
     let has_task_concurrency_limits = tasks.iter().any(task_has_concurrency_limits);
     let fail_fast = bool_or(dag, "fail_fast", false)?;
 
-    let max_active_tasks = int_or(dag, "max_active_tasks", DEFAULT_MAX_ACTIVE_TASKS_PER_DAG)?;
-    let max_active_runs = int_or(dag, "max_active_runs", DEFAULT_MAX_ACTIVE_RUNS_PER_DAG)?;
+    let max_active_tasks = int_or(
+        dag,
+        "max_active_tasks",
+        configured_int(
+            "core",
+            "max_active_tasks_per_dag",
+            DEFAULT_MAX_ACTIVE_TASKS_PER_DAG,
+        )?,
+    )?;
+    let max_active_runs = int_or(
+        dag,
+        "max_active_runs",
+        configured_int(
+            "core",
+            "max_active_runs_per_dag",
+            DEFAULT_MAX_ACTIVE_RUNS_PER_DAG,
+        )?,
+    )?;
     let max_consecutive_failed_dag_runs = int_or(
         dag,
         "max_consecutive_failed_dag_runs",
-        DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS,
+        configured_int(
+            "core",
+            "max_consecutive_failed_dag_runs_per_dag",
+            DEFAULT_MAX_CONSECUTIVE_FAILED_DAG_RUNS,
+        )?,
     )?;
 
     let allowed_run_types = allowed_run_types(dag)?;
@@ -161,6 +227,7 @@ pub fn project(data: &Value) -> Result<DagRow, ProjectError> {
         timetable_partitioned: facts.partitioned,
         timetable_periodic: facts.periodic,
         timetable_asset_gated: facts.asset_gated,
+        timetable_can_be_scheduled: facts.can_be_scheduled,
         partition_mapper_info: facts.mapper_info,
         asset_expression,
         deadline,
@@ -300,6 +367,7 @@ struct TimetableFacts {
     partitioned: bool,
     periodic: bool,
     asset_gated: bool,
+    can_be_scheduled: bool,
     asset_condition: Option<Value>,
     mapper_info: Vec<PartitionMapperInfo>,
 }
@@ -327,6 +395,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
         partitioned: false,
         periodic: true,
         asset_gated: false,
+        can_be_scheduled: true,
         asset_condition: None,
         mapper_info: Vec::new(),
     };
@@ -343,6 +412,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
             facts.summary = Some("None".to_owned());
             facts.description = Some("Never, external triggers only".to_owned());
             facts.periodic = false;
+            facts.can_be_scheduled = false;
         }
         "OnceTimetable" => {
             facts.summary = Some("@once".to_owned());
@@ -359,6 +429,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
             facts.summary = Some("PartitionedAtRuntime".to_owned());
             facts.description = Some("Never, partition key(s) set at runtime".to_owned());
             facts.periodic = false;
+            facts.can_be_scheduled = false;
         }
         "AssetTriggeredTimetable" => {
             facts.summary = Some("Asset".to_owned());
@@ -389,6 +460,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
                 .as_ref()
                 .map(|description| format!("Triggered by assets or {description}"));
             facts.periodic = inner.periodic;
+            facts.can_be_scheduled = inner.can_be_scheduled;
             facts.asset_condition = Some(asset_condition(var)?);
         }
         "AssetAndTimeSchedule" => {
@@ -405,6 +477,7 @@ fn timetable_facts(encoded: &Value, gaps: &mut Gaps) -> Result<TimetableFacts, P
                 .as_ref()
                 .map(|description| format!("Triggered by assets and {description}"));
             facts.periodic = inner.periodic;
+            facts.can_be_scheduled = inner.can_be_scheduled;
             facts.asset_gated = true;
             facts.asset_condition = Some(asset_condition(var)?);
         }

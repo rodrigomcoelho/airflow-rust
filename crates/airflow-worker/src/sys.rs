@@ -6,7 +6,7 @@ use std::io;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 
 pub fn effective_uid() -> u32 {
@@ -237,6 +237,35 @@ pub fn docker_bridge_ipv4() -> Option<std::net::Ipv4Addr> {
     }
 }
 
+/// Move the protocol pipes out of the process's stdin/stdout: duplicate them to private
+/// close-on-exec descriptors, then point stdout at stderr and stdin at /dev/null. Logs, the
+/// Python child and user code keep fd 0/1 and can neither break nor forge a protocol line.
+pub fn private_protocol_pipes() -> io::Result<(OwnedFd, OwnedFd)> {
+    unsafe {
+        let input = libc::fcntl(libc::STDIN_FILENO, libc::F_DUPFD_CLOEXEC, 3);
+        if input < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let output = libc::fcntl(libc::STDOUT_FILENO, libc::F_DUPFD_CLOEXEC, 3);
+        if output < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY);
+        if devnull < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let rc = libc::dup2(devnull, libc::STDIN_FILENO);
+        libc::close(devnull);
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((OwnedFd::from_raw_fd(input), OwnedFd::from_raw_fd(output)))
+    }
+}
+
 pub fn unix_socketpair() -> io::Result<(UnixStream, UnixStream)> {
     let mut fds = [0 as libc::c_int; 2];
     let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };
@@ -393,6 +422,61 @@ pub fn unix_peer_pid(stream: &UnixStream) -> io::Result<u32> {
 
 static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
+/// Set by the first SIGINT of the local executor: stop taking work, let running tasks end.
+static LOCAL_END: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn local_sigint_handler(_signal: libc::c_int) {
+    if LOCAL_END.swap(true, Ordering::SeqCst) {
+        // Second signal: force stop, like `LocalExecutor.terminate`. The task children share
+        // this process group and receive the same signal; this process dies now.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::raise(libc::SIGINT);
+        }
+    }
+}
+
+/// First SIGINT: running tasks finish (`LocalExecutor.end`); second: die (`terminate`).
+/// Installed after the zygote started, so task children keep their own SIGINT handling.
+pub fn install_local_sigint() -> io::Result<()> {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = local_sigint_handler as *const () as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        action.sa_flags = libc::SA_RESTART;
+        if libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Ask the kernel to deliver SIGTERM to this process if its parent dies (Linux only).
+pub fn set_parent_death_signal() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        if libc::prctl(
+            libc::PR_SET_PDEATHSIG,
+            libc::SIGTERM as libc::c_ulong,
+            0,
+            0,
+            0,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Whether the first SIGINT asked the local executor to stop taking work.
+pub fn local_end_requested() -> bool {
+    LOCAL_END.load(Ordering::SeqCst)
+}
+
 extern "C" fn shutdown_signal_handler(signal: libc::c_int) {
     let fd = SIGNAL_WRITE_FD.load(Ordering::Relaxed);
     if fd >= 0 {
@@ -433,4 +517,49 @@ pub fn install_shutdown_signal_pipe() -> io::Result<OwnedFd> {
         }
     }
     Ok(read_end)
+}
+
+/// Spawn the local-executor supervisor process with a private pipe pair and a process group,
+/// setting the parent-death signal on Linux so it cannot outlive this process.
+pub fn spawn_local_supervisor(
+    worker_bin: &str,
+    parallelism: i64,
+) -> std::io::Result<SpawnedLocalSupervisor> {
+    let mut command = std::process::Command::new(worker_bin);
+    command
+        .arg("--local-executor")
+        .arg("--slots")
+        .arg(parallelism.to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    let pgid = child.id() as i32;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("local executor supervisor has no stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("local executor supervisor has no stdout"))?;
+    Ok(SpawnedLocalSupervisor {
+        pgid,
+        stdin,
+        stdout,
+        child,
+    })
+}
+
+#[derive(Debug)]
+pub struct SpawnedLocalSupervisor {
+    pub pgid: i32,
+    pub stdin: std::process::ChildStdin,
+    pub stdout: std::process::ChildStdout,
+    pub child: std::process::Child,
 }

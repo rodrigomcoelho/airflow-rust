@@ -26,7 +26,6 @@ run_refused() {
   echo "refused '${configured}': $(printf '%s\n' "$output" | tail -1)"
 }
 
-run_refused LocalExecutor "LocalExecutor is not available yet; supported executors: CeleryExecutor"
-run_refused KubernetesExecutor "no native implementation; supported executors: CeleryExecutor"
+run_refused KubernetesExecutor "no native implementation; supported executors: CeleryExecutor, LocalExecutor"
 run_refused "CeleryExecutor,CeleryExecutor" "At least one executor was configured twice"
 echo "EXECUTOR REFUSAL MATCHES"

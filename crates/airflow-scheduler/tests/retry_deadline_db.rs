@@ -240,7 +240,7 @@ async fn run_once_computes_retry_deadlines_like_airflow_341() {
     }
 
     let scheduler = Scheduler::start(airflow_scheduler::SchedulerConfig {
-        redis_url: String::new(),
+        redis_url: None,
         heartbeat_secs: 1.0,
         idle_sleep_secs: 0.1,
         parallel_slots: 32,
