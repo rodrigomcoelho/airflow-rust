@@ -278,21 +278,20 @@ fn normalized_extra(extra: Option<String>) -> Result<Option<String>, ServerFnErr
     }
 }
 
-/// On edit, an emptied textarea clears `extra`; `{}` is the page's "unchanged" value like
-/// `useEditConnection.tsx:103` (`extra: "{}" ? undefined`).
+/// A masked `extra` that is empty or omitted (the form omits `{}`) is cleared, as in 3.4.1.
 #[cfg(feature = "server")]
 fn update_extra(value: Option<String>) -> Result<Option<Option<String>>, ServerFnError> {
     match value {
-        Some(text) if text.trim().is_empty() => Ok(Some(None)),
-        Some(text) => match serde_json::from_str::<serde_json::Value>(&text) {
-            Ok(serde_json::Value::Object(object)) if object.is_empty() => Ok(None),
-            Ok(serde_json::Value::Object(_)) => Ok(Some(Some(text))),
-            _ => Err(server_error(
-                422,
-                "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})",
-            )),
-        },
-        None => Ok(None),
+        Some(text) if !text.trim().is_empty() => {
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(serde_json::Value::Object(_)) => Ok(Some(Some(text))),
+                _ => Err(server_error(
+                    422,
+                    "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})",
+                )),
+            }
+        }
+        _ => Ok(Some(None)),
     }
 }
 
@@ -381,7 +380,9 @@ mod tests {
         assert!(normalized_extra(Some("nope".into())).is_err());
 
         assert_eq!(update_extra(Some("  ".into())).unwrap(), Some(None));
-        assert_eq!(update_extra(Some("{}".into())).unwrap(), None);
+        // The form omits `{}`: with `extra` in the mask that clears it, as in 3.4.1.
+        assert_eq!(update_extra(None).unwrap(), Some(None));
+        assert!(update_extra(Some("nope".into())).is_err());
         assert_eq!(
             update_extra(Some(r#"{"a": 1}"#.into())).unwrap(),
             Some(Some(r#"{"a": 1}"#.to_string()))
