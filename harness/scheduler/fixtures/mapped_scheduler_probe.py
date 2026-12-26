@@ -502,3 +502,36 @@ with DAG(dag_id="mapped_nested_branch_probe", **DEFAULTS) as nested_branch_dag:
         inner.expand(m=[0, 1])
 
     outer.expand(n=[0, 1])
+
+with DAG(dag_id="mapped_revise_probe", **DEFAULTS) as revise_dag:
+
+    @task
+    def shrink_src():
+        ti = get_current_context()["ti"]
+        return ["a", "b", "c", "d"] if ti.try_number <= 1 else ["a", "b", "c"]
+
+    @task
+    def grow_src():
+        ti = get_current_context()["ti"]
+        return ["a", "b"] if ti.try_number <= 1 else ["a", "b", "c"]
+
+    @task
+    def grow_cleared_src():
+        ti = get_current_context()["ti"]
+        return ["a", "b"] if ti.try_number <= 1 else ["a", "b", "c"]
+
+    @task(retries=2)
+    def shrink_out(value):
+        return value
+
+    @task(retries=2)
+    def grow_out(value):
+        return value
+
+    @task(retries=2)
+    def grow_cleared_out(value):
+        return value
+
+    shrink_out.expand(value=shrink_src())
+    grow_out.expand(value=grow_src())
+    grow_cleared_out.expand(value=grow_cleared_src())
