@@ -1034,8 +1034,8 @@ pub async fn execute_patch_dags(
         .fetch_one(pool)
         .await
         .map_err(|err| ApiError::Internal(err.to_string()))?;
-    let update_dag_ids_sql = format!("select dag_id from dag{where_clause}");
-    let mut select_ids = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(update_dag_ids_sql));
+    let update_ids_sql = format!("select dag_id from dag{where_clause}");
+    let mut select_ids = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(update_ids_sql));
     for bind in &binds {
         select_ids = match bind {
             Value::String(text) => select_ids.bind(text),
@@ -1054,42 +1054,51 @@ pub async fn execute_patch_dags(
         .fetch_all(pool)
         .await
         .map_err(|err| ApiError::Internal(err.to_string()))?;
-    // Build the paginated select directly with DAG_SELECT to keep the DTO projection intact.
-    let is_paused = state == "paused";
-    let is_draining = state == "draining";
-    for dag_id in &update_ids {
-        sqlx::query("update dag set is_paused = $2, is_draining = $3 where dag_id = $1")
-            .bind(dag_id)
-            .bind(is_paused)
-            .bind(is_draining)
-            .execute(pool)
-            .await
-            .map_err(|err| ApiError::Internal(err.to_string()))?;
-    }
-    let list_query = format!(
+    // The reference reads the page before the update: a `paused` filter may not match after it.
+    let page_query = format!(
         "{} {where_clause} limit ${} offset ${}",
         crate::dag_list::DAG_SELECT,
         binds.len() + 1,
         binds.len() + 2
     );
-    let mut rows_query = sqlx::query(sqlx::AssertSqlSafe(list_query));
+    let mut page = sqlx::query(sqlx::AssertSqlSafe(page_query));
     for bind in &binds {
-        rows_query = match bind {
-            Value::String(text) => rows_query.bind(text),
-            Value::Bool(flag) => rows_query.bind(*flag),
-            Value::Array(items) => rows_query.bind(
+        page = match bind {
+            Value::String(text) => page.bind(text),
+            Value::Bool(flag) => page.bind(*flag),
+            Value::Array(items) => page.bind(
                 items
                     .iter()
                     .filter_map(Value::as_str)
                     .map(str::to_string)
                     .collect::<Vec<_>>(),
             ),
-            _ => rows_query,
+            _ => page,
         };
     }
-    let rows = rows_query
+    let page_ids = page
         .bind(query.limit)
         .bind(query.offset)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| ApiError::Internal(err.to_string()))?
+        .iter()
+        .map(|row| row.try_get::<String, _>("dag_id"))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| ApiError::Internal(err.to_string()))?;
+    sqlx::query("update dag set is_paused = $2, is_draining = $3 where dag_id = any($1)")
+        .bind(&update_ids)
+        .bind(state == "paused")
+        .bind(state == "draining")
+        .execute(pool)
+        .await
+        .map_err(|err| ApiError::Internal(err.to_string()))?;
+    let rows_query = format!(
+        "{} where dag_id = any($1) order by array_position($1, dag_id::text)",
+        crate::dag_list::DAG_SELECT
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(rows_query))
+        .bind(&page_ids)
         .fetch_all(pool)
         .await
         .map_err(|err| ApiError::Internal(err.to_string()))?;

@@ -539,11 +539,6 @@ fn parse_datetime(value: &str) -> Option<DateTime<Utc>> {
 fn serde_datetime(value: DateTime<Utc>) -> Value {
     let timestamp =
         value.timestamp() as f64 + f64::from(value.timestamp_subsec_micros()) / 1_000_000.0;
-    let tz_class = if airflow_config::multi_team() {
-        "pendulum.tz.timezone.Timezone"
-    } else {
-        "pendulum.tz.timezone.FixedTimezone"
-    };
     json!({
         "__classname__": "datetime.datetime",
         "__version__": 2,
@@ -552,7 +547,7 @@ fn serde_datetime(value: DateTime<Utc>) -> Value {
             "tz": {
                 "__classname__": "builtins.tuple",
                 "__version__": 1,
-                "__data__": ["UTC", tz_class, 1, true],
+                "__data__": ["UTC", "pendulum.tz.timezone.Timezone", 1, true],
             },
         },
     })

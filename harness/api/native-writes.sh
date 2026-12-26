@@ -19,7 +19,9 @@ FALLBACK_LOG=/tmp/native-writes-fallback.log
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
   rm -f "$FALLBACK_LOG"
-  (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/native-writes-front.log 2>&1 &)
+  # The bundled examples register listeners and partition mappers, which rightly keep bulk run and
+  # task writes and asset events on the original; the native path is the one without them.
+  (AIRFLOW__CORE__LOAD_EXAMPLES=False PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/native-writes-front.log 2>&1 &)
   for _ in $(seq 1 60); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
     [ "$code" = "200" ] && break
@@ -78,8 +80,8 @@ normalize() {
   sed -E -e 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<id>/g' \
     -e 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|\+[0-9:]+)?/<t>/g' \
     -e 's/(look for ID )[A-Za-z0-9]{8}/\1<id>/g' \
-    -e 's/"duration":[0-9.e-]+/"duration":<d>/g' \
-    -e 's/"(id|asset_event_id)":[0-9]+/"\1":<n>/g'
+    -e 's/"(duration|last_parse_duration)":[0-9.e-]+/"\1":<d>/g' \
+    -e 's/"(id|asset_event_id)":[0-9]+/"\1":<n>/g' -e 's/("timestamp": )[0-9.]+/\1<n>/g'
 }
 hit() { # who method path [body]
   local who="$1" method="$2" path="$3" body="${4:-}" token="$ADMIN" code
@@ -130,6 +132,8 @@ HITL="$C/dagRuns/n3/taskInstances"
   done
   hit admin PATCH '/api/v2/dags?dag_id_pattern=~&update_mask=is_paused' '{"is_paused":false}'
   hit admin PATCH '/api/v2/dags?dag_id_pattern=canary' '{"nope":1}'
+  # The page is read before the update, so the filtered-on state does not empty it.
+  hit admin PATCH '/api/v2/dags?dag_id_pattern=canary&paused=false' '{"is_paused":true}'
   hit admin PATCH /api/v2/dags/bulk '{"actions":[{"action":"update","entities":[{"dag_id":"nope","is_paused":true}]}]}'
   hit admin PATCH /api/v2/dags/bulk '{"actions":[{"action":"delete","entities":["nope"]}]}'
   rows 'bulk dags'
