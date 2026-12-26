@@ -93,7 +93,24 @@ YAML
 
 stop_scheduler() {
   if [ "$MODE" = "--rust" ]; then
+    # Mirror docker stop: SIGTERM, grace period, then force-kill the scheduler and the
+    # supervisor process group (the container would lose every process).
     kill_own "airflow-scheduler"
+    sleep 10
+    for pat in "airflow-scheduler" "airflow-worker --local-executor"; do
+      for pid in $(pgrep -f "$pat" 2>/dev/null); do
+        if [ -L "/proc/$pid/cwd" ]; then
+          _cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || sudo -n readlink "/proc/$pid/cwd" 2>/dev/null || true)"
+        else
+          _cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' || true)"
+        fi
+        if [ "$_cwd" = "$(pwd -P)" ]; then
+          _pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+          [ -n "$_pgid" ] && kill -9 -- "-$_pgid" 2>/dev/null || true
+          kill -9 "$pid" 2>/dev/null || true
+        fi
+      done
+    done
   else
     $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
   fi
@@ -138,7 +155,7 @@ wait_state local_executor_long long1 success 180
   if [ "$MODE" = "--rust" ]; then
     ps -o pid,rss,command -p $(pgrep -f "airflow-scheduler|airflow-worker --local-executor" | tr '\n' ',' | sed 's/,$//') 2>/dev/null || true
   else
-    $COMPOSE exec -T airflow-scheduler sh -c 'ps -o pid,rss,args -p 1 $(pgrep -af "airflow scheduler|LocalExecutor" | cut -d" " -f1 | tr "\\n" " ") 2>/dev/null || ps -o pid,rss,args' 2>/dev/null || true
+    $COMPOSE exec -T airflow-scheduler sh -c 'ps -eo pid,rss,args 2>/dev/null | grep -E "PID|[a]irflow scheduler|[L]ocalExecutor" | grep -v "ps -eo" || true' 2>/dev/null || true
   fi
 } > "/tmp/local-executor-memory-${MODE#--}.txt" 2>&1 || true
 cat "/tmp/local-executor-memory-${MODE#--}.txt" >&2 || true
