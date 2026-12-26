@@ -63,7 +63,7 @@ fetch_header() {
   case "$name" in
     etag) value=$(printf '%s' "$value" | sed -E 's/[0-9]+(\.[0-9]+)?-/<mtime>-/') ;;
     last-modified)
-      if printf '%s' "$value" | grep -Eq '^[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$'; then
+      if printf '%s' "$value" | grep -Eq '^[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} [Gg][Mm][Tt]$'; then
         value='<http-date>'
       fi
       ;;
