@@ -2107,20 +2107,19 @@ impl Scheduler {
     /// passed -- with the response that landed just in time, the configured defaults, or the
     /// timeout failure event the operator raises on.
     async fn check_awaiting_input_timeouts(&self) -> Result<usize, SchedulerError> {
+        // One transaction, like the reference: the task rows stay locked until they are resumed.
+        let mut tx = self.pool.begin().await?;
         let rows = sqlx::query(
             r#"
-            select ti.id::text as id, ti.next_kwargs,
-                   h.chosen_options, h.params_input, h.params, h.responded_at, h.responded_by,
-                   h.defaults
+            select ti.id::text as id, ti.next_kwargs
               from task_instance ti
-              left join hitl_detail h on h.ti_id = ti.id
              where ti.state = 'awaiting_input' and ti.trigger_timeout < now()
              order by ti.id
              limit 100
                for update of ti skip locked
             "#,
         )
-        .fetch_all(self.pool)
+        .fetch_all(&mut *tx)
         .await?;
         let mut resolved = 0;
         for row in &rows {
@@ -2128,9 +2127,24 @@ impl Scheduler {
             let mut next_kwargs: Value = row
                 .try_get::<Option<Value>, _>("next_kwargs")?
                 .unwrap_or_else(|| json!({}));
-            let event = if let Some(responded_at) =
-                row.try_get::<Option<DateTime<Utc>>, _>("responded_at")?
-            {
+            // Locked too, after the task like the API: an answer still being written is waited
+            // for and then read, not overwritten with the defaults.
+            let detail = sqlx::query(
+                "select chosen_options, params_input, params, responded_at, responded_by, defaults \
+                   from hitl_detail where ti_id = $1::uuid for update",
+            )
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let responded_at = match &detail {
+                Some(row) => row.try_get::<Option<DateTime<Utc>>, _>("responded_at")?,
+                None => None,
+            };
+            let defaults = match &detail {
+                Some(row) => row.try_get::<Option<Value>, _>("defaults")?,
+                None => None,
+            };
+            let event = if let (Some(row), Some(responded_at)) = (&detail, responded_at) {
                 json!({
                     "chosen_options": row
                         .try_get::<Option<Value>, _>("chosen_options")?
@@ -2142,7 +2156,7 @@ impl Scheduler {
                     "responded_by_user": row.try_get::<Option<Value>, _>("responded_by")?,
                     "timedout": false,
                 })
-            } else if let Some(defaults) = row.try_get::<Option<Value>, _>("defaults")? {
+            } else if let (Some(row), Some(defaults)) = (&detail, defaults) {
                 let params_input = default_params_input(row.try_get("params")?);
                 let event = json!({
                     "chosen_options": defaults,
@@ -2162,7 +2176,7 @@ impl Scheduler {
                 .bind(&id)
                 .bind(event.get("chosen_options").cloned().unwrap_or(Value::Null))
                 .bind(event.get("params_input").cloned().unwrap_or(Value::Null))
-                .execute(self.pool)
+                .execute(&mut *tx)
                 .await?;
                 event
             } else {
@@ -2187,10 +2201,11 @@ impl Scheduler {
             )
             .bind(&id)
             .bind(&next_kwargs)
-            .execute(self.pool)
+            .execute(&mut *tx)
             .await?;
             resolved += 1;
         }
+        tx.commit().await?;
         Ok(resolved)
     }
 
