@@ -94,10 +94,11 @@ capture() {
   wait_queued "$run" "$log"
   for _ in $(seq 1 60); do
     redis_cli LINDEX "$QUEUE" 0 > "$message"
-    [ -s "$message" ] && break
+    # A missing element prints an empty line, and the task is `queued` before it is published.
+    grep -q . "$message" && break
     sleep 1
   done
-  [ -s "$message" ] || { echo "no workload was published to $QUEUE" >&2; return 1; }
+  grep -q . "$message" || { echo "no workload was published to $QUEUE" >&2; return 1; }
   redis_cli DEL "$QUEUE" >/dev/null
   .venv/bin/python - "$message" <<'PY'
 import base64, json, sys

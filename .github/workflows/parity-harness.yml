@@ -174,10 +174,16 @@ jobs:
       - name: Make sh be bash
         run: sudo ln -sf bash /bin/sh
 
+      # Docker Desktop resolves this name on the host too; the native worker runs on the host.
+      - name: Resolve host.docker.internal on the runner
+        run: echo "127.0.0.1 host.docker.internal" | sudo tee -a /etc/hosts
+
       - name: Start the reference stack
         run: bash harness/ci/setup.sh
 
       - name: Compare
+        # Shorter than the job, so a hung step still leaves its logs behind.
+        timeout-minutes: 75
         env:
           PATTERN: ${{ matrix.entry.pattern }}
         run: |
