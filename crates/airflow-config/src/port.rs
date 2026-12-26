@@ -523,7 +523,41 @@ pub fn validate_redis_broker(url: &str) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    refuse_ssl_parameters(url)
+}
+
+/// 3.4.1 applies `ssl_*` query parameters of the broker URL; the Rust client would drop them and
+/// trust the system CAs instead. Only known names are printed: the text after a `?` can be part
+/// of a badly encoded password.
+fn refuse_ssl_parameters(url: &str) -> Result<(), String> {
+    const KNOWN: [&str; 7] = [
+        "ssl_ca_certs",
+        "ssl_ca_data",
+        "ssl_ca_path",
+        "ssl_cert_reqs",
+        "ssl_certfile",
+        "ssl_check_hostname",
+        "ssl_keyfile",
+    ];
+    let query = url.split_once('?').map_or("", |(_, query)| query);
+    let query = query.split_once('#').map_or(query, |(query, _)| query);
+    let mut names: Vec<&str> = form_urlencoded::parse(query.as_bytes())
+        .filter(|(name, _)| name.to_ascii_lowercase().starts_with("ssl_"))
+        .map(|(name, _)| {
+            let known = KNOWN.iter().find(|known| name.eq_ignore_ascii_case(known));
+            known.copied().unwrap_or("ssl_*")
+        })
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    names.sort_unstable();
+    names.dedup();
+    Err(format!(
+        "the broker URL sets {}: TLS parameters in the URL are not supported. Remove them and use \
+         the [celery] ssl_active, ssl_cacert, ssl_cert, ssl_key and ssl_mutual_tls options",
+        names.join(", ")
+    ))
 }
 
 /// A broker URL with the password replaced, for messages that must show it at all.

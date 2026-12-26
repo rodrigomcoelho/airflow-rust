@@ -105,6 +105,28 @@ fn broker_url_precedence_and_the_redis_check() {
     assert!(airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").is_ok());
     drop(tls);
 
+    // TLS parameters in the URL are refused by name, without the URL, password or value.
+    for (url, name) in [
+        (
+            "rediss://:hunter2@h/0?ssl_ca_certs=/private&ssl_cert_reqs=required",
+            "ssl_ca_certs, ssl_cert_reqs",
+        ),
+        (
+            "redis://:hunter2@h/0?protocol=3&ssl%5Fkeyfile=/private",
+            "ssl_keyfile",
+        ),
+        ("rediss://u:pa?ssl_hunter2=/private", "ssl_*"),
+    ] {
+        let _url = Env::set("AIRFLOW__CELERY__BROKER_URL", url);
+        let err = airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0")
+            .unwrap_err();
+        assert!(err.contains(&format!("sets {name}:")), "{err}");
+        assert!(
+            !err.contains("hunter2") && !err.contains("/private"),
+            "{err}"
+        );
+    }
+
     // ssl_active is now supported (TLS material lives in [celery] ssl_*).
     let ssl = Env::set("AIRFLOW__CELERY__SSL_ACTIVE", "True");
     assert!(airflow_config::celery_broker_url("RUST_TEST_BROKER", "redis://fallback:1/0").is_ok());

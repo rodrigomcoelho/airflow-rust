@@ -3,7 +3,8 @@
 //! applies to a plain `redis://` URL; the host name is always checked (redis-py 6.4.0 defaults
 //! `ssl_check_hostname` to true), so a certificate for another name is refused.
 //! Stricter than 3.4.1 in two places (WK-10): `rediss://` without `ssl_active` is verified too,
-//! and `ssl_cacert` replaces the system CAs instead of adding to them.
+//! and `ssl_cacert` replaces the system CAs instead of adding to them. `ssl_*` parameters in the
+//! broker URL are refused at start (`airflow_config::validate_redis_broker`).
 
 use std::borrow::Cow;
 use std::sync::OnceLock;

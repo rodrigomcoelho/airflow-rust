@@ -182,13 +182,25 @@ check_keys() {
   [ -z "$bad" ] || { echo "broker keys without the prefix: $bad" >&2; exit 1; }
 }
 
+# The same options for the 3.4.1 containers.
+REF_TLS=(-v "$CERTS:/tls:ro"
+  -e "AIRFLOW__CELERY__BROKER_URL=rediss://$NAME:6380/0"
+  -e AIRFLOW__CELERY__SSL_ACTIVE=true -e AIRFLOW__CELERY__SSL_CACERT=/tls/ca.crt
+  -e AIRFLOW__CELERY__SSL_CERT=/tls/client.crt -e AIRFLOW__CELERY__SSL_KEY=/tls/client.key
+  -e "AIRFLOW__CELERY_BROKER_TRANSPORT_OPTIONS__GLOBAL_KEYPREFIX=$PREFIX")
+
 # ---- mutual TLS: both native processes ---------------------------------------
 start_native scheduler "" /tmp/redis-tls-scheduler.log; SCHEDULER_PID=$NATIVE_PID
 sleep 2
 submit mutual_tls
 wait_published
-start_native worker "" /tmp/redis-tls-worker.log; WORKER_PID=$NATIVE_PID
+start_native worker "RUST_WORKER_NODENAME=celery@redis-tls-rust" /tmp/redis-tls-worker.log; WORKER_PID=$NATIVE_PID
 wait_success mutual_tls
+# pidbox under the prefix: a 3.4.1 `inspect ping` reaches our worker.
+pong="$($COMPOSE run --rm --no-deps -T "${REF_TLS[@]}" --entrypoint bash airflow-worker -c \
+  "celery --app airflow.providers.celery.executors.celery_executor.app inspect ping -t 10 -d celery@redis-tls-rust" \
+  < /dev/null 2>&1)" || true
+grep -q "1 node online" <<<"$pong" || { echo "no pong under the key prefix: $pong" >&2; exit 1; }
 check_keys
 echo "mutual TLS: prefixed publish, run and ack match"
 
@@ -206,11 +218,7 @@ kill "$WORKER_PID" 2>/dev/null || true; WORKER_PID=""
 start_redis yes
 submit reference_reads
 wait_published
-$COMPOSE run -d --no-deps --name "$REF_WORKER" -v "$CERTS:/tls:ro" \
-  -e AIRFLOW__CELERY__BROKER_URL="rediss://$NAME:6380/0" \
-  -e AIRFLOW__CELERY__SSL_ACTIVE=true -e AIRFLOW__CELERY__SSL_CACERT=/tls/ca.crt \
-  -e AIRFLOW__CELERY__SSL_CERT=/tls/client.crt -e AIRFLOW__CELERY__SSL_KEY=/tls/client.key \
-  -e AIRFLOW__CELERY_BROKER_TRANSPORT_OPTIONS__GLOBAL_KEYPREFIX="$PREFIX" \
+$COMPOSE run -d --no-deps --name "$REF_WORKER" "${REF_TLS[@]}" \
   airflow-worker celery worker -q default -c 1 -H "celery@redis-tls-ref" >/dev/null
 wait_success reference_reads
 docker rm -f "$REF_WORKER" >/dev/null
@@ -218,11 +226,7 @@ echo "the 3.4.1 worker ran our prefixed task"
 
 # ---- our worker reads a task the 3.4.1 scheduler publishes -------------------
 kill "$SCHEDULER_PID" 2>/dev/null || true; SCHEDULER_PID=""
-$COMPOSE run -d --no-deps --name "$REF_SCHEDULER" -v "$CERTS:/tls:ro" \
-  -e AIRFLOW__CELERY__BROKER_URL="rediss://$NAME:6380/0" \
-  -e AIRFLOW__CELERY__SSL_ACTIVE=true -e AIRFLOW__CELERY__SSL_CACERT=/tls/ca.crt \
-  -e AIRFLOW__CELERY__SSL_CERT=/tls/client.crt -e AIRFLOW__CELERY__SSL_KEY=/tls/client.key \
-  -e AIRFLOW__CELERY_BROKER_TRANSPORT_OPTIONS__GLOBAL_KEYPREFIX="$PREFIX" \
+$COMPOSE run -d --no-deps --name "$REF_SCHEDULER" "${REF_TLS[@]}" \
   airflow-scheduler >/dev/null
 submit we_read
 wait_published
