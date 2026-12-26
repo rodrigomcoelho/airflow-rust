@@ -2573,7 +2573,7 @@ fn query_enum_error(loc_name: &str, input: &str, expected: &[&str]) -> serde_jso
         quoted.join("")
     } else {
         format!(
-            "{}, or {}",
+            "{} or {}",
             quoted[..quoted.len() - 1].join(", "),
             quoted[quoted.len() - 1]
         )
@@ -2691,6 +2691,12 @@ mod tests {
     fn rejection(result: Result<(), AuthRejection>) -> (u16, String) {
         let rejection = result.expect_err("expected a refusal");
         (rejection.status.as_u16(), rejection.body)
+    }
+
+    #[test]
+    fn query_enum_error_has_no_oxford_comma() {
+        let error = query_enum_error("state", "x", &["a", "b", "c"]);
+        assert_eq!(error["msg"], "Input should be 'a', 'b' or 'c'");
     }
 
     #[test]

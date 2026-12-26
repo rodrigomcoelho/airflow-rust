@@ -189,7 +189,9 @@ psql_q "select conn_id, conn_type, host, login, schema, port, extra, is_encrypte
 
 # clear
 psql_q "update dag set is_stale=false, has_import_errors=false where dag_id='canary'" >/dev/null
-EXEC_TOKEN=$(mint execution "$(uuidgen | tr 'A-Z' 'a-z')")
+# mutations need a live attempt or a callback as subject (security.py `_require_live_attempt`);
+# a random one would answer 404 on both sides before the route runs
+EXEC_TOKEN=$(mint execution "$CB_ORIG")
 t=$(mktemp -d)
 hit_once "$t/ref" "$BASE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_orig/clear" ""
 hit_once "$t/nat" "$NATIVE" "$EXEC_TOKEN" POST "/execution/dag-runs/canary/clear_native/clear" ""
@@ -198,6 +200,7 @@ echo "  ref body: $(cat "$t/ref.body")"
 echo "  nat body: $(cat "$t/nat.body")"
 rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
 if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH clear" >&2; fail=1; fi
+[ "$(cat "$t/ref.status")" = "204" ] || { echo "MISMATCH clear did not reach the route" >&2; fail=1; }
 rm -rf "$t"
 psql_q "select run_id,state,clear_number from dag_run where run_id in ('clear_orig','clear_native') order by run_id"
 psql_q "select run_id,task_id,state,try_number,max_tries from task_instance where dag_id='canary' and run_id in ('clear_orig','clear_native') and working_set order by run_id,task_id"
