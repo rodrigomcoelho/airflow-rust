@@ -1097,7 +1097,7 @@ impl Scheduler {
             pool,
             job_id: 0,
             config: SchedulerConfig {
-                redis_url: String::new(),
+                redis_url: None,
                 heartbeat_secs: 5.0,
                 idle_sleep_secs: 1.0,
                 parallel_slots: 32,
@@ -1123,6 +1123,7 @@ impl Scheduler {
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(16)),
             run_failures: std::sync::Mutex::new(HashMap::new()),
             effective: std::sync::Mutex::new(HashMap::new()),
+            local_executor: None,
             executors: Vec::new(),
             warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
             last_pool_warning: std::sync::Mutex::new(None),

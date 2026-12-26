@@ -2941,6 +2941,9 @@ mod tests {
                     max_active_tis_per_dag: None,
                     max_active_tis_per_dagrun: None,
                     start_date: None,
+                    start_trigger_args: None,
+                    start_trigger_args_error: None,
+                    execution_timeout_secs: None,
                 },
             );
             facts.leaves.insert(task.to_string());
