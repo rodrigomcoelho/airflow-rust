@@ -119,6 +119,15 @@ class TimeoutStartOperator(StartOperator):
     )
 
 
+class NoArgsStartOperator(BaseOperator):
+    # start_from_trigger is on but there are no start_trigger_args: 3.4.1 defer_task
+    # returns False and schedule_tis queues the task normally.
+    start_from_trigger = True
+
+    def execute(self, context):
+        return "no-args"
+
+
 with DAG(
     dag_id="start_from_trigger",
     schedule=None,
@@ -137,3 +146,5 @@ with DAG(
         target_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
         start_from_trigger=True,
     )
+    # start_from_trigger is on but no start_trigger_args: must run on a worker.
+    no_args = NoArgsStartOperator(task_id="no_args")
