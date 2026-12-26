@@ -212,9 +212,50 @@ compare_case "callback-unknown" PATCH "/execution/callbacks/$MISSING/run" "$(min
 compare_case "callback-wrong-subject" PATCH "/execution/callbacks/$CB_ORIG/run" "$(mint callback "$MISSING")" "" "" || fail=1
 compare_case "ct-wrong-subject" GET "/execution/connection-tests/$CT_ORIG/connection" "$(mint workload "$MISSING")" "" "" || fail=1
 
+# second test for the same connection after a terminal one (active_connection_id must be released)
+CT2_ORIG="0199c1f0-0000-7000-8000-000000000097"
+CT2_NATIVE="0199c1f0-0000-7000-8000-000000000098"
+psql_q "insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at, commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted, active_connection_id) values
+  ('$CT2_ORIG','tok2-orig','conn_x','pending','generic',now(),now(),false,false,false,false,'conn_x'),
+  ('$CT2_NATIVE','tok2-native','conn_x','pending','generic',now(),now(),false,false,false,false,'conn_x')" >/dev/null
+t=$(mktemp -d)
+hit_once "$t/ref" "$BASE" "$(mint workload "$CT2_ORIG")" GET "/execution/connection-tests/$CT2_ORIG/connection" ""
+hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT2_NATIVE")" GET "/execution/connection-tests/$CT2_NATIVE/connection" ""
+echo "CASE ct-second-get status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
+rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH ct-second-get" >&2; fail=1; fi
+rm -rf "$t"
+
+# commit_on_success updating an existing connection must not change team_name
+psql_q "insert into connection (conn_id, conn_type, team_name) values ('conn_team','generic','team_a') on conflict (conn_id) do update set team_name='team_a', conn_type='generic'" >/dev/null
+CT_TEAM_ORIG="0199c1f0-0000-7000-8000-000000000099"
+CT_TEAM_NATIVE="0199c1f0-0000-7000-8000-00000000009a"
+psql_q "insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at, commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted, team_name) values
+  ('$CT_TEAM_ORIG','tok-team-orig','conn_team','pending','generic',now(),now(),true,true,false,false,'team_b'),
+  ('$CT_TEAM_NATIVE','tok-team-native','conn_team','pending','generic',now(),now(),true,true,false,false,'team_b')" >/dev/null
+t=$(mktemp -d)
+hit_once "$t/refg" "$BASE" "$(mint workload "$CT_TEAM_ORIG")" GET "/execution/connection-tests/$CT_TEAM_ORIG/connection" ""
+hit_once "$t/natg" "$NATIVE" "$(mint workload "$CT_TEAM_NATIVE")" GET "/execution/connection-tests/$CT_TEAM_NATIVE/connection" ""
+hit_once "$t/ref" "$BASE" "$(mint workload "$CT_TEAM_ORIG")" PATCH "/execution/connection-tests/$CT_TEAM_ORIG" '{"state":"success","result_message":"ok"}' ""
+hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT_TEAM_NATIVE")" PATCH "/execution/connection-tests/$CT_TEAM_NATIVE" '{"state":"success","result_message":"ok"}' ""
+echo "CASE ct-team-commit status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
+rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
+if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn" ]; then echo "MISMATCH ct-team-commit" >&2; fail=1; fi
+rm -rf "$t"
+psql_q "select conn_id, conn_type, team_name from connection where conn_id='conn_team'"
+
 # old previous in version window
 OLDV="2025-09-01"
 compare_case "prev-oldversion" GET "/execution/dag-runs/canary/previous?logical_date=2026-11-19T00:00:00Z" "$EXEC_TOKEN" "" "$OLDV" || fail=1
+# previous validation errors (point 5)
+compare_case "prev-missing-logical-date" GET "/execution/dag-runs/canary/previous" "$EXEC_TOKEN" "" "$OLDV" || fail=1
+compare_case "prev-invalid-logical-date" GET "/execution/dag-runs/canary/previous?logical_date=not-a-date" "$EXEC_TOKEN" "" "$OLDV" || fail=1
+compare_case "prev-invalid-state" GET "/execution/dag-runs/canary/previous?logical_date=2026-11-19T00:00:00Z&state=bogus" "$EXEC_TOKEN" "" "$OLDV" || fail=1
+
+# connection test PATCH validation errors (point 6)
+compare_case "ct-patch-nonterminal" PATCH "/execution/connection-tests/$CT2_ORIG" "$(mint workload "$CT2_ORIG")" '{"state":"pending"}' "" || fail=1
+compare_case "ct-patch-missing-state" PATCH "/execution/connection-tests/$CT2_ORIG" "$(mint workload "$CT2_ORIG")" '{"result_message":"x"}' "" || fail=1
+compare_case "ct-patch-extra-field" PATCH "/execution/connection-tests/$CT2_ORIG" "$(mint workload "$CT2_ORIG")" '{"state":"success","x":1}' "" || fail=1
 
 echo "fail=$fail"
 exit "$fail"
