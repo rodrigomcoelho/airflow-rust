@@ -189,8 +189,10 @@ fn parse_uri_inner(conn_id: &str, uri: &str) -> Result<ParsedConnection, ()> {
             }
             dumps(&Value::Object(object))
         };
-        // Validation mirrors `Connection.set_extra`.
-        validate_extra_json_inner(&extra)?;
+        // Validation mirrors `Connection.set_extra` / `__init__`: falsy extra skips validation.
+        if !extra.is_empty() {
+            validate_extra_json_inner(&extra)?;
+        }
         Some(extra)
     };
     Ok(ParsedConnection {
@@ -549,5 +551,18 @@ mod tests {
         assert!(parse_uri("x", "a://b://c://d").is_err());
         assert!(parse_uri("x", "http://host:notaport").is_err());
         assert!(parse_from_json("x", r#"{"unknown": 1}"#).is_err());
+    }
+
+    #[test]
+    fn uri_extra_empty_string_matches_airflow_341() {
+        let conn = parse_uri("x", "http://u:p@h/?__extra__=").unwrap();
+        assert_eq!(conn.extra.as_deref(), Some(""));
+
+        // 3.4.1 rejects non-object / invalid __extra__ values.
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=notjson").is_err());
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=1").is_err());
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=null").is_err());
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=[]").is_err());
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=%22hello%22").is_err());
     }
 }
