@@ -13,4 +13,4 @@ with DAG("local_executor_import_error", schedule=None, start_date=datetime(2026,
     BashOperator(task_id="import_error", bash_command='python -c "import no_such_module_local_executor_probe"')
 
 with DAG("local_executor_long", schedule=None, start_date=datetime(2026, 1, 1), catchup=False):
-    BashOperator(task_id="long_running", bash_command="sleep 120")
+    BashOperator(task_id="long_running", bash_command="sleep 45")

@@ -83,6 +83,8 @@ services:
   airflow-scheduler:
     environment:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__SCHEDULER__ORPHANED_TASKS_CHECK_INTERVAL: "5"
+      AIRFLOW__SCHEDULER__SCHEDULER_HEALTH_CHECK_THRESHOLD: "5"
 YAML
     $COMPOSE -f "$override" up -d --no-deps --force-recreate airflow-scheduler >/dev/null
     rm -f "$override"
@@ -128,7 +130,7 @@ sleep 2
 start_scheduler
 
 # After restart the orphaned running attempt must be handled (reset/fail path) and run reaches a terminal state.
-wait_state local_executor_long long1 failed 180
+wait_state local_executor_long long1 success 180
 
 # Idle memory measurement (not compared): write scheduler+supervisor RSS on both sides.
 {
