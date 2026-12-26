@@ -466,7 +466,7 @@ pub struct Scheduler {
     /// Parsed Dag facts, bounded and reconciled by `(dag_version_id, dag_hash)` (ADR-033).
     dag_cache: std::sync::Mutex<crate::dag_cache::DagCache>,
     /// Backoff per run whose scheduling errored, so a broken run does not hot-loop.
-    run_failures: std::sync::Mutex<HashMap<String, (u32, std::time::Instant)>>,
+    run_failures: std::sync::Mutex<HashMap<String, (u32, std::time::Instant, bool)>>,
     /// Effective tasks per Dag, keyed by `dag_version_id` plus `dag_hash`: `write_dag` can rewrite
     /// a version row in place, so the version id alone is not a safe key.
     effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
@@ -1340,7 +1340,7 @@ impl Scheduler {
         self.run_failures
             .lock()
             .expect("run failures")
-            .retain(|_, (_, until)| {
+            .retain(|_, (_, until, _)| {
                 *until + std::time::Duration::from_secs(60) > std::time::Instant::now()
             });
         let runs = self.running_runs().await?;
