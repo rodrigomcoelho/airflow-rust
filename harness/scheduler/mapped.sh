@@ -52,6 +52,7 @@ INDEX_PROBES=(
   mapped_outside_branch_probe:mapped_outside_branch_manual_1
   mapped_stale_branch_probe:mapped_stale_branch_manual_1
   mapped_nested_branch_probe:mapped_nested_branch_manual_1
+  mapped_revise_probe:mapped_revise_manual_1
 )
 DAGS="('$SUCCESS_DAG', '$FAIL_DAG', '$ZERO_DAG', '$RUNTIME_DAG',
   'mapped_index_fail_probe', 'mapped_index_skip_probe', 'mapped_nested_probe',
@@ -59,7 +60,8 @@ DAGS="('$SUCCESS_DAG', '$FAIL_DAG', '$ZERO_DAG', '$RUNTIME_DAG',
   'mapped_summary_probe', 'mapped_index_runtime_probe', 'mapped_setup_runtime_probe',
   'mapped_nested_runtime_probe', 'mapped_summary_runtime_probe',
   'mapped_branch_probe', 'mapped_real_branch_probe', 'mapped_outside_branch_probe',
-  'mapped_stale_branch_probe', 'mapped_nested_branch_probe')"
+  'mapped_stale_branch_probe', 'mapped_nested_branch_probe',
+  'mapped_revise_probe')"
 RUNS="(('$SUCCESS_DAG', '$SUCCESS_RUN'), ('$FAIL_DAG', '$FAIL_RUN'), ('$ZERO_DAG', '$ZERO_RUN'), ('$RUNTIME_DAG', '$RUNTIME_RUN'),
   ('mapped_index_fail_probe', 'mapped_index_fail_manual_1'), ('mapped_index_skip_probe', 'mapped_index_skip_manual_1'),
   ('mapped_nested_probe', 'mapped_nested_manual_1'), ('mapped_all_done_probe', 'mapped_all_done_manual_1'),
@@ -89,10 +91,10 @@ rm -f "dags/$PROBE_FILE.py"
 cp "harness/scheduler/fixtures/$PROBE_FILE.py" "dags/$PROBE_FILE.py"
 $COMPOSE restart airflow-dag-processor >/dev/null
 for _ in $(seq 1 90); do
-  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "20" ] && break
+  [ "$(P "select count(*) from dag where dag_id in $DAGS")" = "21" ] && break
   sleep 2
 done
-[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "20" ] || {
+[ "$(P "select count(*) from dag where dag_id in $DAGS")" = "21" ] || {
   echo "$PROBE_FILE was not parsed" >&2
   P "select filename || '|' || coalesce(stacktrace, '') from import_error" >&2 || true
   exit 1
@@ -188,6 +190,41 @@ fi
 
 echo "scheduler_job=$(P "select hostname || '|' || job_type || '|' || state from job where job_type = 'SchedulerJob' order by id desc limit 1")" >&2
 
+# Revise probe: shrink/grow after a clear, and index 0 cleared before a grow.
+revise_clear() {
+  local body="$1" status
+  # Clear through the reference API: the Rust front door does not support mapped-instance clears.
+  status=$(curl -sS -o /tmp/mapped-revise-clear.json -w '%{http_code}' -X POST \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "$body" \
+    "http://localhost:8080/api/v2/dags/mapped_revise_probe/clearTaskInstances")
+  [ "$status" = "200" ] || {
+    echo "clear mapped_revise_probe failed with $status: $(cat /tmp/mapped-revise-clear.json)" >&2
+    exit 1
+  }
+}
+wait_revise() {
+  local open
+  for _ in $(seq 1 240); do
+    open=$(P "select count(*) from dag_run where dag_id = 'mapped_revise_probe' and run_id = 'mapped_revise_manual_1' and (state is null or state not in ('success', 'failed'))")
+    [ "$open" = "0" ] && break
+    sleep 1
+  done
+  [ "$open" = "0" ] || {
+    echo "mapped_revise_probe did not finish after clear" >&2
+    P "select task_id || ':' || region_index || ':' || coalesce(state,'null') || ':' || try_number from task_instance where dag_id = 'mapped_revise_probe' and run_id = 'mapped_revise_manual_1' order by task_id, region_index" >&2 || true
+    exit 1
+  }
+}
+# Case 3: clear index 0 of grow_cleared_out before the producer grows.
+revise_clear '{"dry_run":false,"only_failed":false,"dag_run_id":"mapped_revise_manual_1","task_ids":[["grow_cleared_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+wait_revise
+# Clear each producer together with one mapped index so the scheduler revises (not a whole-task expansion).
+revise_clear '{"dry_run":false,"only_failed":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["shrink_src",["shrink_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+revise_clear '{"dry_run":false,"only_failed":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["grow_src",["grow_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+revise_clear '{"dry_run":false,"only_failed":false,"dag_run_id":"mapped_revise_manual_1","task_ids":["grow_cleared_src",["grow_cleared_out",0]],"include_downstream":false,"include_upstream":false,"reset_dag_runs":true}'
+wait_revise
+
 # A probe that never branches proves nothing even when both sides agree: require the state each
 # one exists to test, on the original side first. `try` is checked only when given.
 expect_ti() {
@@ -198,7 +235,7 @@ expect_ti() {
   actual_state="${actual%%:*}"
   actual_try="${actual#*:}"
   [ "$actual_state" = "$state" ] && [ -z "$try" -o "$actual_try" = "$try" ] || {
-    echo "expected $dag/$run $task[$index] '$state' try '${try:-any}', got '$actual'" >&2
+    echo "expected $dag/$run ${task}[${index}] '$state' try '${try:-any}', got '$actual'" >&2
     exit 1
   }
 }
@@ -228,11 +265,20 @@ expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 elsewhere -
 expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 group.inside 0 skipped
 expect_ti mapped_outside_branch_probe mapped_outside_branch_manual_1 group.inside 1 skipped
 
+# mapped_revise_probe: revision after producer clear (shrink/grow/cleared index 0).
+expect_ti mapped_revise_probe mapped_revise_manual_1 shrink_out 3 removed 1
+expect_ti mapped_revise_probe mapped_revise_manual_1 shrink_out 0 success 2
+expect_ti mapped_revise_probe mapped_revise_manual_1 shrink_out 2 success 1
+expect_ti mapped_revise_probe mapped_revise_manual_1 grow_out 2 success 1
+expect_ti mapped_revise_probe mapped_revise_manual_1 grow_out 0 success 2
+expect_ti mapped_revise_probe mapped_revise_manual_1 grow_cleared_out 2 success 1
+expect_ti mapped_revise_probe mapped_revise_manual_1 grow_cleared_out 0 success 3
+
 dump() {
   local dag="$1" run="$2"
   printf '### %s/%s\n' "$dag" "$run"
   echo "run=$(P "select coalesce(state, 'null') || '|' || run_type from dag_run where dag_id = '$dag' and run_id = '$run'")"
-  echo "tis=$(P "select string_agg(task_id || ':' || region_index || ':' || coalesce(state, 'null') || ':' || try_number || ':' || (end_date is not null), ',' order by task_id, region_index, try_number) from task_instance where dag_id = '$dag' and run_id = '$run'")"
+  echo "tis=$(P "select string_agg(task_id || ':' || region_index || ':' || coalesce(state, 'null') || ':' || try_number || ':' || max_tries || ':' || (end_date is not null), ',' order by task_id, region_index, try_number) from task_instance where dag_id = '$dag' and run_id = '$run'")"
   echo "regions=$(P "select string_agg(node_id || ':' || coalesce(parent_region_index::text, '-'), ',' order by node_id) from dynamic_region where dag_id = '$dag' and run_id = '$run'")"
   echo "xcom=$(P "select string_agg(key || '=' || value::text, ',' order by key) from xcom_v2 x join task_instance t on t.id = x.task_instance_id where t.dag_id = '$dag' and t.run_id = '$run' and t.task_id like 'consume%'")"
   # Column by column: the promoted placeholder (index 0) and a created instance (index 1) of a
