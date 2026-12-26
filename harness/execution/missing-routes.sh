@@ -216,10 +216,13 @@ compare_case "ct-wrong-subject" GET "/execution/connection-tests/$CT_ORIG/connec
 CT2_ORIG="0199c1f0-0000-7000-8000-000000000097"
 CT2_NATIVE="0199c1f0-0000-7000-8000-000000000098"
 psql_q "insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at, commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted, active_connection_id) values
-  ('$CT2_ORIG','tok2-orig','conn_x','pending','generic',now(),now(),false,false,false,false,'conn_x'),
-  ('$CT2_NATIVE','tok2-native','conn_x','pending','generic',now(),now(),false,false,false,false,'conn_x')" >/dev/null
+  ('$CT2_ORIG','tok2-orig','conn_x','pending','generic',now(),now(),false,false,false,false,'conn_x')" >/dev/null
 t=$(mktemp -d)
 hit_once "$t/ref" "$BASE" "$(mint workload "$CT2_ORIG")" GET "/execution/connection-tests/$CT2_ORIG/connection" ""
+# release the slot on the shared DB before inserting the native-side row
+hit_once "$t/refdone" "$BASE" "$(mint workload "$CT2_ORIG")" PATCH "/execution/connection-tests/$CT2_ORIG" '{"state":"failed","result_message":"done"}' "" >/dev/null
+psql_q "insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at, commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted, active_connection_id) values
+  ('$CT2_NATIVE','tok2-native','conn_x','pending','generic',now(),now(),false,false,false,false,'conn_x')" >/dev/null
 hit_once "$t/nat" "$NATIVE" "$(mint workload "$CT2_NATIVE")" GET "/execution/connection-tests/$CT2_NATIVE/connection" ""
 echo "CASE ct-second-get status ref=$(cat "$t/ref.status") native=$(cat "$t/nat.status")"
 rbn=$(cat "$t/ref.body" | normalize_json || true); nbn=$(cat "$t/nat.body" | normalize_json || true)
