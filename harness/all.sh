@@ -298,6 +298,11 @@ executors_ab() {
     diff -q /tmp/suite-executors-original.txt /tmp/suite-executors-rust.txt &&
     sh harness/scheduler/executor-refusal.sh
 }
+local_executor_ab() {
+  sh harness/scheduler/local-executor.sh original > /tmp/suite-local-executor-original.txt &&
+    sh harness/scheduler/local-executor.sh --rust > /tmp/suite-local-executor-rust.txt &&
+    diff -q /tmp/suite-local-executor-original.txt /tmp/suite-local-executor-rust.txt
+}
 task_instance_dry_run_ab() {
   sh harness/api/task-instance-dry-run.sh original > /tmp/suite-task-instance-dry-run-original.txt &&
     sh harness/api/task-instance-dry-run.sh --rust > /tmp/suite-task-instance-dry-run-rust.txt &&
@@ -487,6 +492,7 @@ step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
 step "scheduler/start-from-trigger" start_from_trigger_ab
 step "scheduler/executors" executors_ab
+step "scheduler/local-executor" local_executor_ab
 step "scheduler/reschedule" reschedule_ab
 step "scheduler/asset-runs" sh harness/scheduler/asset-runs.sh
 step "triggerer/deadline-callback" sh scripts/deadline_trigger_probe.sh

@@ -263,7 +263,7 @@ fn dag_data_error(
 
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
-    pub redis_url: String,
+    pub redis_url: Option<String>,
     pub heartbeat_secs: f64,
     pub idle_sleep_secs: f64,
     pub parallel_slots: i64,
@@ -309,10 +309,21 @@ impl SchedulerConfig {
             only_idle: airflow_config::get("scheduler", "only_idle")
                 .and_then(|value| airflow_config::parse_bool(&value))
                 .unwrap_or(false),
-            redis_url: airflow_config::celery_broker_url(
-                "RUST_SCHEDULER_REDIS_URL",
-                "redis://localhost:16379/0",
-            )?,
+            redis_url: if airflow_config::executor::executor_names()
+                .map(|names| {
+                    names.iter().any(|name| {
+                        name.module_path == airflow_config::executor::CELERY_EXECUTOR_PATH
+                    })
+                })
+                .unwrap_or(false)
+            {
+                Some(airflow_config::celery_broker_url(
+                    "RUST_SCHEDULER_REDIS_URL",
+                    "redis://localhost:16379/0",
+                )?)
+            } else {
+                None
+            },
             heartbeat_secs: number("scheduler", "scheduler_heartbeat_sec", 5.0),
             idle_sleep_secs: number("scheduler", "scheduler_idle_sleep_time", 1.0),
             parallel_slots: count("core", "parallelism", 32)?,
@@ -459,6 +470,8 @@ pub struct Scheduler {
     effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
     /// The parsed `[core] executor` list, validated at start.
     executors: Vec<ExecutorName>,
+    /// LocalExecutor supervisor process, when configured.
+    local_executor: Option<crate::local_executor::LocalExecutorSupervisor>,
     /// Pool warnings already printed, so a pool that can never run is reported when its line
     /// changes instead of once per pass.
     pub(crate) warned_pool_lines: std::sync::Mutex<HashSet<String>>,
@@ -1040,7 +1053,15 @@ pub(crate) async fn handle_attempt_failure(
 /// named separately because it is the 3.4.1 default and arrives next, so "not available yet" is
 /// a truer message than "unknown".
 fn validate_executors(executors: &[ExecutorName]) -> Result<(), SchedulerError> {
-    const SUPPORTED: &str = "CeleryExecutor";
+    const SUPPORTED: &str = "CeleryExecutor, LocalExecutor";
+    let has_local = executors
+        .iter()
+        .any(|executor| executor.module_path == LOCAL_EXECUTOR_PATH);
+    if has_local && executors.len() > 1 {
+        return Err(SchedulerError::Config(
+            "mixed executors are not supported yet; configure either LocalExecutor or CeleryExecutor".into(),
+        ));
+    }
     for executor in executors {
         if let Some(team) = executor.team_label() {
             return Err(SchedulerError::Config(format!(
@@ -1049,12 +1070,7 @@ fn validate_executors(executors: &[ExecutorName]) -> Result<(), SchedulerError> 
             )));
         }
         match executor.module_path.as_str() {
-            CELERY_EXECUTOR_PATH => {}
-            LOCAL_EXECUTOR_PATH => {
-                return Err(SchedulerError::Config(format!(
-                    "LocalExecutor is not available yet; supported executors: {SUPPORTED}"
-                )));
-            }
+            CELERY_EXECUTOR_PATH | LOCAL_EXECUTOR_PATH => {}
             path => {
                 return Err(SchedulerError::Config(format!(
                     "executor {} ({path}) has no native implementation; supported executors: {SUPPORTED}",
@@ -1081,10 +1097,20 @@ impl Scheduler {
             .map_err(|err| SchedulerError::Config(err.to_string()))?;
         validate_executors(&executors)?;
         let default_executor = default_executor(&executors);
+        let local_executor = if default_executor.module_path == LOCAL_EXECUTOR_PATH {
+            Some(crate::local_executor::LocalExecutorSupervisor::start(
+                config.parallel_slots,
+            )?)
+        } else {
+            None
+        };
         let pool = airflow_db::pool()
             .await
             .ok_or_else(|| SchedulerError::Database(sqlx::Error::PoolClosed))?;
-        let (result_source, result_line) = crate::executor_events::ResultSource::from_config();
+        let (mut result_source, result_line) = crate::executor_events::ResultSource::from_config();
+        if local_executor.is_some() {
+            result_source = crate::executor_events::ResultSource::Unsupported;
+        }
         println!("{result_line}");
         println!(
             "airflow-scheduler: using executor {}",
@@ -1143,6 +1169,7 @@ impl Scheduler {
             run_failures: std::sync::Mutex::new(HashMap::new()),
             effective: std::sync::Mutex::new(HashMap::new()),
             executors,
+            local_executor,
             warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
             last_pool_warning: std::sync::Mutex::new(None),
         };
@@ -1152,6 +1179,9 @@ impl Scheduler {
 
     /// `Job.complete_execution`: a finite loop leaves a finished job row, not a stale heartbeat.
     pub async fn complete(&self) -> Result<(), SchedulerError> {
+        if let Some(executor) = &self.local_executor {
+            executor.end(self.pool, self.job_id).await;
+        }
         sqlx::query("update job set state = 'success', end_date = now() where id = $1")
             .bind(self.job_id)
             .execute(self.pool)
@@ -1234,7 +1264,17 @@ impl Scheduler {
         actions += self.create_scheduled_runs(&mut skipped).await?;
         actions += self.check_trigger_timeouts().await?;
         actions += self.check_awaiting_input_timeouts().await?;
-        actions += self.process_executor_events().await?;
+        if let Some(executor) = &self.local_executor {
+            executor.ensure_running()?;
+            executor.sync(self.pool, self.job_id).await?;
+            if executor.is_fatal() {
+                return Err(SchedulerError::Config(
+                    "local executor supervisor is not available".into(),
+                ));
+            }
+        } else {
+            actions += self.process_executor_events().await?;
+        }
         actions += self.check_stuck_queued().await?;
         actions += self.start_queued_runs().await?;
 
@@ -1846,10 +1886,13 @@ impl Scheduler {
         let mut actions = 0;
         for row in &rows {
             let id: String = row.get("id");
-            if row
-                .try_get::<Option<String>, _>("external_executor_id")?
-                .is_some()
-            {
+            // Only Celery can adopt: `LocalExecutor` keeps `try_adopt_task_instances`, which
+            // hands every attempt back to be reset.
+            let can_adopt = self.local_executor.is_none()
+                && row
+                    .try_get::<Option<String>, _>("external_executor_id")?
+                    .is_some();
+            if can_adopt {
                 sqlx::query(
                     "update task_instance set queued_by_job_id = $2, last_heartbeat_at = coalesce(last_heartbeat_at, now()), updated_at = now() where id = $1::uuid",
                 )
@@ -2357,7 +2400,7 @@ mod tests {
 
     fn config(num_runs: i64, only_idle: bool) -> SchedulerConfig {
         SchedulerConfig {
-            redis_url: String::new(),
+            redis_url: None,
             heartbeat_secs: 1.0,
             idle_sleep_secs: 0.1,
             parallel_slots: 1,
@@ -2400,7 +2443,7 @@ mod tests {
         // The scheduler connects through `airflow_db::pool()`, which reads this setting.
         unsafe { std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn()) };
         let mut config = SchedulerConfig::from_config().expect("config");
-        config.redis_url = String::new();
+        config.redis_url = None;
         let scheduler = Scheduler::start(config).await.expect("scheduler start");
         let pool = scheduler.pool;
         sqlx::raw_sql(
@@ -2468,6 +2511,67 @@ mod tests {
                 .expect("callbacks");
         assert_eq!(callbacks, 1);
         scheduler.complete().await.expect("job complete");
+    }
+
+    /// `try_adopt_task_instances`: Celery keeps its attempt, `LocalExecutor` hands it back.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    #[allow(unsafe_code)]
+    async fn only_celery_adopts_an_orphaned_attempt() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        unsafe {
+            std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn());
+            std::env::set_var("AIRFLOW__CORE__EXECUTOR", "CeleryExecutor");
+        }
+        let mut config = SchedulerConfig::from_config().expect("config");
+        config.redis_url = None;
+        let mut scheduler = Scheduler::start(config).await.expect("scheduler start");
+        let pool = scheduler.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('orphan', false, false, 'dags-folder', '/opt/airflow/dags/orphan.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            values (nextval('dag_run_id_seq'), 'orphan', 'r', 'manual', now(), 'running', now());
+            insert into job (id, job_type, state, latest_heartbeat)
+            values (1000000, 'SchedulerJob', 'failed', now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, state, working_set, queued_by_job_id,
+                                       external_executor_id)
+            values ('00000000-0000-4000-8000-0000000000bb'::uuid, 't', 'orphan', 'r', 1, 0,
+                    'default_pool', 1, 'default', 'queued', true, 1000000, 'ext');
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        let owner = "select queued_by_job_id, state from task_instance where working_set";
+
+        scheduler
+            .adopt_or_reset_orphaned_tasks()
+            .await
+            .expect("adopt");
+        let row: (Option<i32>, Option<String>) =
+            sqlx::query_as(owner).fetch_one(pool).await.expect("row");
+        assert_eq!(row, (Some(scheduler.job_id), Some("queued".to_string())));
+
+        scheduler.local_executor = Some(crate::local_executor::LocalExecutorSupervisor::idle());
+        sqlx::query("update task_instance set queued_by_job_id = 1000000")
+            .execute(pool)
+            .await
+            .expect("orphan again");
+        scheduler
+            .adopt_or_reset_orphaned_tasks()
+            .await
+            .expect("reset");
+        let row: (Option<i32>, Option<String>) =
+            sqlx::query_as(owner).fetch_one(pool).await.expect("row");
+        assert_eq!(row.1, None, "reset to a fresh attempt");
     }
 
     #[test]
@@ -2671,6 +2775,7 @@ mod tests {
             effective: Mutex::new(HashMap::new()),
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
                 .expect("valid executor config"),
+            local_executor: None,
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };
@@ -2693,11 +2798,8 @@ mod tests {
     fn only_celery_passes_validation_and_the_others_are_named() {
         validate_executors(&executors("CeleryExecutor", false)).expect("Celery is supported");
 
-        let err = validate_executors(&executors("LocalExecutor", false)).unwrap_err();
-        let message = err.to_string();
-        assert!(message.contains("LocalExecutor"), "{message}");
-        assert!(message.contains("not available yet"), "{message}");
-        assert!(message.contains("CeleryExecutor"), "{message}");
+        validate_executors(&executors("LocalExecutor", false))
+            .expect("LocalExecutor is now supported");
 
         let err = validate_executors(&executors("KubernetesExecutor", false)).unwrap_err();
         let message = err.to_string();

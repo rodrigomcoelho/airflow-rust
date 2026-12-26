@@ -2412,7 +2412,7 @@ mod tests {
             pool,
             job_id: 0,
             config: SchedulerConfig {
-                redis_url: String::new(),
+                redis_url: None,
                 heartbeat_secs: 1.0,
                 idle_sleep_secs: 0.1,
                 parallel_slots: 1,
@@ -2439,6 +2439,7 @@ mod tests {
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
+            local_executor: None,
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };
@@ -2590,7 +2591,7 @@ mod tests {
             pool,
             job_id: 0,
             config: SchedulerConfig {
-                redis_url: String::new(),
+                redis_url: None,
                 heartbeat_secs: 1.0,
                 idle_sleep_secs: 0.1,
                 parallel_slots: 1,
@@ -2617,6 +2618,7 @@ mod tests {
             run_failures: Mutex::new(HashMap::new()),
             effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
+            local_executor: None,
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };

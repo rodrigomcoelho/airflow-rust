@@ -388,6 +388,10 @@ fn handle_frame(
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if airflow_worker::local::is_local(&args) {
+        std::process::exit(airflow_worker::local::run_local(&args));
+    }
     let url = match airflow_config::celery_broker_url(
         "RUST_WORKER_REDIS_URL",
         "redis://localhost:16379/0",
