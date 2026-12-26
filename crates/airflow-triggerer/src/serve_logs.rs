@@ -119,9 +119,15 @@ fn authorized(state: &Logs, request: &Request) -> Result<Claims, &'static str> {
         .headers()
         .get(header::AUTHORIZATION)
         .ok_or("missing Authorization header")?;
-    let token = header.to_str().map_err(|_| "invalid Authorization header")?.trim();
+    let token = header
+        .to_str()
+        .map_err(|_| "invalid Authorization header")?
+        .trim();
     let token = token.strip_prefix("Bearer ").unwrap_or(token);
-    let secret = state.secret.as_deref().ok_or("api secret_key is not configured")?;
+    let secret = state
+        .secret
+        .as_deref()
+        .ok_or("api secret_key is not configured")?;
     let mut validation = Validation::new(Algorithm::HS512);
     validation.set_audience(&[AUDIENCE]);
     validation.set_required_spec_claims(&["exp", "nbf", "iat"]);
@@ -256,43 +262,36 @@ mod tests {
             .as_secs() as i64
     }
 
-    /// A token shaped exactly like Airflow 3.4.1's log-server JWT (same claims, same header,
-    /// a manual run_id whose `+00:00` is kept as `+` in a URL path) must be accepted.
+    /// A token produced by Airflow 3.4.1's JWTGenerator (HS512, audience task-instance-logs,
+    /// the same claims and header, and a manual run_id whose `+00:00` stays `+` in a URL path)
+    /// must be accepted.
     #[test]
-    fn accepts_token_shaped_like_airflow_341() {
-        let secret = "DjJPjwBb0OEOO4ueMJD6cg==";
+    fn accepts_token_from_airflow_341() {
         let logs = Logs {
             base: PathBuf::from("/tmp"),
-            secret: Some(secret.to_string()),
+            secret: Some(
+                "test-only-log-server-secret-not-used-anywhere-else-0123456789abcdef".to_string(),
+            ),
             leeway: 30,
         };
-        let now = now();
-        let claims = json!({
-            "aud": "task-instance-logs",
-            "exp": now + 30,
-            "filename": "dag_id=d/run_id=manual__2026-01-01T00:00:00+00:00/task_id=t/attempt=1.log.trigger.1.log",
-            "iat": now,
-            "jti": "abc123",
-            "nbf": now,
-        });
-        let mut header = Header::new(Algorithm::HS512);
-        header.kid = Some("not-used".to_string());
-        header.typ = Some("JWT".to_string());
-        let token = jsonwebtoken::encode(
-            &header,
-            &claims,
-            &EncodingKey::from_secret(secret.as_bytes()).expect("key"),
-        )
-        .expect("token");
+        let token = "eyJhbGciOiJIUzUxMiIsImtpZCI6Im5vdC11c2VkIiwidHlwIjoiSldUIn0.\
+            eyJmaWxlbmFtZSI6ImRhZ19pZD1kL3J1bl9pZD1tYW51YWxfXzIwMjYtMDEtMDFUMDA6MDA6MDAr\
+            MDA6MDAvdGFza19pZD10L2F0dGVtcHQ9MS5sb2cudHJpZ2dlci4xLmxvZyIsImp0aSI6IjA2OTIw\
+            MWE5ZGFmNTQwZjk5MTVkMWJkYmRjYWFiMjAwIiwiYXVkIjoidGFzay1pbnN0YW5jZS1sb2dzIiwi\
+            bmJmIjoxNzk4MzA3ODM5LCJleHAiOjIxMTM2Njc4MzksImlhdCI6MTc5ODMwNzgzOX0.\
+            Tl9PP1K8bOCfnPcmQRvaPuvLcpCt5yqmqkghkQmfWVmyMiOiShs6aHKJCZCinruLr-e0V8W5ng28\
+            wTB5FuJ3dQ";
         let req = Request::builder()
             .uri("/log/x")
             .header(header::AUTHORIZATION, token)
             .body(axum::body::Body::empty())
             .expect("request");
-        let claims = authorized(&logs, &req).expect("3.4.1-shaped token must decode");
+        let claims = authorized(&logs, &req).expect("3.4.1 token must decode");
         assert_eq!(
             claims.filename.as_deref(),
-            Some("dag_id=d/run_id=manual__2026-01-01T00:00:00+00:00/task_id=t/attempt=1.log.trigger.1.log")
+            Some(
+                "dag_id=d/run_id=manual__2026-01-01T00:00:00+00:00/task_id=t/attempt=1.log.trigger.1.log"
+            )
         );
     }
 
