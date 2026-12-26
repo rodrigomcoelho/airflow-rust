@@ -26,6 +26,8 @@ pub struct LocalExecutorSupervisor {
 
 struct Inner {
     running: Option<Running>,
+    /// Process group of the last supervisor, still known while `end` waits for it.
+    pgid: Option<i32>,
     restarts: u32,
     last_spawn: Option<Instant>,
     fatal: bool,
@@ -51,6 +53,7 @@ impl LocalExecutorSupervisor {
             parallelism,
             inner: Arc::new(Mutex::new(Inner {
                 running: None,
+                pgid: None,
                 restarts: 0,
                 last_spawn: None,
                 fatal: false,
@@ -153,6 +156,7 @@ impl LocalExecutorSupervisor {
             dead_monitor.store(true, Ordering::SeqCst);
         });
 
+        inner.pgid = Some(pgid);
         inner.running = Some(Running {
             pgid,
             to_child: to_child_tx,
@@ -247,30 +251,19 @@ impl LocalExecutorSupervisor {
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
-        // insert in_flight
-        {
+        let to_child = {
             let mut inner = self
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            inner.in_flight.insert(inbound.external_id.clone(), ti_id);
-        }
-        let to_child = {
-            let inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(running) = inner.running.as_ref() else {
-                self.inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .in_flight
-                    .remove(&inbound.external_id);
+            let Some(running) = &inner.running else {
                 return Err(SchedulerError::Config(
                     "local executor supervisor is not running".into(),
                 ));
             };
-            running.to_child.clone()
+            let to_child = running.to_child.clone();
+            inner.in_flight.insert(inbound.external_id.clone(), ti_id);
+            to_child
         };
         let line = inbound.line();
         match to_child.try_send(line) {
@@ -397,6 +390,19 @@ impl LocalExecutorSupervisor {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => break,
             }
+        }
+    }
+
+    /// `LocalExecutor.terminate` while `end` waits: kill the supervisor. Task processes lead
+    /// their own groups and outlive it, as they outlive a killed 3.4.1 worker.
+    pub fn kill(&self) {
+        let pgid = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pgid;
+        if let Some(pgid) = pgid {
+            kill_group(pgid, "-KILL");
         }
     }
 
@@ -560,5 +566,64 @@ mod tests {
         });
         executor.end(&down_database(), 1).await;
         assert!(task.join().unwrap(), "end() returned before the task did");
+    }
+
+    /// A process that leads its own group, standing in for the supervisor.
+    fn group_leader() -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .expect("sleep")
+    }
+
+    #[tokio::test]
+    async fn a_second_signal_kills_the_supervisor_that_end_waits_for() {
+        let mut child = group_leader();
+        let (to_child, _from_scheduler) = mpsc::sync_channel(1);
+        let (_results, result_rx) = mpsc::channel();
+        let executor = supervisor(Some(Running {
+            pgid: child.id() as i32,
+            to_child,
+            result_rx,
+            dead: Arc::new(AtomicBool::new(false)),
+            _threads: Vec::new(),
+            reader_handle: None,
+        }));
+        executor.inner.lock().unwrap().pgid = Some(child.id() as i32);
+        let waited = tokio::time::timeout(
+            Duration::from_millis(300),
+            executor.end(&down_database(), 1),
+        )
+        .await;
+        assert!(waited.is_err(), "end() must still be waiting");
+        executor.kill();
+        assert!(!child.wait().expect("wait").success());
+    }
+
+    #[test]
+    fn a_dead_supervisor_leaves_its_attempts_to_be_failed() {
+        let mut child = group_leader();
+        let (to_child, _from_scheduler) = mpsc::sync_channel(1);
+        let (_results, result_rx) = mpsc::channel();
+        let executor = supervisor(Some(Running {
+            pgid: child.id() as i32,
+            to_child,
+            result_rx,
+            dead: Arc::new(AtomicBool::new(true)),
+            _threads: Vec::new(),
+            reader_handle: None,
+        }));
+        executor
+            .inner
+            .lock()
+            .unwrap()
+            .in_flight
+            .insert("a".into(), "ti-a".into());
+        // The restart needs the worker binary, which a unit test does not have.
+        let _ = executor.ensure_running();
+        assert_eq!(executor.inner.lock().unwrap().lost["a"], "ti-a");
+        assert!(!child.wait().expect("wait").success());
     }
 }

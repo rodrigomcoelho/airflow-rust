@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # WK-12: LocalExecutor runs tasks through the local supervisor (no Redis). Compares normal
 # success, a task process killed by SIGKILL, a task command that fails on import, and orphan
-# handling after scheduler restart. Both sides use LocalExecutor.
+# handling after scheduler restart, and SIGTERM with a task running (the scheduler waits for it).
+# Both sides use LocalExecutor.
 # Usage: harness/scheduler/local-executor.sh [original|--rust]
 set -euo pipefail
 exec < /dev/null
@@ -148,6 +149,33 @@ start_scheduler
 
 # After restart the orphaned running attempt must be handled (reset/fail path) and run reaches a terminal state.
 wait_state local_executor_long long1 success 180
+
+# SIGTERM with a task running: `executor.end()` waits for it, then the job ends as success.
+create_run local_executor_long term1 2026-12-02T00:00:00Z
+for _ in $(seq 1 60); do
+  st="$(psql_q "select coalesce(state,'null') from task_instance where dag_id='local_executor_long' and run_id='term1' and task_id='long_running'")"
+  [ "$st" = "running" ] && break
+  sleep 1
+done
+[ "${st:-}" = "running" ] || { echo "long task never reached running (state=${st:-null})" >&2; dump_scheduler_log; exit 1; }
+job="$(psql_q "select queued_by_job_id from task_instance where dag_id='local_executor_long' and run_id='term1' and working_set")"
+if [ "$MODE" = "--rust" ]; then
+  kill_own "airflow-scheduler"
+else
+  $COMPOSE kill -s TERM airflow-scheduler >/dev/null 2>&1
+fi
+job_state=""
+for _ in $(seq 1 90); do
+  job_state="$(psql_q "select state from job where id=${job}")"
+  [ "$job_state" = "success" ] && break
+  sleep 1
+done
+# Task state, job state, and whether the job ended after the task did.
+sigterm="$(psql_q "select 'sigterm|' || ti.state || '|' || j.state || '|' || coalesce((j.end_date >= ti.end_date)::text, 'null') from task_instance ti join job j on j.id = ti.queued_by_job_id where ti.dag_id='local_executor_long' and ti.run_id='term1' and j.id=${job}")"
+echo "$sigterm"
+[ "$sigterm" = "sigterm|success|success|true" ] || { dump_scheduler_log; exit 1; }
+start_scheduler
+wait_state local_executor_long term1 success 90
 
 # Idle memory measurement (not compared): write scheduler+supervisor RSS on both sides.
 {
