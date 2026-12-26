@@ -6,7 +6,7 @@
 job_for() {
   case $1 in
     "$PREFIX-ui") printf 'Build the UI bundle\n' ;;
-    "$PREFIX-server-"*) printf 'Build the server binaries (linux/%s)\n' "${1#"$PREFIX-server-"}" ;;
+    "$PREFIX-server-"*) printf 'Build the server binaries (%s)\n' "${1#"$PREFIX-server-"}" ;;
   esac
 }
 
