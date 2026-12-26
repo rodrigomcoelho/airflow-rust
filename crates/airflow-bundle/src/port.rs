@@ -106,9 +106,14 @@ pub fn validate(specs: &[BundleSpec]) -> Result<(), BundleError> {
     Ok(())
 }
 
-/// `sync_bundles_to_db(deactivate_missing=True)` (`bundles/manager.py:355-453`): activate the
-/// configured bundles, deactivate the rest and drop their import errors.
-pub async fn sync(pool: &PgPool, specs: &[BundleSpec]) -> Result<usize, BundleError> {
+/// `sync_bundles_to_db` (`bundles/manager.py:355-453`): activate the configured bundles and,
+/// when `deactivate_missing`, deactivate the rest and drop their import errors. A bundle-scoped
+/// dag processor passes `false` so parallel processors do not deactivate each other's bundles.
+pub async fn sync(
+    pool: &PgPool,
+    specs: &[BundleSpec],
+    deactivate_missing: bool,
+) -> Result<usize, BundleError> {
     validate(specs)?;
     let mut tx = pool.begin().await?;
     for spec in specs {
@@ -127,12 +132,16 @@ pub async fn sync(pool: &PgPool, specs: &[BundleSpec]) -> Result<usize, BundleEr
         .await?;
     }
     let names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
-    let deactivated: Vec<String> = sqlx::query_scalar(
-        "update dag_bundle set active = false where not (name = any($1)) returning name",
-    )
-    .bind(&names)
-    .fetch_all(&mut *tx)
-    .await?;
+    let deactivated: Vec<String> = if deactivate_missing {
+        sqlx::query_scalar(
+            "update dag_bundle set active = false where not (name = any($1)) returning name",
+        )
+        .bind(&names)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        Vec::new()
+    };
     for name in &deactivated {
         sqlx::query("delete from import_error where bundle_name = $1")
             .bind(name)
