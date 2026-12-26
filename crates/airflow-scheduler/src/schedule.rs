@@ -1443,7 +1443,7 @@ impl Scheduler {
                     result.changes.remove(blocked);
                 }
             }
-            ti_mutation::apply_changes(tx, &by_id, &results).await?;
+            ti_mutation::apply_changes_when_state(tx, &by_id, &results, "up_for_retry").await?;
         }
         Ok(())
     }
@@ -2643,10 +2643,54 @@ mod tests {
     /// Two retried instances of one run can belong to different Dag versions; refresh must read
     /// each version's document, not reuse the first instance's version for the whole batch.
     #[tokio::test]
-    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN and a python3 interpreter"]
     async fn retry_hook_groups_retried_instances_by_dag_version() {
         use crate::port::SchedulerConfig;
         use std::sync::Mutex;
+
+        // A fake hook child that echoes the dag version into queue, proving each TI was
+        // mutated with its own version's document.
+        let script = std::env::temp_dir().join(format!(
+            "retry-hook-fake-{}-{}.py",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(
+            &script,
+            r#"
+import json, sys
+def reply(r):
+    sys.stdout.write(json.dumps(r) + "\n"); sys.stdout.flush()
+dags=[]
+reply({"ok": True, "hook": True})
+for line in sys.stdin:
+    req = json.loads(line)
+    doc = req.get("dag") or {}
+    ver = doc.get("version_id")
+    if doc.get("data") is not None:
+        if ver in dags: dags.remove(ver)
+        dags.append(ver)
+        while len(dags) > 4: dags.pop(0)
+    elif ver not in dags:
+        reply({"id": req.get("id"), "ok": False, "error": {"type":"DagNotLoaded","message":ver}})
+        continue
+    answers=[]
+    for item in req.get("tis") or []:
+        answers.append({"id": item["id"], "changes": {"queue": ver}})
+    reply({"id": req.get("id"), "ok": True, "tis": answers})
+"#,
+        )
+        .expect("write fake hook");
+        std::env::set_var(
+            "RUST_TI_MUTATION_CHILD",
+            format!("python3 {}", script.display()),
+        );
+        airflow_dags::ti_mutation::initialize()
+            .await
+            .expect("initialize fake hook");
 
         let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -2786,6 +2830,27 @@ mod tests {
             .retry_hook(&mut tx, "d", "run1", &ready)
             .await
             .expect("retry hook");
+
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "select id::text, queue from task_instance order by id::text",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .expect("rows");
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "00000000-0000-0000-0000-000000000101".to_string(),
+                    "00000000-0000-0000-0000-000000000001".to_string(),
+                ),
+                (
+                    "00000000-0000-0000-0000-000000000102".to_string(),
+                    "00000000-0000-0000-0000-000000000002".to_string(),
+                ),
+            ],
+            "each retried TI must be mutated with its own dag version document"
+        );
     }
 
     /// A retried TI with no TI/run Dag version must not block scheduling: skip hook refresh.
