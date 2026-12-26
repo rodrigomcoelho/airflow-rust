@@ -185,7 +185,7 @@ P "update dag set is_paused = true" >/dev/null
 P "update dag set is_paused = false where dag_id = '$RETRY'" >/dev/null
 $COMPOSE start airflow-worker >/dev/null
 if [ "$MODE" = "--rust" ]; then
-  RUST_TI_MUTATION_CHILD="$CHILD" sh scripts/run-rust-scheduler.sh --num-runs 60 \
+  RUST_TI_MUTATION_CHILD="$CHILD" sh scripts/run-rust-scheduler.sh --num-runs 300 \
     > "$WORK/retry-scheduler.log" 2>&1 &
   SCHED=$!
 else
