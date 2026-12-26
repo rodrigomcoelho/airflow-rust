@@ -123,19 +123,18 @@ impl Config {
             child,
             workdir,
             child_work,
-            child_timeout: number("dag_processor", "dag_file_processor_timeout", 50.0),
-            min_file_process_interval: number("dag_processor", "min_file_process_interval", 30.0),
-            refresh_interval: number("dag_processor", "refresh_interval", 5.0),
-            min_serialized_update_interval: Some(number(
+            child_timeout: config_int("dag_processor", "dag_file_processor_timeout", 50)? as f64,
+            min_file_process_interval: config_int("dag_processor", "min_file_process_interval", 30)?
+                as f64,
+            refresh_interval: config_int("dag_processor", "refresh_interval", 5)? as f64,
+            min_serialized_update_interval: Some(config_int(
                 "core",
                 "min_serialized_dag_update_interval",
-                30.0,
-            )),
-            max_callbacks_per_loop: number("dag_processor", "max_callbacks_per_loop", 20.0) as i64,
-            dags_are_paused_at_creation: airflow_config::get("core", "dags_are_paused_at_creation")
-                .map(|value| value.trim().eq_ignore_ascii_case("true"))
-                .unwrap_or(true),
-            parsing_processes: number("dag_processor", "parsing_processes", 2.0).max(1.0) as usize,
+                30,
+            )? as f64),
+            max_callbacks_per_loop: config_int("dag_processor", "max_callbacks_per_loop", 20)?,
+            dags_are_paused_at_creation: config_bool("core", "dags_are_paused_at_creation", true)?,
+            parsing_processes: config_int("dag_processor", "parsing_processes", 2)?.max(1) as usize,
             pool_recycle_requests: std::env::var("RUST_DAGPROC_POOL_RECYCLE")
                 .ok()
                 .and_then(|value| value.parse().ok())
@@ -149,13 +148,16 @@ impl Config {
                     )
                 })
                 .unwrap_or(true),
-            dag_discovery_safe_mode: airflow_config::get("core", "dag_discovery_safe_mode")
-                .and_then(|value| airflow_config::parse_bool(&value))
-                .unwrap_or(true),
-            ignore_syntax: IgnoreSyntax::parse(
-                &airflow_config::get("core", "dag_ignore_file_syntax").unwrap_or_default(),
-            )
-            .unwrap_or(IgnoreSyntax::Glob),
+            dag_discovery_safe_mode: config_bool("core", "dag_discovery_safe_mode", true)?,
+            ignore_syntax: {
+                let raw = airflow_config::get("core", "dag_ignore_file_syntax")
+                    .unwrap_or_else(|| "glob".to_string());
+                IgnoreSyntax::parse(&raw).map_err(|_| {
+                    Error::Config(format!(
+                        "[core] dag_ignore_file_syntax value {raw:?} is not valid"
+                    ))
+                })?
+            },
             custom_might_contain_dag: custom_might_contain_dag(
                 airflow_config::get("core", "might_contain_dag_callable").as_deref(),
             ),
@@ -231,16 +233,28 @@ fn config_int(section: &str, key: &str, default: i64) -> Result<i64, Error> {
     }
 }
 
+fn config_bool(section: &str, key: &str, default: bool) -> Result<bool, Error> {
+    match airflow_config::get(section, key) {
+        Some(value) => airflow_config::parse_bool(&value).ok_or_else(|| {
+            Error::Config(format!(
+                "[{section}] {key} value {value:?} is not a valid boolean"
+            ))
+        }),
+        None => Ok(default),
+    }
+}
+
 /// `validate_dag_bundle_arg` (`utils/cli.py:816-822`): every `--bundle-name` must be a configured
-/// bundle; 3.4.1 exits with `Bundles not found: <names>`. An unreadable list is left to the child,
-/// which reports its own configuration error.
+/// bundle; 3.4.1 exits with `Bundles not found: <names>`. A missing config falls back to the
+/// default bundle list, like the manager; an unparsable present list is a config error.
 fn validate_bundle_names(names: &[String]) -> Result<(), Error> {
     if names.is_empty() {
         return Ok(());
     }
-    let Some(raw) = airflow_config::get("dag_processor", "dag_bundle_config_list") else {
-        return Ok(());
-    };
+    let raw = airflow_config::get("dag_processor", "dag_bundle_config_list").unwrap_or_else(|| {
+        r#"[{"name":"dags-folder","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle","kwargs":{}}]"#
+            .to_string()
+    });
     let known = parse_bundle_names(&raw).ok_or_else(|| {
         Error::Config("dag_processor.dag_bundle_config_list is not a valid bundle list".to_string())
     })?;
@@ -5093,6 +5107,57 @@ done
         .await
         .expect("flag");
         assert!(!exceeds, "backfill runs are not counted");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn legacy_mode_marks_a_removed_dag_stale() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let mut config = db_config();
+        config.incremental = false;
+        let mut processor = parse_processor_with_pool(config, pool.clone());
+        let file = file_from(fixture_named(&["canary"]));
+        processor.persist(&file).await.expect("persist");
+        // The file was parsed before but is now gone; the finished time is recent, the last
+        // parsed time is old, so the stale scan must mark the Dag stale in legacy mode too.
+        sqlx::query(
+            "update dag set last_parsed_time = now() - interval '120 seconds' where dag_id = 'canary'",
+        )
+        .execute(&pool)
+        .await
+        .expect("age dag");
+        processor.parsed.insert(
+            ("dags-folder".to_string(), "fixture.py".to_string()),
+            ParsedState {
+                snapshot: None,
+                parsed_at: std::time::Instant::now(),
+                finished_at: chrono::Utc::now(),
+            },
+        );
+        processor.last_cleanup = None;
+        let stale = processor
+            .cleanup_stale(&[airflow_bundle::BundleSpec {
+                name: "dags-folder".to_string(),
+                classpath: "airflow.dag_processing.bundles.local.LocalDagBundle".to_string(),
+                kwargs: serde_json::json!({}),
+                path: "/opt/airflow/dags".to_string(),
+                custom_importers: false,
+                refresh_interval: Some(0.0),
+                supports_versioning: false,
+            }])
+            .await
+            .expect("cleanup");
+        assert!(
+            stale >= 1,
+            "removed dag should be marked stale in legacy mode"
+        );
+        let is_stale: bool = sqlx::query_scalar("select is_stale from dag where dag_id = 'canary'")
+            .fetch_one(&pool)
+            .await
+            .expect("stale");
+        assert!(is_stale, "legacy mode must mark the removed dag stale");
     }
 
     #[tokio::test]

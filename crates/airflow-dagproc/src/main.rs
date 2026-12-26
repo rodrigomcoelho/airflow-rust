@@ -16,7 +16,7 @@ async fn main() {
         let mut value = || inline.clone().or_else(|| args.next());
         match flag.as_str() {
             "--num-runs" => max_runs = value().and_then(|value| value.parse().ok()),
-            "--bundle-name" => match value() {
+            "-B" | "--bundle-name" => match value() {
                 Some(name) if !name.is_empty() => bundle_names.push(name),
                 _ => {
                     eprintln!("airflow-dagproc: --bundle-name needs a value");
