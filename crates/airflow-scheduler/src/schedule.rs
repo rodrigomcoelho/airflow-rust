@@ -1338,7 +1338,6 @@ impl Scheduler {
                                         run_id,
                                         task_id,
                                         id,
-                                        task.retries,
                                         mapped_pass,
                                     )
                                     .await?;
