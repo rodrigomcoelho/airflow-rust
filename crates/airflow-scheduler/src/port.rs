@@ -454,6 +454,8 @@ pub struct Scheduler {
     last_orphanage: std::sync::Mutex<Option<std::time::Instant>>,
     last_executor_events: std::sync::Mutex<Option<std::time::Instant>>,
     executor_events_down: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Due Dags whose timetable is not ported, left out of the selection until the given instant.
+    not_ported: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Where the Celery result rows live; `Unsupported` for a redis:// or rpc:// backend.
     result_source: crate::executor_events::ResultSource,
     /// `(dag_id, dag_version_id)` of asset timetables already reported as not ported.
@@ -1117,6 +1119,7 @@ impl Scheduler {
             last_orphanage: std::sync::Mutex::new(None),
             last_executor_events: std::sync::Mutex::new(None),
             executor_events_down: std::sync::Mutex::new(None),
+            not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
@@ -1199,6 +1202,7 @@ impl Scheduler {
             last_orphanage: std::sync::Mutex::new(None),
             last_executor_events: std::sync::Mutex::new(None),
             executor_events_down: std::sync::Mutex::new(None),
+            not_ported: Default::default(),
             result_source,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
@@ -1556,7 +1560,19 @@ impl Scheduler {
         let readiness = self.asset_readiness(tx, skipped).await?;
         let triggered_ids: Vec<String> = readiness.triggered.keys().cloned().collect();
         let gated_ids: Vec<String> = readiness.gated_ready.iter().cloned().collect();
-        let due = crate::assets::select_due_dags(tx, &triggered_ids, &gated_ids, limit).await?;
+        // 3.4.1 runs every timetable, so it advances these Dags. Here they stay due and, being
+        // the oldest, would fill the batch on every pass.
+        // shortcut: retried after 60 s; over 60 x the batch size of them can still starve others.
+        let excluded: Vec<String> = self
+            .not_ported
+            .lock()
+            .map(|mut dags| {
+                dags.retain(|_, until| *until > std::time::Instant::now());
+                dags.keys().cloned().collect()
+            })
+            .unwrap_or_default();
+        let due = crate::assets::select_due_dags(tx, &triggered_ids, &gated_ids, &excluded, limit)
+            .await?;
         let asset_dags = due
             .iter()
             .filter(|row| readiness.triggered.contains_key(&row.dag_id))
@@ -1664,6 +1680,10 @@ impl Scheduler {
             Ok(timetable) => timetable,
             Err(_) => {
                 println!("airflow-scheduler: skipping {dag_id}: timetable not ported");
+                if let Ok(mut dags) = self.not_ported.lock() {
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    dags.insert(dag_id.to_string(), until);
+                }
                 return Ok(0);
             }
         };
@@ -2818,6 +2838,7 @@ mod tests {
             last_orphanage: Mutex::new(None),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
+            not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Metadata,
             warned_asset_timetables: Mutex::new(HashSet::new()),
             partition_unreachable_seen: Mutex::new(HashSet::new()),
