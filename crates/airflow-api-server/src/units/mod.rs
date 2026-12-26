@@ -71,6 +71,30 @@ async fn dags_or_proxy(
     airflow_dags::handle(route, params, req).await
 }
 
+/// Whether the route admits the caller. The checks that pick between native and original read the
+/// database, so they run only for an admitted caller; anyone else goes to the native handler, which
+/// refuses the request (and logs the action first where the reference does).
+fn admitted<'a>(
+    route: &'a str,
+    params: &'a HashMap<String, String>,
+    req: &Request,
+) -> impl Future<Output = Result<bool, Response>> + Send + 'a {
+    // Read from the request up front: its body is not `Sync`.
+    let method = req.method().clone();
+    let token = crate::auth::token(req);
+    let caller = crate::auth::caller(req);
+    async move {
+        let refusal = match crate::auth::require(token).await {
+            Some(response) => Some(response),
+            None => crate::auth::authorize(route, method.as_str(), caller, params).await,
+        };
+        match refusal {
+            Some(response) if response.status().is_server_error() => Err(response),
+            refusal => Ok(refusal.is_none()),
+        }
+    }
+}
+
 /// The PATCH routes that can prepare a downstream attempt: an unsupported `executor_config`
 /// encoding goes to the reference server before anything is written.
 async fn dags_write_or_proxy(
@@ -79,7 +103,12 @@ async fn dags_write_or_proxy(
     params: HashMap<String, String>,
     req: Request,
 ) -> Response {
-    if let Some(dag_id) = params.get("dag_id")
+    let admitted = match admitted(route, &params, &req).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
+    if admitted
+        && let Some(dag_id) = params.get("dag_id")
         && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
     {
         return original::proxy(State(original), req).await;
@@ -1309,12 +1338,18 @@ async fn route_16(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
-    if let Some(dag_id) = params.get("dag_id")
+    let route = "POST /api/v2/dags/{dag_id}/dagRuns";
+    let admitted = match admitted(route, &params, &req).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
+    if admitted
+        && let Some(dag_id) = params.get("dag_id")
         && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
     {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle("POST /api/v2/dags/{dag_id}/dagRuns", params, req).await
+    airflow_dags::handle(route, params, req).await
 }
 
 async fn route_17(State(original): State<Original>, req: Request) -> Response {
@@ -1412,6 +1447,11 @@ async fn route_24(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/clearTaskInstances", req.uri().path());
+    let route = "POST /api/v2/dags/{dag_id}/clearTaskInstances";
+    let admitted = match admitted(route, &params, &req).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(bytes) => bytes,
@@ -1424,7 +1464,7 @@ async fn route_24(State(original): State<Original>, req: Request) -> Response {
                 .into_response();
         }
     };
-    if let Some(dag_id) = params.get("dag_id") {
+    if admitted && let Some(dag_id) = params.get("dag_id") {
         match checked_proxy_needed(
             ::airflow_dags::clear_task_instances_needs_proxy(dag_id, &bytes).await,
         )
@@ -1435,12 +1475,7 @@ async fn route_24(State(original): State<Original>, req: Request) -> Response {
             Err(response) => return response,
         }
     }
-    airflow_dags::handle(
-        "POST /api/v2/dags/{dag_id}/clearTaskInstances",
-        params,
-        rebuild(&parts, bytes),
-    )
-    .await
+    airflow_dags::handle(route, params, rebuild(&parts, bytes)).await
 }
 
 async fn route_25(State(original): State<Original>, req: Request) -> Response {
@@ -2355,6 +2390,15 @@ async fn route_76(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/logs/{try_number}",
         req.uri().path(),
     );
+    let route =
+        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/logs/{try_number}";
+    let admitted = match admitted(route, &params, &req).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
+    if !admitted {
+        return airflow_dags::handle(route, params, req).await;
+    }
     let query = req.uri().query().unwrap_or_default().to_string();
     let native = match (
         params.get("dag_id"),
@@ -2514,14 +2558,20 @@ async fn route_86(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/assets/{asset_id}/materialize", req.uri().path());
-    if let Some(asset_id) = params.get("asset_id").and_then(|id| id.parse::<i32>().ok())
+    let route = "POST /api/v2/assets/{asset_id}/materialize";
+    let admitted = match admitted(route, &params, &req).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
+    if admitted
+        && let Some(asset_id) = params.get("asset_id").and_then(|id| id.parse::<i32>().ok())
         && let Ok(dags) = ::airflow_dags::dags_write::materializing_dags(asset_id).await
         && let [dag_id] = dags.as_slice()
         && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
     {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle("POST /api/v2/assets/{asset_id}/materialize", params, req).await
+    airflow_dags::handle(route, params, req).await
 }
 
 async fn route_87(State(original): State<Original>, req: Request) -> Response {
@@ -2611,6 +2661,11 @@ async fn route_92(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear",
         req.uri().path(),
     );
+    let route = "POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear";
+    let admitted = match admitted(route, &params, &req).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(bytes) => bytes,
@@ -2623,7 +2678,9 @@ async fn route_92(State(original): State<Original>, req: Request) -> Response {
                 .into_response();
         }
     };
-    if let (Some(dag_id), Some(run_id)) = (params.get("dag_id"), params.get("dag_run_id")) {
+    if admitted
+        && let (Some(dag_id), Some(run_id)) = (params.get("dag_id"), params.get("dag_run_id"))
+    {
         match checked_proxy_needed(
             ::airflow_dags::clear_run_needs_proxy(dag_id, run_id, &bytes).await,
         )
@@ -2634,12 +2691,7 @@ async fn route_92(State(original): State<Original>, req: Request) -> Response {
             Err(response) => return response,
         }
     }
-    airflow_dags::handle(
-        "POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear",
-        params,
-        rebuild(&parts, bytes),
-    )
-    .await
+    airflow_dags::handle(route, params, rebuild(&parts, bytes)).await
 }
 
 async fn route_93(State(original): State<Original>, req: Request) -> Response {
@@ -2647,6 +2699,11 @@ async fn route_93(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/clearDagRuns", req.uri().path());
+    let route = "POST /api/v2/dags/{dag_id}/clearDagRuns";
+    let admitted = match admitted(route, &params, &req).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(bytes) => bytes,
@@ -2659,7 +2716,7 @@ async fn route_93(State(original): State<Original>, req: Request) -> Response {
                 .into_response();
         }
     };
-    if let Some(dag_id) = params.get("dag_id") {
+    if admitted && let Some(dag_id) = params.get("dag_id") {
         match checked_proxy_needed(::airflow_dags::bulk_clear_needs_proxy(dag_id, &bytes).await)
             .await
         {
@@ -2670,12 +2727,7 @@ async fn route_93(State(original): State<Original>, req: Request) -> Response {
             Err(response) => return response,
         }
     }
-    airflow_dags::handle(
-        "POST /api/v2/dags/{dag_id}/clearDagRuns",
-        params,
-        rebuild(&parts, bytes),
-    )
-    .await
+    airflow_dags::handle(route, params, rebuild(&parts, bytes)).await
 }
 
 async fn route_94(State(original): State<Original>, req: Request) -> Response {
@@ -2743,6 +2795,11 @@ async fn route_99(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/clearPartitions", req.uri().path());
+    let route = "POST /api/v2/dags/{dag_id}/clearPartitions";
+    let admitted = match admitted(route, &params, &req).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, 1 << 20).await {
         Ok(bytes) => bytes,
@@ -2755,7 +2812,7 @@ async fn route_99(State(original): State<Original>, req: Request) -> Response {
                 .into_response();
         }
     };
-    if let Some(dag_id) = params.get("dag_id") {
+    if admitted && let Some(dag_id) = params.get("dag_id") {
         match checked_proxy_needed(
             ::airflow_dags::clear_partitions_needs_proxy(dag_id, &bytes).await,
         )
@@ -2768,12 +2825,7 @@ async fn route_99(State(original): State<Original>, req: Request) -> Response {
             Err(response) => return response,
         }
     }
-    airflow_dags::handle(
-        "POST /api/v2/dags/{dag_id}/clearPartitions",
-        params,
-        rebuild(&parts, bytes),
-    )
-    .await
+    airflow_dags::handle(route, params, rebuild(&parts, bytes)).await
 }
 
 async fn route_100(State(original): State<Original>, req: Request) -> Response {
@@ -4012,6 +4064,34 @@ mod tests {
             ask(app, "GET", "/ui/auth/me").await,
             (401, r#"{"detail":"Not authenticated"}"#.to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn anonymous_clears_are_refused_before_any_fallback_check() {
+        use tower::ServiceExt;
+
+        // No database here: a fallback check that ran would answer 500.
+        let app = build_app(echo_original("/").await, false, false);
+        for (path, body) in [
+            (
+                "/api/v2/dags/a/clearTaskInstances",
+                r#"{"dry_run":false,"dag_run_id":"r"}"#,
+            ),
+            ("/api/v2/dags/a/dagRuns/r/clear", r#"{"dry_run":false}"#),
+            ("/api/v2/dags/a/clearDagRuns", r#"{"dry_run":false}"#),
+            (
+                "/api/v2/dags/a/clearPartitions",
+                r#"{"dry_run":false,"partition_key":"k"}"#,
+            ),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri(path)
+                .body(axum::body::Body::from(body))
+                .expect("request");
+            let response = app.clone().oneshot(request).await.expect("answer");
+            assert_eq!(response.status(), 401, "{path}");
+        }
     }
 
     #[tokio::test]
