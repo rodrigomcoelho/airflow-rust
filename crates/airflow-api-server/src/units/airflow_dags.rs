@@ -275,7 +275,7 @@ fn not_allowed() -> Response {
 }
 
 /// PATCH/POST bodies are small JSON documents; the API's largest bodies are Dag run confs.
-const BODY_LIMIT: usize = 1 << 20;
+const BODY_LIMIT: usize = crate::original::MAX_PROXY_BODY;
 
 /// `batch_is_authorized_dag` (`base_auth_manager.py:530-538`): every Dag in the file must pass, so
 /// edit on one of several Dags defined in a file cannot reparse the others.
@@ -753,6 +753,9 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 serde_json::json!({ "detail": format!("Dag with id: {dag_id} was not found") })
                     .to_string(),
             ),
+            Err(airflow_dags::DeleteDagError::Database(err)) => {
+                json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err))
+            }
             Err(airflow_dags::DeleteDagError::RunningTaskInstances) => json(
                 StatusCode::CONFLICT,
                 serde_json::json!({

@@ -148,9 +148,13 @@ pub async fn respond(
         user_id,
         airflow_auth::simple::enabled() && airflow_auth::simple::all_admins(),
     ) {
+        // The refusal names `get_name()`, not the display name the response records.
+        let name = login_name(&mut transaction, user_id)
+            .await?
+            .unwrap_or_else(|| user_name.to_string());
         return Err(ApiError::Response {
             status: 403,
-            message: format!("User={user_name} (id={user_id}) is not a respondent for the task."),
+            message: format!("User={name} (id={user_id}) is not a respondent for the task."),
         });
     }
 
@@ -289,6 +293,24 @@ pub async fn respond_rest(
     };
     let response = respond(pool, &request, user_id, user_name).await?;
     serde_json::to_string(&response).map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+/// FAB's `User.get_name`: `username or email` (`fab/auth_manager/models/__init__.py:363-364`).
+async fn login_name(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let Ok(id) = user_id.parse::<i32>() else {
+        return Ok(None);
+    };
+    // A Simple username may be a number, which must not select the FAB account with that id.
+    if airflow_auth::simple::enabled() {
+        return Ok(None);
+    }
+    sqlx::query_scalar("select coalesce(nullif(username, ''), email) from ab_user where id = $1")
+        .bind(id)
+        .fetch_optional(&mut **transaction)
+        .await
 }
 
 /// `User.get_display_name` (`fab/auth_manager/models/__init__.py:366-367`): `first last`.
