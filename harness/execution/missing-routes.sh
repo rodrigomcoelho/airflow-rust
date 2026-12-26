@@ -230,7 +230,7 @@ if [ "$(cat "$t/ref.status")" != "$(cat "$t/nat.status")" ] || [ "$rbn" != "$nbn
 rm -rf "$t"
 
 # commit_on_success updating an existing connection must not change team_name
-psql_q "insert into connection (conn_id, conn_type, team_name) values ('conn_team','generic','team_a') on conflict (conn_id) do update set team_name='team_a', conn_type='generic'" >/dev/null
+psql_q "insert into connection (conn_id, conn_type, team_name, is_encrypted, is_extra_encrypted) values ('conn_team','generic','team_a',false,false) on conflict (conn_id) do update set team_name='team_a', conn_type='generic'" >/dev/null
 CT_TEAM_ORIG="0199c1f0-0000-7000-8000-000000000099"
 CT_TEAM_NATIVE="0199c1f0-0000-7000-8000-00000000009a"
 psql_q "insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at, commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted, team_name) values
