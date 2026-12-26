@@ -250,21 +250,22 @@ impl ApiClient {
                     builder.header(CONTENT_TYPE, HeaderValue::from_static("application/json"));
                 builder = builder.body(encoded);
             }
-            match builder.send() {
-                Ok(response) => {
-                    let status = response.status().as_u16();
-                    let headers = response.headers().clone();
-                    self.update_token(&headers);
-                    let body = response
-                        .bytes()
-                        .map(|bytes| bytes.to_vec())
-                        .unwrap_or_default();
-                    let reply = ApiResponse {
-                        status,
-                        headers,
-                        body,
-                    };
-                    if status >= 500 && attempt + 1 < attempts {
+            // A body cut short is a transport error like a failed send (the SDK client), never
+            // an empty reply.
+            let sent = builder.send().and_then(|response| {
+                let status = response.status().as_u16();
+                let headers = response.headers().clone();
+                self.update_token(&headers);
+                let body = response.bytes()?.to_vec();
+                Ok(ApiResponse {
+                    status,
+                    headers,
+                    body,
+                })
+            });
+            match sent {
+                Ok(reply) => {
+                    if reply.status >= 500 && attempt + 1 < attempts {
                         let wait = self.backoff(attempt);
                         std::thread::sleep(Duration::from_secs_f64(wait));
                         continue;
@@ -334,9 +335,53 @@ pub fn transport_error_body(message: &str) -> Value {
     })
 }
 
+/// A fake Execution API: one connection per canned response, closed after it is written.
+#[cfg(test)]
+pub(crate) fn fake_api(responses: Vec<String>) -> ApiClient {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}/", listener.local_addr().expect("address"));
+    std::thread::spawn(move || {
+        for response in responses {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    airflow_config::ensure_rustls_provider();
+    ApiClient {
+        base,
+        http: Client::builder().no_proxy().build().expect("client"),
+        token: Mutex::new("t".to_string()),
+        retries: 2,
+        retry_min: 0.0,
+        retry_max: 0.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::execution_url_from;
+    use super::{Method, execution_url_from, fake_api};
+
+    const CUT: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 9\r\n\r\n{\"a\"";
+    const WHOLE: &str =
+        "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 9\r\n\r\n{\"a\": 10}";
+
+    #[test]
+    fn a_body_cut_short_is_retried() {
+        let api = fake_api(vec![CUT.into(), WHOLE.into()]);
+        let reply = api
+            .request(Method::GET, &["xcoms"], &[], None, true)
+            .expect("second attempt");
+        assert_eq!(reply.body, b"{\"a\": 10}");
+    }
+
+    #[test]
+    fn a_body_cut_short_is_an_error_not_an_empty_reply() {
+        let api = fake_api(vec![CUT.into()]);
+        let reply = api.request(Method::GET, &["xcoms"], &[], None, false);
+        assert!(reply.is_err(), "{reply:?}");
+    }
 
     #[test]
     fn execution_url_falls_back_to_api_base_url_like_the_sdk() {
