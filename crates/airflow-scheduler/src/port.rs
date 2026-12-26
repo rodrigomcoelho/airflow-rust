@@ -1091,6 +1091,45 @@ fn default_executor(executors: &[ExecutorName]) -> &ExecutorName {
 }
 
 impl Scheduler {
+    #[cfg(test)]
+    pub(crate) fn for_test(pool: &'static PgPool) -> Self {
+        Self {
+            pool,
+            job_id: 0,
+            config: SchedulerConfig {
+                redis_url: None,
+                heartbeat_secs: 5.0,
+                idle_sleep_secs: 1.0,
+                parallel_slots: 32,
+                max_dagruns_per_loop: 10,
+                max_dagruns_per_loop_to_schedule: 20,
+                max_tis_per_query: 16,
+                orphaned_check_interval_secs: 300.0,
+                task_queued_timeout_secs: 600.0,
+                stuck_retries: 3,
+                num_runs: -1,
+                only_idle: false,
+                max_consecutive_failed_dag_runs: 0,
+            },
+            last_adoption: std::sync::Mutex::new(None),
+            last_drain: std::sync::Mutex::new(None),
+            last_heartbeat_check: std::sync::Mutex::new(None),
+            last_orphanage: std::sync::Mutex::new(None),
+            last_executor_events: std::sync::Mutex::new(None),
+            executor_events_down: std::sync::Mutex::new(None),
+            result_source: crate::executor_events::ResultSource::Unsupported,
+            warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
+            partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
+            dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(16)),
+            run_failures: std::sync::Mutex::new(HashMap::new()),
+            effective: std::sync::Mutex::new(HashMap::new()),
+            local_executor: None,
+            executors: Vec::new(),
+            warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
+            last_pool_warning: std::sync::Mutex::new(None),
+        }
+    }
+
     pub async fn start(config: SchedulerConfig) -> Result<Self, SchedulerError> {
         validate_parallelism(config.parallel_slots)?;
         let executors = airflow_config::executor::executor_names()
