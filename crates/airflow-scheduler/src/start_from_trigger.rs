@@ -30,6 +30,9 @@ impl StartTriggerArgs {
         if value.is_null() {
             return Ok(None);
         }
+        if !value.is_object() {
+            return Err("start_trigger_args must be an object".to_string());
+        }
         Ok(Some(Self {
             trigger_cls: value
                 .get("trigger_cls")
@@ -259,6 +262,13 @@ mod tests {
         assert!(seconds(&json!("60")).is_err());
         assert!(seconds(&json!(true)).is_err());
         assert!(seconds(&json!({"bad": 1})).is_err());
+    }
+
+    #[test]
+    fn non_object_start_trigger_args_are_rejected() {
+        assert!(StartTriggerArgs::from_serialized(&json!("oops")).is_err());
+        assert!(StartTriggerArgs::from_serialized(&json!(["x"])).is_err());
+        assert!(StartTriggerArgs::from_serialized(&json!(42)).is_err());
     }
 
     #[test]

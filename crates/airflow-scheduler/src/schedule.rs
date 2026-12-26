@@ -1395,6 +1395,11 @@ impl Scheduler {
                 && task.start_from_trigger
                 && !task.runs_inline()
             {
+                if let Some(err) = &task.start_trigger_args_error {
+                    self.warn_invalid_start_trigger_args(tx, dag_id, &item.task_id, err)
+                        .await?;
+                    continue;
+                }
                 if team.is_none() {
                     team = Some(crate::start_from_trigger::dag_team(tx, dag_id).await?);
                 }
@@ -1656,6 +1661,36 @@ impl Scheduler {
                  queued to a worker instead. See docs/FUNCTIONAL_GAPS_SCHEDULER.md#{feature}"
             )
         };
+        sqlx::query(
+            r#"
+            insert into dag_warning (dag_id, warning_type, message, timestamp)
+            values ($1, $2, $3, now())
+            on conflict (dag_id, warning_type) do update
+               set message = excluded.message, timestamp = excluded.timestamp
+             where dag_warning.message is distinct from excluded.message
+            "#,
+        )
+        .bind(dag_id)
+        .bind(WARNING_TYPE)
+        .bind(message)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    /// A start-from-trigger task whose args are present but unreadable: warn and do not start it.
+    async fn warn_invalid_start_trigger_args(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+        task_id: &str,
+        err: &str,
+    ) -> Result<(), SchedulerError> {
+        let message = format!(
+            "Rust scheduler: start_from_trigger args could not be read (task {task_id}); \
+             the task was not started: {err}. See \
+             docs/FUNCTIONAL_GAPS_SCHEDULER.md#start_from_trigger"
+        );
         sqlx::query(
             r#"
             insert into dag_warning (dag_id, warning_type, message, timestamp)

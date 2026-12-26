@@ -45,6 +45,8 @@ pub struct TaskFacts {
     pub start_date: Option<DateTime<Utc>>,
     /// `start_trigger_args`: the trigger the task starts from instead of a worker.
     pub start_trigger_args: Option<crate::start_from_trigger::StartTriggerArgs>,
+    /// Present when `start_trigger_args` was set but could not be read.
+    pub start_trigger_args_error: Option<String>,
     /// `execution_timeout` in seconds, which caps `trigger_timeout` too.
     pub execution_timeout_secs: Option<f64>,
 }
@@ -70,6 +72,15 @@ impl TaskFacts {
                 })
                 .unwrap_or_default()
         };
+        let (start_trigger_args, start_trigger_args_error) = match task.get("start_trigger_args") {
+            None | Some(Value::Null) => (None, None),
+            Some(value) => {
+                match crate::start_from_trigger::StartTriggerArgs::from_serialized(value) {
+                    Ok(parsed) => (parsed, None),
+                    Err(err) => (None, Some(err)),
+                }
+            }
+        };
         Some(Self {
             task_id: task_id.to_string(),
             task_type: task
@@ -84,11 +95,8 @@ impl TaskFacts {
             on_failure_fail_dagrun: flag("on_failure_fail_dagrun"),
             can_skip_downstream: flag("_can_skip_downstream"),
             start_from_trigger: flag("start_from_trigger"),
-            start_trigger_args: task.get("start_trigger_args").and_then(|v| {
-                crate::start_from_trigger::StartTriggerArgs::from_serialized(v)
-                    .ok()
-                    .flatten()
-            }),
+            start_trigger_args,
+            start_trigger_args_error,
             execution_timeout_secs: task
                 .get("execution_timeout")
                 .and_then(|value| match value {
@@ -760,6 +768,36 @@ mod tests {
         assert!(!task(json!({"has_on_success_callback": true})).runs_inline());
         assert!(!task(json!({"outlets": [1]})).runs_inline());
         assert!(!task(json!({"_is_empty": false})).runs_inline());
+    }
+
+    #[test]
+    fn invalid_start_trigger_args_are_reported_not_silently_dropped() {
+        let task = json!({
+            "task_type": "BaseOperator",
+            "start_from_trigger": true,
+            "start_trigger_args": {
+                "trigger_cls": "a.b.Trigger",
+                "next_method": "run",
+                "timeout": "60"
+            }
+        });
+        let facts = TaskFacts::from_effective("t", &task, None).unwrap();
+        assert!(facts.start_trigger_args.is_none());
+        assert!(facts.start_trigger_args_error.is_some());
+
+        let non_object = json!({
+            "task_type": "BaseOperator",
+            "start_from_trigger": true,
+            "start_trigger_args": "oops"
+        });
+        let facts = TaskFacts::from_effective("t", &non_object, None).unwrap();
+        assert!(facts.start_trigger_args.is_none());
+        assert!(facts.start_trigger_args_error.is_some());
+
+        let absent = json!({"task_type": "BaseOperator", "start_from_trigger": true});
+        let facts = TaskFacts::from_effective("t", &absent, None).unwrap();
+        assert!(facts.start_trigger_args.is_none());
+        assert!(facts.start_trigger_args_error.is_none());
     }
 
     #[test]
