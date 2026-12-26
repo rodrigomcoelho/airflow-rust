@@ -89,6 +89,24 @@ fn grouped_rows(rows: &[sqlx::postgres::PgRow], facts: &crate::state::DagFacts) 
     (by_task, ids)
 }
 
+/// Show a revision to the rest of the pass as 3.4.1 does: the new instances count as unfinished
+/// upstreams, and removed ones turn `removed` only if they were finished when the pass started
+/// (`finished_tis` is that snapshot, so one removed while unfinished still blocks until the next).
+fn apply_revision(
+    by_task: &mut HashMap<String, Vec<(i32, Option<String>)>>,
+    task_id: &str,
+    revised: &crate::mapped::Revised,
+) {
+    let rows = by_task.entry(task_id.to_string()).or_default();
+    for (index, state) in rows.iter_mut() {
+        if is_finished(state.as_deref()) && revised.removed.contains(index) {
+            *state = Some("removed".to_string());
+        }
+    }
+    rows.extend(revised.created_indexes.iter().map(|index| (*index, None)));
+    rows.sort_by_key(|(index, _)| *index);
+}
+
 /// One TI's selected rows of a relative task: the `(task_id, state)` pairs the trigger rule sees,
 /// how many tasks have at least one selected row, and whether any needs expansion (the
 /// reference's `task_id_counts is not None`).
@@ -1074,7 +1092,7 @@ impl Scheduler {
         .rows_affected()
             > 0;
 
-        let (by_task, ids) = grouped_rows(&rows, facts);
+        let (mut by_task, ids) = grouped_rows(&rows, facts);
 
         // `ReadyToRescheduleDep`: one grouped read for the whole run.
         let reschedule: HashMap<(String, i32), DateTime<Utc>> = sqlx::query(
@@ -1176,7 +1194,24 @@ impl Scheduler {
 
         let now = Utc::now();
         let retry_deadlines = compute_retry_deadlines(tx, dag_id, run_id, &ids, facts).await?;
-        for ((task_id, region), (id, old_state, retry_at, region_id)) in &ids {
+        // Dag order, not `HashMap` order: what a revision changes is then seen by the tasks
+        // declared after the revised one, the same way on every pass.
+        let position: HashMap<&str, usize> = facts
+            .order
+            .iter()
+            .enumerate()
+            .map(|(position, task_id)| (task_id.as_str(), position))
+            .collect();
+        let mut in_dag_order: Vec<_> = ids.iter().collect();
+        in_dag_order.sort_unstable_by_key(|((task_id, region), _)| {
+            (position.get(task_id.as_str()), task_id, *region)
+        });
+        let mut pending_revision: Option<(&str, crate::mapped::Revised)> = None;
+        for ((task_id, region), (id, old_state, retry_at, region_id)) in in_dag_order {
+            // Applied here because the previous iteration still borrowed `by_task`.
+            if let Some((revised_task, revised)) = pending_revision.take() {
+                apply_revision(&mut by_task, revised_task, &revised);
+            }
             let Some(task) = facts.tasks.get(task_id) else {
                 continue;
             };
@@ -1350,7 +1385,8 @@ impl Scheduler {
                                         });
                                     }
                                     outcome.changed |= revised.changed;
-                                    revised_regions.insert(key.clone(), revised.removed);
+                                    revised_regions.insert(key.clone(), revised.removed.clone());
+                                    pending_revision = Some((task_id, revised));
                                 }
                                 if revised_regions[&key].contains(region) {
                                     // The reference re-checks the state after the revision:
@@ -1407,6 +1443,9 @@ impl Scheduler {
             }
         }
 
+        if let Some((revised_task, revised)) = pending_revision {
+            apply_revision(&mut by_task, revised_task, &revised);
+        }
         outcome.runnable = outcome.runnable || outcome.changed || !outcome.ready.is_empty();
         for (task_id, states) in &by_task {
             let task = &facts.tasks[task_id];
@@ -2777,6 +2816,10 @@ mod tests {
                     'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false, false);
             insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version, created_at, last_updated)
             values ('{version}'::uuid, 1, '{dag_id}', 'dags-folder', 'v1', now(), now());
+            insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash, dag_version_id)
+            values ('00000000-0000-0000-0000-0000000000f2'::uuid, '{dag_id}',
+                    '{{"dag": {{"dag_id": "{dag_id}", "tasks": [{{"__var": {{"task_id": "a", "task_type": "EmptyOperator", "_is_mapped": true, "retries": 0, "downstream_task_ids": [], "pool": "default_pool", "pool_slots": 1, "queue": "default", "priority_weight": 1, "weight_rule": "downstream"}}, "__type": "operator"}}, {{"__var": {{"task_id": "b", "task_type": "EmptyOperator", "_is_mapped": true, "retries": 0, "downstream_task_ids": [], "pool": "default_pool", "pool_slots": 1, "queue": "default", "priority_weight": 1, "weight_rule": "downstream"}}, "__type": "operator"}}], "task_group": {{"group_id": null, "children": {{"a": ["operator", "a"], "b": ["operator", "b"]}}}}}}}}'::jsonb,
+                    now(), now(), 'h', '{version}'::uuid);
             insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date, conf, created_dag_version_id, bundle_version)
             values (nextval('dag_run_id_seq'), '{dag_id}', '{run_id}', 'manual', now(), 'running',
                     '2026-12-01T00:00:00Z', '{{}}'::jsonb, '{version}'::uuid, 'v1');
@@ -2836,7 +2879,6 @@ mod tests {
                     retry_delay_secs: 0.0,
                     retry_exponential_backoff: 0.0,
                     max_retry_delay: None,
-                    retries: 0,
                     max_active_tis_per_dag: None,
                     max_active_tis_per_dagrun: None,
                     start_date: None,
@@ -2891,5 +2933,126 @@ mod tests {
                 .iter()
                 .any(|r| r.task_id == "b" && r.id == "00000000-0000-0000-0002-000000000003")
         );
+    }
+
+    /// A pass over mapped `m` (literal length 2) and `d` behind it. The serialized Dag is what
+    /// `revise_map_indexes` reads; `m` holds `states` by map index.
+    async fn revise_pass(
+        rule: airflow_readiness::TriggerRule,
+        states: &[(i32, Option<&str>)],
+    ) -> ReadyOutcome {
+        use airflow_db::scratch::ScratchDatabase;
+        let dsn = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = ScratchDatabase::migrated(&dsn).await;
+        let pool: &'static sqlx::PgPool = Box::leak(Box::new(scratch.pool().clone()));
+        let scheduler = crate::port::Scheduler::for_test(pool);
+
+        let version = "00000000-0000-0000-0000-0000000000f3";
+        let rule_name = if rule == airflow_readiness::TriggerRule::OneFailed {
+            "one_failed"
+        } else {
+            "all_success"
+        };
+        let task = |task_id: &str, downstream: &[&str]| {
+            json!({"__type": "operator", "__var": {
+                "task_id": task_id, "task_type": "EmptyOperator", "retries": 0,
+                "trigger_rule": rule_name, "downstream_task_ids": downstream,
+                "_is_mapped": task_id == "m",
+                "expand_input": (task_id == "m").then(|| json!({"type": "dict-of-lists",
+                    "value": {"__type": "dict", "__var": {"x": [0, 1]}}})),
+            }})
+        };
+        let dag = json!({"dag": {"dag_id": "r", "tasks": [task("m", &["d"]), task("d", &[])],
+            "task_group": {"group_id": null,
+                "children": {"m": ["operator", "m"], "d": ["operator", "d"]}}}});
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks, max_consecutive_failed_dag_runs,
+                             has_task_concurrency_limits, fail_fast)
+            values ('r', false, false, 'dags-folder', '/opt/airflow/dags/r.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false, false);
+            insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version, created_at, last_updated)
+            values ('{version}'::uuid, 1, 'r', 'dags-folder', 'v1', now(), now());
+            insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash, dag_version_id)
+            values ('{version}'::uuid, 'r', '{dag}'::jsonb, now(), now(), 'h', '{version}'::uuid);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date, conf, created_dag_version_id, bundle_version)
+            values (nextval('dag_run_id_seq'), 'r', 'run1', 'manual', now(), 'running',
+                    '2026-12-01T00:00:00Z', '{{}}'::jsonb, '{version}'::uuid, 'v1');
+            "#
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        for (task_id, index, state) in states
+            .iter()
+            .map(|(index, state)| ("m", *index, *state))
+            .chain([("d", -1, None)])
+        {
+            sqlx::query(
+                r#"
+                insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                           pool_slots, state, working_set, hostname, region_id, region_index)
+                values (gen_random_uuid(), $1, 'r', 'run1', 0, 0, 'default_pool', 1, $2, true, '', $3::uuid, $4)
+                "#,
+            )
+            .bind(task_id)
+            .bind(state)
+            .bind(airflow_dags::task_scope::SENTINEL.to_string())
+            .bind(index)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let mut tx = pool.begin().await.unwrap();
+        let facts = scheduler.dag_facts_for(&mut tx, "r", version, "h").await;
+        let facts = facts.unwrap().expect("serialized Dag");
+        let outcome = scheduler
+            .get_ready_for_test(&mut tx, "r", "run1", &facts)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        outcome
+    }
+
+    fn ready_for(outcome: &ReadyOutcome, task_id: &str) -> usize {
+        outcome
+            .ready
+            .iter()
+            .filter(|r| r.task_id == task_id)
+            .count()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn created_indexes_are_unfinished_in_the_same_pass() {
+        let outcome = revise_pass(airflow_readiness::TriggerRule::AllSuccess, &[(0, None)]).await;
+        assert_eq!(ready_for(&outcome, "m"), 2);
+        assert_eq!(ready_for(&outcome, "d"), 0);
+        // m[0], the new m[1] and d.
+        assert_eq!(outcome.unfinished.len(), 3);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_finished_index_removed_by_the_revision_no_longer_counts() {
+        let states = [(0, None), (1, Some("success")), (2, Some("failed"))];
+        let outcome = revise_pass(airflow_readiness::TriggerRule::OneFailed, &states).await;
+        assert_eq!(ready_for(&outcome, "m"), 1);
+        assert_eq!(
+            ready_for(&outcome, "d"),
+            0,
+            "d must not fire on the removed failure"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn an_unfinished_index_removed_by_the_revision_blocks_until_the_next_pass() {
+        let states = [(0, Some("success")), (1, Some("success")), (2, None)];
+        let outcome = revise_pass(airflow_readiness::TriggerRule::AllSuccess, &states).await;
+        assert!(outcome.changed);
+        assert_eq!(ready_for(&outcome, "d"), 0);
     }
 }

@@ -39,7 +39,6 @@ pub struct TaskFacts {
     pub retry_delay_secs: f64,
     pub retry_exponential_backoff: f64,
     pub max_retry_delay: Option<f64>,
-    pub retries: i32,
     pub max_active_tis_per_dag: Option<i64>,
     pub max_active_tis_per_dagrun: Option<i64>,
     /// Effective task start date (Dag fallback included), used by `PrevDagrunDep`.
@@ -111,14 +110,6 @@ impl TaskFacts {
                 .map(|settings| settings.retry_exponential_backoff)
                 .unwrap_or(0.0),
             max_retry_delay: settings.and_then(|settings| settings.max_retry_delay),
-            retries: settings
-                .map(|settings| settings.max_tries as i32)
-                .unwrap_or_else(|| {
-                    task.get("retries")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0)
-                        .max(0.0) as i32
-                }),
             max_active_tis_per_dag: task.get("max_active_tis_per_dag").and_then(Value::as_i64),
             max_active_tis_per_dagrun: task
                 .get("max_active_tis_per_dagrun")
