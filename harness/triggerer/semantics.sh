@@ -373,4 +373,4 @@ else
   $COMPOSE stop -t 30 airflow-triggerer > /dev/null
 fi
 wait_marker sigterm-cleanup 60
-printf 'sigterm: cleanup=%s on-kill=%s\n' "$(yes_no has sigterm-cleanup)" "$(yes_no has sigterm-on-kill)"
+printf 'sigterm: cleanup=%s on-kill=%s state=%s\n' "$(yes_no has sigterm-cleanup)" "$(yes_no has sigterm-on-kill)" "$(ti_state sigterm)"

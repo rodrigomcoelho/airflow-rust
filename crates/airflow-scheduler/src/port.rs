@@ -454,6 +454,8 @@ pub struct Scheduler {
     last_orphanage: std::sync::Mutex<Option<std::time::Instant>>,
     last_executor_events: std::sync::Mutex<Option<std::time::Instant>>,
     executor_events_down: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Due Dags whose timetable is not ported, left out of the selection until the given instant.
+    not_ported: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Where the Celery result rows live; `Unsupported` for a redis:// or rpc:// backend.
     result_source: crate::executor_events::ResultSource,
     /// `(dag_id, dag_version_id)` of asset timetables already reported as not ported.
@@ -464,7 +466,7 @@ pub struct Scheduler {
     /// Parsed Dag facts, bounded and reconciled by `(dag_version_id, dag_hash)` (ADR-033).
     dag_cache: std::sync::Mutex<crate::dag_cache::DagCache>,
     /// Backoff per run whose scheduling errored, so a broken run does not hot-loop.
-    run_failures: std::sync::Mutex<HashMap<String, (u32, std::time::Instant)>>,
+    run_failures: std::sync::Mutex<HashMap<String, (u32, std::time::Instant, bool)>>,
     /// Effective tasks per Dag, keyed by `dag_version_id` plus `dag_hash`: `write_dag` can rewrite
     /// a version row in place, so the version id alone is not a safe key.
     effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
@@ -1117,6 +1119,7 @@ impl Scheduler {
             last_orphanage: std::sync::Mutex::new(None),
             last_executor_events: std::sync::Mutex::new(None),
             executor_events_down: std::sync::Mutex::new(None),
+            not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
@@ -1199,6 +1202,7 @@ impl Scheduler {
             last_orphanage: std::sync::Mutex::new(None),
             last_executor_events: std::sync::Mutex::new(None),
             executor_events_down: std::sync::Mutex::new(None),
+            not_ported: Default::default(),
             result_source,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
@@ -1336,7 +1340,7 @@ impl Scheduler {
         self.run_failures
             .lock()
             .expect("run failures")
-            .retain(|_, (_, until)| {
+            .retain(|_, (_, until, _)| {
                 *until + std::time::Duration::from_secs(60) > std::time::Instant::now()
             });
         let runs = self.running_runs().await?;
@@ -1556,7 +1560,19 @@ impl Scheduler {
         let readiness = self.asset_readiness(tx, skipped).await?;
         let triggered_ids: Vec<String> = readiness.triggered.keys().cloned().collect();
         let gated_ids: Vec<String> = readiness.gated_ready.iter().cloned().collect();
-        let due = crate::assets::select_due_dags(tx, &triggered_ids, &gated_ids, limit).await?;
+        // 3.4.1 runs every timetable, so it advances these Dags. Here they stay due and, being
+        // the oldest, would fill the batch on every pass.
+        // shortcut: retried after 60 s; over 60 x the batch size of them can still starve others.
+        let excluded: Vec<String> = self
+            .not_ported
+            .lock()
+            .map(|mut dags| {
+                dags.retain(|_, until| *until > std::time::Instant::now());
+                dags.keys().cloned().collect()
+            })
+            .unwrap_or_default();
+        let due = crate::assets::select_due_dags(tx, &triggered_ids, &gated_ids, &excluded, limit)
+            .await?;
         let asset_dags = due
             .iter()
             .filter(|row| readiness.triggered.contains_key(&row.dag_id))
@@ -1664,6 +1680,10 @@ impl Scheduler {
             Ok(timetable) => timetable,
             Err(_) => {
                 println!("airflow-scheduler: skipping {dag_id}: timetable not ported");
+                if let Ok(mut dags) = self.not_ported.lock() {
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    dags.insert(dag_id.to_string(), until);
+                }
                 return Ok(0);
             }
         };
@@ -2087,20 +2107,19 @@ impl Scheduler {
     /// passed -- with the response that landed just in time, the configured defaults, or the
     /// timeout failure event the operator raises on.
     async fn check_awaiting_input_timeouts(&self) -> Result<usize, SchedulerError> {
+        // One transaction, like the reference: the task rows stay locked until they are resumed.
+        let mut tx = self.pool.begin().await?;
         let rows = sqlx::query(
             r#"
-            select ti.id::text as id, ti.next_kwargs,
-                   h.chosen_options, h.params_input, h.params, h.responded_at, h.responded_by,
-                   h.defaults
+            select ti.id::text as id, ti.next_kwargs
               from task_instance ti
-              left join hitl_detail h on h.ti_id = ti.id
              where ti.state = 'awaiting_input' and ti.trigger_timeout < now()
              order by ti.id
              limit 100
                for update of ti skip locked
             "#,
         )
-        .fetch_all(self.pool)
+        .fetch_all(&mut *tx)
         .await?;
         let mut resolved = 0;
         for row in &rows {
@@ -2108,9 +2127,24 @@ impl Scheduler {
             let mut next_kwargs: Value = row
                 .try_get::<Option<Value>, _>("next_kwargs")?
                 .unwrap_or_else(|| json!({}));
-            let event = if let Some(responded_at) =
-                row.try_get::<Option<DateTime<Utc>>, _>("responded_at")?
-            {
+            // Locked too, after the task like the API: an answer still being written is waited
+            // for and then read, not overwritten with the defaults.
+            let detail = sqlx::query(
+                "select chosen_options, params_input, params, responded_at, responded_by, defaults \
+                   from hitl_detail where ti_id = $1::uuid for update",
+            )
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let responded_at = match &detail {
+                Some(row) => row.try_get::<Option<DateTime<Utc>>, _>("responded_at")?,
+                None => None,
+            };
+            let defaults = match &detail {
+                Some(row) => row.try_get::<Option<Value>, _>("defaults")?,
+                None => None,
+            };
+            let event = if let (Some(row), Some(responded_at)) = (&detail, responded_at) {
                 json!({
                     "chosen_options": row
                         .try_get::<Option<Value>, _>("chosen_options")?
@@ -2122,7 +2156,7 @@ impl Scheduler {
                     "responded_by_user": row.try_get::<Option<Value>, _>("responded_by")?,
                     "timedout": false,
                 })
-            } else if let Some(defaults) = row.try_get::<Option<Value>, _>("defaults")? {
+            } else if let (Some(row), Some(defaults)) = (&detail, defaults) {
                 let params_input = default_params_input(row.try_get("params")?);
                 let event = json!({
                     "chosen_options": defaults,
@@ -2142,7 +2176,7 @@ impl Scheduler {
                 .bind(&id)
                 .bind(event.get("chosen_options").cloned().unwrap_or(Value::Null))
                 .bind(event.get("params_input").cloned().unwrap_or(Value::Null))
-                .execute(self.pool)
+                .execute(&mut *tx)
                 .await?;
                 event
             } else {
@@ -2167,10 +2201,11 @@ impl Scheduler {
             )
             .bind(&id)
             .bind(&next_kwargs)
-            .execute(self.pool)
+            .execute(&mut *tx)
             .await?;
             resolved += 1;
         }
+        tx.commit().await?;
         Ok(resolved)
     }
 
@@ -2818,6 +2853,7 @@ mod tests {
             last_orphanage: Mutex::new(None),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
+            not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Metadata,
             warned_asset_timetables: Mutex::new(HashSet::new()),
             partition_unreachable_seen: Mutex::new(HashSet::new()),

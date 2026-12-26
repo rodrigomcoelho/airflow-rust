@@ -850,7 +850,10 @@ impl Scheduler {
         batch_version: Option<&str>,
     ) -> Result<usize, SchedulerError> {
         let key = format!("{dag_id}.{run_id}");
-        if self.in_backoff(&key) {
+        if let Some(examined) = self.in_backoff(&key) {
+            if examined {
+                self.stamp_decision(dag_id, run_id).await?;
+            }
             return Ok(0);
         }
         let mut tx = self.pool.begin().await?;
@@ -880,6 +883,9 @@ impl Scheduler {
         let carrier = carrier
             .and_then(|value| value.get("__var").cloned())
             .unwrap_or(Value::Null);
+        // Set where `update_state` stamps `last_scheduling_decision` in 3.4.1: a failure after it
+        // keeps the stamp there, so the run goes to the back of the batch.
+        let mut examined = false;
         let outcome: Result<usize, SchedulerError> = async {
             let requested_version = match &run_version {
                 super::dag_changed::RunVersion::Pinned(version) => Some(version.as_str()),
@@ -955,6 +961,7 @@ impl Scheduler {
                 )
                 .await?;
             }
+            examined = true;
             let ready = self.get_ready(&mut tx, dag_id, run_id, &facts).await?;
             let actions = self
                 .update_run_state(&mut tx, dag_id, run_id, &ready, &facts, &version)
@@ -975,27 +982,47 @@ impl Scheduler {
             }
             Err(err) => {
                 let _ = tx.rollback().await;
-                self.record_failure(&key);
+                self.record_failure(&key, examined);
+                if examined && let Err(stamp) = self.stamp_decision(dag_id, run_id).await {
+                    eprintln!("airflow-scheduler: stamping {key}: {stamp}");
+                }
                 Err(err)
             }
         }
     }
 
-    fn in_backoff(&self, key: &str) -> bool {
+    /// `Some(examined)` while the run waits after a failure.
+    fn in_backoff(&self, key: &str) -> Option<bool> {
         self.run_failures
             .lock()
             .expect("run failures")
             .get(key)
-            .is_some_and(|(_, until)| *until > std::time::Instant::now())
+            .filter(|(_, until, _)| *until > std::time::Instant::now())
+            .map(|(_, _, examined)| *examined)
     }
 
-    fn record_failure(&self, key: &str) {
+    /// Moves a run whose decision was rolled back, or not retried yet, behind the others.
+    async fn stamp_decision(&self, dag_id: &str, run_id: &str) -> Result<(), SchedulerError> {
+        sqlx::query(
+            "update dag_run set last_scheduling_decision = now() \
+              where id = (select id from dag_run \
+                           where dag_id = $1 and run_id = $2 and state = 'running' \
+                             for update skip locked)",
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    fn record_failure(&self, key: &str, examined: bool) {
         let mut failures = self.run_failures.lock().expect("run failures");
-        let count = failures.get(key).map(|(count, _)| *count + 1).unwrap_or(1);
+        let count = failures.get(key).map(|(count, ..)| *count + 1).unwrap_or(1);
         let backoff = std::time::Duration::from_secs((5u64 << count.min(3)).min(60));
         failures.insert(
             key.to_string(),
-            (count, std::time::Instant::now() + backoff),
+            (count, std::time::Instant::now() + backoff, examined),
         );
     }
 
@@ -2648,6 +2675,7 @@ mod tests {
             last_orphanage: Mutex::new(None),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
+            not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: Mutex::new(HashSet::new()),
             partition_unreachable_seen: Mutex::new(HashSet::new()),
@@ -2827,6 +2855,7 @@ mod tests {
             last_orphanage: Mutex::new(None),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
+            not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: Mutex::new(HashSet::new()),
             partition_unreachable_seen: Mutex::new(HashSet::new()),

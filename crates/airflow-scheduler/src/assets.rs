@@ -510,6 +510,7 @@ pub async fn select_due_dags(
     tx: &mut Transaction<'_, Postgres>,
     asset_triggered: &[String],
     gated_ready: &[String],
+    excluded: &[String],
     limit: i64,
 ) -> Result<Vec<DueDag>, sqlx::Error> {
     let rows = sqlx::query(
@@ -526,6 +527,7 @@ pub async fn select_due_dags(
                 or (d.dag_id = any($2) and d.next_dagrun_create_after <= now())
                 or (not d.timetable_asset_gated and d.next_dagrun_create_after <= now())
            )
+           and d.dag_id <> all($4)
          order by d.next_dagrun_create_after
          limit $3
          for no key update of d skip locked
@@ -534,6 +536,7 @@ pub async fn select_due_dags(
     .bind(asset_triggered)
     .bind(gated_ready)
     .bind(limit)
+    .bind(excluded)
     .fetch_all(&mut **tx)
     .await?;
     rows.iter()
