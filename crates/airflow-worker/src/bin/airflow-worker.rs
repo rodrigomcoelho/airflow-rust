@@ -55,7 +55,7 @@ fn broker_source(override_var: &str) -> String {
 }
 
 fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
-    redis::Client::open(url)?.get_connection()
+    airflow_executor::RedisTls::broker_client(url)?.get_connection()
 }
 
 /// `[celery_broker_transport_options] visibility_timeout`, Airflow's 24 h default.
@@ -392,6 +392,14 @@ fn main() {
     if airflow_worker::local::is_local(&args) {
         std::process::exit(airflow_worker::local::run_local(&args));
     }
+    if let Err(err) = airflow_executor::RedisTls::install() {
+        eprintln!("airflow-worker: {err}");
+        std::process::exit(2);
+    }
+    airflow_executor::keys::set_prefix(
+        &airflow_config::get("celery_broker_transport_options", "global_keyprefix")
+            .unwrap_or_default(),
+    );
     let url = match airflow_config::celery_broker_url(
         "RUST_WORKER_REDIS_URL",
         "redis://localhost:16379/0",

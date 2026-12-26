@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::port::{Scheduler, SchedulerError, run_json, ti_json};
+use crate::port::{DagDataError, Scheduler, SchedulerError, run_json, ti_json};
 use crate::state::{self, RunVerdict, TaskFacts};
 
 /// Warning type owned by the Rust scheduler; the dag-processor's `_update_dag_warnings`
@@ -960,7 +960,9 @@ impl Scheduler {
                 .update_run_state(&mut tx, dag_id, run_id, &ready, &facts, &version)
                 .await?;
             if actions == 0 {
-                return self.schedule_tis(&mut tx, dag_id, &facts, &ready).await;
+                return self
+                    .schedule_tis(&mut tx, dag_id, run_id, &version, &facts, &ready)
+                    .await;
             }
             Ok(actions)
         }
@@ -1480,9 +1482,13 @@ impl Scheduler {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         dag_id: &str,
+        run_id: &str,
+        version: &str,
         facts: &crate::state::DagFacts,
         ready: &ReadyOutcome,
     ) -> Result<usize, SchedulerError> {
+        let mut refreshed = self.retry_hook(tx, dag_id, run_id, version, ready).await?;
+        let mut written: Vec<&str> = Vec::new();
         let mut count = 0;
         // The team is a property of the Dag's bundle: read it once per Dag, not once per TI.
         let mut team: Option<Option<String>> = None;
@@ -1507,8 +1513,15 @@ impl Scheduler {
                 {
                     // Deferred: the triggerer starts it. Superseded: the row changed, so the
                     // stale ready item is not scheduled either.
-                    crate::start_from_trigger::Outcome::Deferred
-                    | crate::start_from_trigger::Outcome::Superseded => continue,
+                    crate::start_from_trigger::Outcome::Deferred => {
+                        // `defer_task` sets the state after the hook, so its state wins.
+                        for result in refreshed.iter_mut().filter(|r| r.id == item.id) {
+                            result.changes.remove("state");
+                        }
+                        written.push(&item.id);
+                        continue;
+                    }
+                    crate::start_from_trigger::Outcome::Superseded => continue,
                     crate::start_from_trigger::Outcome::Unreadable => {
                         let err = task.start_trigger_args_error.as_deref().unwrap_or_default();
                         self.warn_invalid_start_trigger_args(tx, dag_id, &item.task_id, err)
@@ -1520,9 +1533,88 @@ impl Scheduler {
                     crate::start_from_trigger::Outcome::NoArgs => {}
                 }
             }
-            count += write_ready(tx, item, task).await? as usize;
+            let affected = write_ready(tx, item, task).await?;
+            if affected > 0 {
+                written.push(&item.id);
+            }
+            count += affected as usize;
+        }
+        // 3.4.1 runs with autoflush off: the bulk state update goes first and the refreshed
+        // columns, a hook-set state included, are flushed over it.
+        refreshed.retain(|result| written.contains(&result.id.as_str()));
+        if !refreshed.is_empty() {
+            let rows = ti_rows(tx, &written).await?;
+            airflow_dags::ti_mutation::apply_changes(tx, &rows, &refreshed).await?;
         }
         Ok(count)
+    }
+
+    /// `schedule_tis` first refreshes every `up_for_retry` instance from its task
+    /// (`dagrun.py:2705-2715`), and `refresh_from_task` re-runs `task_instance_mutation_hook`
+    /// (`taskinstance.py:1602`) with the run's Dag (`version`). Returns the changed columns per
+    /// instance; with no hook registered nothing here runs.
+    async fn retry_hook(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        dag_id: &str,
+        run_id: &str,
+        version: &str,
+        ready: &ReadyOutcome,
+    ) -> Result<Vec<airflow_dags::ti_mutation::MutationResult>, SchedulerError> {
+        use airflow_dags::ti_mutation;
+
+        if !ti_mutation::enabled() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<&str> = ready
+            .ready
+            .iter()
+            .filter(|item| {
+                item.action == ReadyAction::Schedule
+                    && item.old_state.as_deref() == Some("up_for_retry")
+            })
+            .map(|item| item.id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let payloads: Vec<ti_mutation::TiPayload> = ti_rows(tx, &ids)
+            .await?
+            .into_iter()
+            .map(|(id, row)| {
+                let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
+                ti_mutation::TiPayload {
+                    id,
+                    task_id: text("task_id"),
+                    run_id: run_id.to_string(),
+                    region_id: text("region_id"),
+                    region_index: row["region_index"].as_i64().unwrap_or(-1) as i32,
+                    dag_version_id: row["dag_version_id"].as_str().map(str::to_string),
+                    row,
+                }
+            })
+            .collect();
+        let Some(data) = super::dag_document(&mut **tx, dag_id, version).await? else {
+            return Err(super::dag_data_error(
+                dag_id,
+                Some(version),
+                "serialized DAG data is missing",
+            ));
+        };
+        let run = ti_mutation::run_payload(tx, dag_id, run_id).await?;
+        let document = ti_mutation::DagDocument {
+            version_id: version,
+            data: &data,
+        };
+        ti_mutation::mutate(ti_mutation::Mode::Refresh, &document, &run, &payloads)
+            .await
+            .map_err(|error| {
+                SchedulerError::DagData(DagDataError {
+                    dag_id: dag_id.to_string(),
+                    version: Some(version.to_string()),
+                    reason: error.to_string(),
+                })
+            })
     }
 
     /// `DagRun.update_state`: the run's terminal state from its effective leaves, plus the
@@ -1811,6 +1903,19 @@ impl Scheduler {
 /// One ready action as a state-checked write. It targets the row id and the state that was
 /// read for it - never `(dag_id, run_id, task_id)`, which hits every mapped row of the task
 /// and would run a finished row again.
+async fn ti_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[&str],
+) -> Result<HashMap<String, Value>, sqlx::Error> {
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        "select id::text, to_jsonb(ti) from task_instance ti where id = any($1::text[]::uuid[])",
+    )
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 async fn write_ready(
     tx: &mut Transaction<'_, Postgres>,
     item: &ReadyTi,

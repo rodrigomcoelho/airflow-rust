@@ -28,16 +28,20 @@ if [ "$MODE" = "--rust" ]; then
   AIRFLOW_HOME="$HOME_DIR" \
     AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
     RUST_TRIGGERER_PYTHON="$PWD/.venv/bin/python" \
+    HOSTNAME=host.docker.internal \
     TRIGGER_FIXTURE_DIR="$PWD/logs/trigger_fixture" \
     PYTHONPATH="$PWD/dags" \
     AIRFLOW__TRIGGERER__RUNNER_HEALTH_CHECK_THRESHOLD=4 \
     AIRFLOW__CORE__HOSTNAME_CALLABLE=harness_hostname.get_hostname \
     sh scripts/run-rust-triggerer.sh > /tmp/triggerer-native.log 2>&1 &
   TRIGGERER_PID=$!
+  export TRIGGERER_LOG_BASE="$HOME_DIR/logs"
   for _ in $(seq 1 30); do
     [ "$(psql_q "select count(*) from job where job_type = 'TriggererJob' and state = 'running'")" = "1" ] && break
     sleep 1
   done
+else
+  export TRIGGERER_LOG_BASE="$PWD/logs"
 fi
 
 CANARY_SKIP_RESET=1 sh harness/canary/run.sh http://localhost:8080 "$(cat .dev-token)" > /tmp/triggerer-canary.txt

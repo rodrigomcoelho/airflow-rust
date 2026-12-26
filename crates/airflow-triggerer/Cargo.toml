@@ -23,10 +23,14 @@ airflow-db = { workspace = true }
 airflow-dags = { workspace = true }
 airflow-execution = { workspace = true }
 airflow-fernet = { workspace = true }
+axum = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
+futures-core = { workspace = true }
+jsonwebtoken = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "process", "io-util", "sync", "signal"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "process", "io-util", "sync", "signal", "fs", "net"] }
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 
 [dev-dependencies]

@@ -122,18 +122,6 @@ async fn load(
     }))
 }
 
-async fn template(pool: &PgPool, id: Option<i32>) -> Result<Option<String>, sqlx::Error> {
-    let sql = match id {
-        Some(_) => "select filename from log_template where id = $1",
-        None => "select filename from log_template order by id limit 1",
-    };
-    let mut query = sqlx::query_scalar::<_, String>(sql);
-    if let Some(id) = id {
-        query = query.bind(id);
-    }
-    query.fetch_optional(pool).await
-}
-
 fn logs_folder() -> String {
     airflow_config::get("logging", "base_log_folder").unwrap_or_else(|| "/opt/airflow/logs".into())
 }
@@ -145,7 +133,8 @@ fn display_folder() -> String {
 }
 
 /// `render_task_log_filename` (`utils/log/task_log_address.py`) for one try, with its regional
-/// address (ADR-073).
+/// address (ADR-073). The renderer is shared with the triggerer, which writes the trigger log
+/// next to this path.
 async fn relative_path(
     pool: &PgPool,
     template: &str,
@@ -155,47 +144,25 @@ async fn relative_path(
     task_id: &str,
     try_number: i32,
 ) -> Result<String, String> {
-    let (position, map_index) = crate::task_coordinates::log_address(
+    crate::task_log_path::render(
         pool,
-        dag_id,
-        run_id,
-        task_id,
-        info.version,
-        info.region_id,
-        info.region_index,
-    )
-    .await?;
-    // `ti` is the stored row; only a Jinja template reads it.
-    let ti = if template.contains("{{") {
-        sqlx::query_scalar::<_, Value>(
-            "select row_to_json(ti) from task_instance ti where id = $1::uuid",
-        )
-        .bind(&info.ti_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|err| err.to_string())?
-    } else {
-        Value::Null
-    };
-    let iso = |when: Option<DateTime<Utc>>| {
-        when.map(crate::dags_write::python_isoformat)
-            .unwrap_or_default()
-    };
-    crate::log_template::render(
         template,
-        &crate::log_template::Context {
-            ti: &ti,
+        &crate::task_log_path::TaskLogAddress {
             dag_id,
-            task_id,
             run_id,
+            task_id,
             try_number,
-            map_index,
-            logical_date: iso(info.logical_date.or(info.run_after)),
-            data_interval_start: iso(info.data_interval_start),
-            data_interval_end: iso(info.data_interval_end),
-            log_position: &position,
+            ti_id: Some(info.ti_id.as_str()),
+            logical_date: info.logical_date,
+            run_after: info.run_after,
+            data_interval_start: info.data_interval_start,
+            data_interval_end: info.data_interval_end,
+            version: info.version,
+            region_id: info.region_id,
+            region_index: info.region_index,
         },
     )
+    .await
 }
 
 /// `_read_from_local` (`file_task_handler.py:852-889`), the matches by name, each with its resolved
@@ -514,7 +481,8 @@ pub async fn supported(
     if try_number == 0 {
         return true;
     }
-    let Ok(Some(filename)) = template(pool, info.log_template_id).await else {
+    let Ok(Some(filename)) = crate::task_log_path::template(pool, info.log_template_id).await
+    else {
         return false;
     };
     if !crate::log_template::supported(&filename) {
@@ -888,7 +856,7 @@ pub async fn read(
             Answer::json(&messages)
         });
     }
-    let filename = template(pool, info.log_template_id)
+    let filename = crate::task_log_path::template(pool, info.log_template_id)
         .await
         .map_err(|err| (500, json!({ "detail": err.to_string() }).to_string()))?
         .ok_or((

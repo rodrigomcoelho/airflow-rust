@@ -293,6 +293,58 @@ class ThreadSdkTrigger(BaseTrigger):
         yield TriggerEvent({"value": value})
 
 
+class LoggingTrigger(BaseTrigger):
+    """Logs through the standard library: the lines belong to this trigger's log file."""
+
+    def __init__(self, name: str = "logging"):
+        super().__init__()
+        self.name = name
+
+    def serialize(self):
+        return ("trigger_fixtures.LoggingTrigger", {"name": self.name})
+
+    async def run(self):
+        import logging
+
+        from airflow.sdk import Variable
+
+        log = logging.getLogger("trigger_fixtures.logging")
+        log.info("logging-trigger-line-one %s", self.name)
+        log.warning("logging-trigger-line-two")
+        log.info("logging-trigger-secret %s", Variable.get("tr2_var"))
+        print("logging-trigger-print")
+        # Stay deferred until the harness read the log page of this try.
+        directory = Path(os.environ.get("TRIGGER_FIXTURE_DIR", "/tmp/trigger_fixture"))
+        while not (directory / f"{self.name}-gate").exists():
+            await asyncio.sleep(0.2)
+        marker(f"{self.name}-event")
+        yield TriggerEvent({"logged": True})
+
+
+class FloodTrigger(BaseTrigger):
+    """Logs many lines without yielding: other triggers must keep running meanwhile."""
+
+    def __init__(self, name: str = "flood", lines: int = 5000):
+        super().__init__()
+        self.name = name
+        self.lines = lines
+
+    def serialize(self):
+        return ("trigger_fixtures.FloodTrigger", {"name": self.name, "lines": self.lines})
+
+    async def run(self):
+        import logging
+
+        log = logging.getLogger("trigger_fixtures.flood")
+        for index in range(self.lines):
+            log.info("flood-line %d", index)
+            # Stay a chatty trigger, not one that hogs the shared loop.
+            if index % 100 == 0:
+                await asyncio.sleep(0)
+        marker(f"{self.name}-done")
+        yield TriggerEvent({"flooded": self.lines})
+
+
 class TemplatedTrigger(BaseTrigger):
     """Its template field renders from the runtime task context of a start_from_trigger task."""
 
