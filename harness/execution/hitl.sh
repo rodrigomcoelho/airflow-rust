@@ -95,8 +95,9 @@ psql_q "select 'detail=' || (responded_at is not null)::text || '|' || coalesce(
 
 # The same run also has two tasks that nobody answers: the scheduler sweep must resolve them
 # without a human -- one with the configured defaults, one with the timeout failure event.
+# 3.4.1 checks HITL timeouts on trigger_timeout_check_interval (default 15s); 45s is 3 ticks.
 swept=""
-for _ in $(seq 1 120); do
+for _ in $(seq 1 45); do
   swept=$(psql_q "select count(*) from task_instance
                    where dag_id = 'hitl' and run_id = 'hitl_1' and working_set
                      and task_id like 'timeout%' and state in ('success', 'failed')")
