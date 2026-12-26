@@ -1140,6 +1140,7 @@ fab_bulk_ui="$(curl -sS -o "$TMP/fab-bulk-ui" -w '%{http_code}' -X PATCH -H 'Con
 fab_bulk_rest="$(curl -sS -o "$TMP/fab-bulk-rest" -w '%{http_code}' -X PATCH -H 'Content-Type: application/json' \
   -d '{"actions":[]}' "$FAB_URL/api/v2/variables")"
 [ "$fab_bulk_rest" = "401" ] || { echo "FAB+multi_team REST bulk variables status=$fab_bulk_rest" >&2; exit 1; }
-[ ! -s "$TMP/fallback-fab" ] || { echo "FAB+multi_team bulk REST variables must stay native" >&2; exit 1; }
+# No native answer knows FAB's teams, so the gate proxies every data route.
+[ -s "$TMP/fallback-fab" ] || { echo "expected FAB+multi_team bulk REST variables to proxy" >&2; exit 1; }
 
 echo "teams-writes-bulk: $(grep -c '^###' "$TMP/ref.out") calls match 3.4.1, 0 fallbacks; non-multi-team and FAB+multi_team checks passed"

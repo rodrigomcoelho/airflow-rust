@@ -130,7 +130,8 @@ HITL="$C/dagRuns/n3/taskInstances"
     hit "$who" PATCH /api/v2/dags/bulk '{"actions":[{"action":"update","entities":[{"dag_id":"canary","is_paused":false}]}]}'
     hit "$who" PATCH /api/v2/dags/bulk "{\"actions\":[{\"action\":\"update\",\"entities\":[{\"dag_id\":\"$OTHER\",\"is_paused\":true}]}]}"
   done
-  hit admin PATCH '/api/v2/dags?dag_id_pattern=~&update_mask=is_paused' '{"is_paused":false}'
+  # limit=0: every Dag is patched, and the unordered page (heap order) stays out of the answer.
+  hit admin PATCH '/api/v2/dags?dag_id_pattern=~&update_mask=is_paused&limit=0' '{"is_paused":false}'
   hit admin PATCH '/api/v2/dags?dag_id_pattern=canary' '{"nope":1}'
   # The page is read before the update, so the filtered-on state does not empty it.
   hit admin PATCH '/api/v2/dags?dag_id_pattern=canary&paused=false' '{"is_paused":true}'

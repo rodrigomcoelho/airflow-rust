@@ -468,6 +468,7 @@ step "api/native-writes" native_writes_ab
 # Multi-team (their own PostgreSQL and reference api-server): each script compares by itself.
 step "api/teams-writes-admin" sh harness/api/teams-writes-admin.sh
 step "api/teams-writes-bulk" sh harness/api/teams-writes-bulk.sh
+step "api/teams-writes-ui" sh harness/api/teams-writes-ui.sh
 step "api/connection-test" bash harness/api/connection-test.sh
 step "api/metadata" sh harness/api/metadata.sh
 step "api/task-instance-dry-run" task_instance_dry_run_ab
