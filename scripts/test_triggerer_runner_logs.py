@@ -24,11 +24,9 @@ def test_backpressure_blocks_instead_of_dropping():
     router.queue = m.queue.Queue()
     router.queued_bytes = 0
     router.pending_bytes = {}
-    router.dropped = {}
     router.space = threading.Condition(router.lock)
     router.sock = None
     router.writer = object()  # present: do not fall back to stderr
-    router.render_trigger = None
 
     m._current_trigger_id.set(1)
     for _ in range(5):
@@ -55,7 +53,6 @@ def test_backpressure_blocks_instead_of_dropping():
 
     t.join(timeout=3)
     assert blocked["done"]
-    assert router.dropped == {}
 
 
 if __name__ == "__main__":

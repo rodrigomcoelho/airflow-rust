@@ -57,11 +57,9 @@ class TriggerLogRouter:
         self.queue = queue.Queue()
         self.queued_bytes = 0
         self.pending_bytes = {}
-        self.dropped = {}
         self.space = threading.Condition(self.lock)
         self.sock = None
         self.writer = None
-        self.render_trigger = None
         if path:
             try:
                 self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -160,27 +158,8 @@ class TriggerLogRouter:
 
     def _close(self, trigger_id):
         with self.lock:
-            dropped = self.dropped.pop(trigger_id, 0)
             self.pending_bytes.pop(trigger_id, None)
-        if dropped:
-            self._render_dropped(trigger_id, dropped)
         self._send({"id": trigger_id, "close": True})
-
-    def _render_dropped(self, trigger_id, count):
-        import structlog
-        from airflow.sdk.log import logging_processors
-
-        self.render_trigger = trigger_id
-        try:
-            logger = structlog.wrap_logger(
-                structlog.BytesLogger(_DroppedSink(self)),
-                processors=logging_processors(json_output=True),
-            ).bind()
-            logger.warning("%d trigger log lines were dropped", count)
-        except Exception:
-            traceback.print_exc()
-        finally:
-            self.render_trigger = None
 
     def _send(self, record):
         data = (json.dumps(record, separators=(",", ":")) + "\n").encode()
@@ -202,23 +181,6 @@ class TriggerLogRouter:
             return
         self.queue.put(None)
         self.writer.join(timeout=5)
-
-
-class _DroppedSink:
-    """Final writer of the dropped-lines warning: sends it as the trigger's last line."""
-
-    def __init__(self, router):
-        self.router = router
-
-    def write(self, data):
-        if isinstance(data, bytes):
-            data = data.decode("utf-8", "replace")
-        for line in data.splitlines():
-            if line:
-                self.router._send({"id": self.router.render_trigger, "line": line})
-
-    def flush(self):
-        pass
 
 
 class InvalidCallbackPathError(TypeError):
@@ -635,8 +597,26 @@ class Runner:
             self.trigger_cache[classpath] = trigger_class
         return self.trigger_cache[classpath]
 
-    async def run_trigger(self, trigger_id, trigger, timeout_after, context=None):
+    @staticmethod
+    def trigger_name(trigger_id, ti):
+        """`TriggerRunner.create_triggers`: the name its log lines carry."""
+        if not ti:
+            return f"ID {trigger_id}"
+        path = "/".join(
+            str(ti.get(key)) for key in ("dag_id", "run_id", "task_id", "map_index", "try_number")
+        )
+        return f"{path} (ID {trigger_id})"
+
+    @staticmethod
+    def trigger_log():
+        """`TriggerRunner.log`: its lines go to the trigger's own file, like the trigger's."""
+        import structlog
+
+        return structlog.get_logger()
+
+    async def run_trigger(self, trigger_id, trigger, timeout_after, context=None, name=None):
         token = _current_trigger_id.set(trigger_id)
+        log = self.trigger_log()
         try:
             # A portal lets the SDK's sync calls yield to the loop while they wait.
             try:
@@ -645,26 +625,31 @@ class Runner:
                 await greenback.ensure_portal()
             except ImportError:
                 pass
+            log.info("trigger %s starting", name)
             if context is not None:
                 trigger.render_template_fields(context=context)
             async for event in trigger.run():
+                await log.ainfo("Trigger fired event", name=name)
                 self.emit_event(trigger_id, event)
         except asyncio.CancelledError as error:
             reason = error.args[0] if error.args else None
             expired = timeout_after is not None and timeout_after < datetime.now(timezone.utc)
             if expired:
-                print(f"trigger {trigger_id} cancelled due to timeout", file=sys.stderr, flush=True)
+                await log.aerror("Trigger cancelled due to timeout")
+            elif reason == "release":
+                await log.ainfo(
+                    "Trigger reassigned to another triggerer, dropping it without on_kill", name=name
+                )
             elif reason == "user":
-                print(f"trigger {trigger_id} cancelled by user action", file=sys.stderr, flush=True)
+                await log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
                 try:
                     await asyncio.wait_for(trigger.on_kill(), timeout=self.on_kill_timeout)
                 except TimeoutError:
-                    print(f"trigger {trigger_id} on_kill() timed out", file=sys.stderr, flush=True)
+                    await log.awarning("on_kill() timed out", timeout=self.on_kill_timeout, name=name)
                 except asyncio.CancelledError:
                     pass
                 except Exception:
-                    print(f"trigger {trigger_id} on_kill() raised", file=sys.stderr, flush=True)
-                    traceback.print_exc()
+                    await log.awarning("on_kill() raised an exception", name=name, exc_info=True)
             raise
         except Exception:
             emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
@@ -674,11 +659,16 @@ class Runner:
                 await trigger.cleanup()
             except Exception:
                 traceback.print_exc()
+            await log.ainfo("trigger completed", name=name)
             _current_trigger_id.reset(token)
 
     async def run_callback(self, trigger_id, callback_path, kwargs):
+        # In 3.4.1 a callback is a `CallbackTrigger`: it logs the same lines as any trigger.
         token = _current_trigger_id.set(trigger_id)
+        log = self.trigger_log()
+        name = self.trigger_name(trigger_id, None)
         try:
+            log.info("trigger %s starting", name)
             from airflow.sdk.serde import serialize
 
             callback = import_string(callback_path)
@@ -688,8 +678,10 @@ class Runner:
                 result = await callback(**kwargs, context=context)
             else:
                 result = await callback(**kwargs)
+            await log.ainfo("Trigger fired event", name=name)
             emit({"type": "callback", "id": trigger_id, "ok": True, "result": serialize(result)})
         except Exception as error:
+            await log.ainfo("Trigger fired event", name=name)
             emit(
                 {
                     "type": "callback",
@@ -703,6 +695,7 @@ class Runner:
                 }
             )
         finally:
+            await log.ainfo("trigger completed", name=name)
             _current_trigger_id.reset(token)
 
     def track(self, trigger_id, task):
@@ -774,7 +767,13 @@ class Runner:
                             ]
                         )
                     task = asyncio.create_task(
-                        self.run_trigger(trigger_id, trigger, timeout_after, context)
+                        self.run_trigger(
+                            trigger_id,
+                            trigger,
+                            timeout_after,
+                            context,
+                            self.trigger_name(trigger_id, raw_ti),
+                        )
                     )
             except BaseException:
                 # A trigger module that raises SystemExit (or anything else) at import must fail

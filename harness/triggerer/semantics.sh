@@ -323,15 +323,6 @@ for item in body.get("content") or []:
     if isinstance(event, str) and "logging-trigger" in event:
         print("page-line:", event)
 ' "$page_tmp"
-if [ "${got:-0}" -lt 3 ]; then
-  echo "page-debug: got=${got:-0} run_id=$run_id try=$try_number"
-  job_host=$(psql_q "select hostname from job where job_type = 'TriggererJob' order by id desc limit 1")
-  job_port=$(psql_q "select 1" >/dev/null && echo 8794)
-  echo "page-debug: job=$(psql_q "select id, hostname, unixname from job where job_type = 'TriggererJob' order by id desc limit 1")"
-  echo "page-debug: body=$(cat "$page_tmp")"
-  echo "page-debug: log_file=$logging_file"
-  $COMPOSE exec -T airflow-apiserver sh -c "curl -sS -o /tmp/logprobe.txt -w 'http=%{http_code}' http://${job_host}:8794/log/nope 2>&1; echo; head -c 200 /tmp/logprobe.txt 2>/dev/null; echo" 2>&1 | tail -5 || true
-fi
 rm -f "$page_tmp"
 touch "$PWD/logs/trigger_fixture/logging-gate"
 wait_ti_state logging success 120
@@ -341,6 +332,10 @@ printf 'flood-timely: %s\n' "$(yes_no has timely-event)"
 flood_file=$(log_file flood)
 printf 'log-path: %s\n' "$(printf '%s' "${logging_file#"$LOG_BASE"/}" | sed -E 's|run_id=[^/]+|run_id=<run>|; s|trigger\.[0-9]+\.log|trigger.<job>.log|')"
 log_lines "$logging_file" logging-trigger
+# The runner's own lines of the same file; the run and trigger ids are per run.
+for prefix in "trigger " "Trigger fired event"; do
+  log_lines "$logging_file" "$prefix" | sed -E 's|/[^/ ]+__[^/]+/|/<run>/|; s|\(ID [0-9]+\)|(ID <id>)|'
+done
 printf 'print-in-file: %s\n' "$(grep -c logging-trigger-print "$logging_file" || true)"
 printf 'flood-lines: %s\n' "$(wc -l < "$flood_file" | tr -d ' ')"
 printf 'flood-dropped: %s\n' "$(grep -c 'were dropped' "$flood_file" || true)" 
