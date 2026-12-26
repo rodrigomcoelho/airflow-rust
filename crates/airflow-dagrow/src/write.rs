@@ -50,6 +50,8 @@ pub enum WriteError {
     Project(crate::ProjectError),
     /// An asset reference names an asset that was not collected in the same batch.
     MissingAsset(String),
+    /// A watcher trigger's kwargs could not be encrypted with `[core] fernet_key`.
+    Encrypt(String),
 }
 
 impl std::fmt::Display for WriteError {
@@ -59,6 +61,9 @@ impl std::fmt::Display for WriteError {
             WriteError::Database(err) => write!(formatter, "database error: {err}"),
             WriteError::Project(err) => write!(formatter, "cannot read asset data: {err}"),
             WriteError::MissingAsset(name) => write!(formatter, "asset {name} was not collected"),
+            WriteError::Encrypt(detail) => {
+                write!(formatter, "cannot encrypt the trigger kwargs: {detail}")
+            }
         }
     }
 }
@@ -194,22 +199,98 @@ pub async fn upsert_dag(
     Ok(())
 }
 
-/// `_update_dag_tags` (`collection.py:210-222`): add what is missing, drop what is gone.
-pub async fn sync_tags(
+/// `_update_dag_tags` (`collection.py:210-222`): add what is missing, drop what is gone, for
+/// every Dag of one file: two statements instead of two per Dag.
+pub async fn sync_tags_many(
     tx: &mut Transaction<'_, Postgres>,
-    dag_id: &str,
-    tags: &[String],
+    rows: &[(String, Vec<String>)],
 ) -> Result<(), WriteError> {
-    sqlx::query("delete from dag_tag where dag_id = $1 and not (name = any($2))")
-        .bind(dag_id)
-        .bind(tags)
-        .execute(&mut **tx)
-        .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let dag_ids: Vec<&str> = rows.iter().map(|(dag_id, _)| dag_id.as_str()).collect();
+    let mut kept_dags: Vec<&str> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    for (dag_id, tags) in rows {
+        for tag in tags {
+            kept_dags.push(dag_id);
+            names.push(tag);
+        }
+    }
     sqlx::query(
-        "insert into dag_tag (name, dag_id) select unnest($2::varchar[]), $1 on conflict do nothing",
+        r#"
+        delete from dag_tag t
+         where t.dag_id = any($1)
+           and not exists (
+             select 1 from unnest($2::varchar[], $3::varchar[]) as keep(dag_id, name)
+              where keep.dag_id = t.dag_id and keep.name = t.name)
+        "#,
     )
-    .bind(dag_id)
-    .bind(tags)
+    .bind(&dag_ids)
+    .bind(&kept_dags)
+    .bind(&names)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "insert into dag_tag (name, dag_id) \
+         select v.name, v.dag_id from unnest($1::varchar[], $2::varchar[]) as v(name, dag_id) \
+         on conflict do nothing",
+    )
+    .bind(&names)
+    .bind(&kept_dags)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// `_update_dag_owner_links` (`collection.py:239-253`) for every Dag of one file: one statement
+/// deletes removed owners, updates changed links and inserts new ones, so a Dag whose links did
+/// not change is not touched.
+pub async fn sync_owner_links_many(
+    tx: &mut Transaction<'_, Postgres>,
+    rows: &[(String, Vec<(String, String)>)],
+) -> Result<(), WriteError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let dag_ids: Vec<&str> = rows.iter().map(|(dag_id, _)| dag_id.as_str()).collect();
+    let mut link_dags: Vec<&str> = Vec::new();
+    let mut owners: Vec<&str> = Vec::new();
+    let mut links: Vec<&str> = Vec::new();
+    for (dag_id, dag_links) in rows {
+        for (owner, link) in dag_links {
+            link_dags.push(dag_id);
+            owners.push(owner);
+            links.push(link);
+        }
+    }
+    sqlx::query(
+        r#"
+        with incoming(dag_id, owner, link) as (
+            select * from unnest($2::varchar[], $3::varchar[], $4::varchar[])
+        ),
+        removed as (
+            delete from dag_owner_attributes d
+             where d.dag_id = any($1)
+               and not exists (
+                   select 1 from incoming i where i.dag_id = d.dag_id and i.owner = d.owner)
+        ),
+        changed as (
+            update dag_owner_attributes d set link = i.link
+              from incoming i
+             where d.dag_id = i.dag_id and d.owner = i.owner and d.link <> i.link
+        )
+        insert into dag_owner_attributes (dag_id, owner, link)
+        select i.dag_id, i.owner, i.link from incoming i
+         where not exists (
+             select 1 from dag_owner_attributes d where d.dag_id = i.dag_id and d.owner = i.owner)
+        on conflict (dag_id, owner) do nothing
+        "#,
+    )
+    .bind(&dag_ids)
+    .bind(&link_dags)
+    .bind(&owners)
+    .bind(&links)
     .execute(&mut **tx)
     .await?;
     Ok(())

@@ -86,7 +86,13 @@ async fn main() {
                     exit(2);
                 }
             };
-            let config = airflow_scheduler::SchedulerConfig::from_config();
+            let config = match airflow_scheduler::SchedulerConfig::from_config() {
+                Ok(config) => config,
+                Err(err) => {
+                    eprintln!("airflow scheduler: {err}");
+                    exit(2);
+                }
+            };
             let resolved = match airflow_scheduler::resolve_run_options(&config, options) {
                 Ok(resolved) => resolved,
                 Err(err) => {
@@ -208,26 +214,17 @@ async fn main() {
             }
         }
         [group, rest @ ..] if group == "triggerer" => {
-            let mut capacity = None;
-            let mut index = 0;
-            while index < rest.len() {
-                match rest[index].as_str() {
-                    "--capacity" => {
-                        capacity = rest.get(index + 1).and_then(|value| value.parse().ok());
-                        index += 2;
-                    }
-                    value => {
-                        if let Some(value) = value.strip_prefix("--capacity=") {
-                            capacity = value.parse().ok();
-                        }
-                        index += 1;
-                    }
+            let config = match airflow_triggerer::TriggererConfig::from_cli(rest) {
+                Ok(Some(config)) => config,
+                Ok(None) => {
+                    println!("{}", airflow_triggerer::TRIGGERER_USAGE);
+                    return;
                 }
-            }
-            let mut config = airflow_triggerer::TriggererConfig::from_config();
-            if let Some(capacity) = capacity {
-                config.capacity = capacity;
-            }
+                Err(message) => {
+                    eprintln!("airflow: triggerer: {message}");
+                    exit(2);
+                }
+            };
             let triggerer = match airflow_triggerer::Triggerer::start(config).await {
                 Ok(triggerer) => triggerer,
                 Err(err) => {

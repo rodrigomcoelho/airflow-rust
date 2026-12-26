@@ -2,9 +2,12 @@
 
 #![deny(unsafe_code)]
 
+pub mod asset_changes;
 pub mod asset_events;
 pub mod asset_lookup;
 pub mod asset_state_store;
+pub mod callbacks;
+pub mod connection_tests;
 pub mod hitl;
 pub mod mapped;
 pub mod port;
@@ -15,7 +18,7 @@ mod secrets_child;
 pub mod state_store;
 pub mod task_groups;
 pub mod task_reads;
-mod team;
+pub mod team;
 mod token_refresh;
 pub mod trigger;
 pub mod xcom;
@@ -23,11 +26,12 @@ pub mod xcom;
 pub use asset_events as events;
 pub use asset_lookup as lookup;
 pub use asset_state_store as assets;
+pub use callbacks as callback;
 pub use hitl as human;
 pub use hitl::CreateBody as HitlCreateBody;
 pub use port::{
     ExecutionError, Refresh, RunContext, RunPayload, StateOutcome, heartbeat, rtif,
-    run_task_instance, update_state,
+    run_task_instance, successor, update_state,
 };
 pub use router::{refresh_from_config, router};
 pub use runtime::{

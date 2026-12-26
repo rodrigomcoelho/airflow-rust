@@ -25,6 +25,8 @@ pub struct TaskFacts {
     /// `inherits_from_skipmixin`, serialized as `_can_skip_downstream`.
     pub can_skip_downstream: bool,
     pub start_from_trigger: bool,
+    /// `is_mapped(task)`: the operator itself is a mapped operator.
+    pub is_mapped: bool,
     pub is_empty: bool,
     pub has_execute_callback: bool,
     pub has_success_callback: bool,
@@ -35,10 +37,18 @@ pub struct TaskFacts {
     pub ignore_first_depends_on_past: bool,
     pub trigger_rule: TriggerRule,
     pub retry_delay_secs: f64,
+    pub retry_exponential_backoff: f64,
+    pub max_retry_delay: Option<f64>,
     pub max_active_tis_per_dag: Option<i64>,
     pub max_active_tis_per_dagrun: Option<i64>,
     /// Effective task start date (Dag fallback included), used by `PrevDagrunDep`.
     pub start_date: Option<DateTime<Utc>>,
+    /// `start_trigger_args`: the trigger the task starts from instead of a worker.
+    pub start_trigger_args: Option<crate::start_from_trigger::StartTriggerArgs>,
+    /// Present when `start_trigger_args` was set but could not be read.
+    pub start_trigger_args_error: Option<String>,
+    /// `execution_timeout` in seconds, which caps `trigger_timeout` too.
+    pub execution_timeout_secs: Option<f64>,
 }
 
 impl TaskFacts {
@@ -62,6 +72,15 @@ impl TaskFacts {
                 })
                 .unwrap_or_default()
         };
+        let (start_trigger_args, start_trigger_args_error) = match task.get("start_trigger_args") {
+            None | Some(Value::Null) => (None, None),
+            Some(value) => {
+                match crate::start_from_trigger::StartTriggerArgs::from_serialized(value) {
+                    Ok(parsed) => (parsed, None),
+                    Err(err) => (None, Some(err)),
+                }
+            }
+        };
         Some(Self {
             task_id: task_id.to_string(),
             task_type: task
@@ -76,6 +95,17 @@ impl TaskFacts {
             on_failure_fail_dagrun: flag("on_failure_fail_dagrun"),
             can_skip_downstream: flag("_can_skip_downstream"),
             start_from_trigger: flag("start_from_trigger"),
+            start_trigger_args,
+            start_trigger_args_error,
+            execution_timeout_secs: task
+                .get("execution_timeout")
+                .and_then(|value| match value {
+                    Value::Number(number) => number.as_f64(),
+                    Value::Object(map) => map.get("__var").and_then(Value::as_f64),
+                    _ => None,
+                })
+                .filter(|seconds| *seconds > 0.0),
+            is_mapped: flag("_is_mapped"),
             is_empty: flag("_is_empty"),
             has_execute_callback: flag("has_on_execute_callback"),
             has_success_callback: flag("has_on_success_callback"),
@@ -101,6 +131,10 @@ impl TaskFacts {
             retry_delay_secs: settings
                 .map(|settings| settings.retry_delay)
                 .unwrap_or(300.0),
+            retry_exponential_backoff: settings
+                .map(|settings| settings.retry_exponential_backoff)
+                .unwrap_or(0.0),
+            max_retry_delay: settings.and_then(|settings| settings.max_retry_delay),
             max_active_tis_per_dag: task.get("max_active_tis_per_dag").and_then(Value::as_i64),
             max_active_tis_per_dagrun: task
                 .get("max_active_tis_per_dagrun")
@@ -138,6 +172,15 @@ pub struct DagFacts {
     pub catchup: bool,
     /// `fail_fast`: the reference stops the run at the first failed task (PR3 here).
     pub fail_fast: bool,
+    /// The tasks that need expansion: own and ancestor mapped inputs, for the scheduler's
+    /// run-time expansion (`mapped.rs`).
+    pub mapped: HashMap<String, crate::mapped::MappedFacts>,
+    /// `max_consecutive_failed_dag_runs`: auto-pause after this many failed runs in a row
+    /// (0 = off). The serialized Dag carries it already filled from config when the Dag did
+    /// not set it; the caller applies the config fallback for a document without the key.
+    pub max_consecutive_failed_dag_runs: i64,
+    /// Asset scheduling facts from the serialized timetable (triggered, gated, condition).
+    pub assets: crate::assets::AssetSchedule,
 }
 
 impl DagFacts {
@@ -170,6 +213,24 @@ impl DagFacts {
             task.upstream = upstream.get(&task.task_id).cloned().unwrap_or_default();
         }
 
+        let mut mapped = HashMap::new();
+        for (task_id, _) in tasks.tasks() {
+            if !tasks.needs_expansion(task_id) {
+                continue;
+            }
+            let context = tasks.mapped_context(task_id);
+            mapped.insert(
+                task_id.clone(),
+                crate::mapped::MappedFacts {
+                    expand_input: tasks.effective(task_id).and_then(|task| {
+                        airflow_dags::task_settings::expand_input(task)
+                            .map(|(kind, value)| serde_json::json!({"type": kind, "value": value}))
+                    }),
+                    groups: context.groups.clone(),
+                    in_loop: context.in_loop,
+                },
+            );
+        }
         let mut facts = Self {
             order,
             upstream,
@@ -183,6 +244,9 @@ impl DagFacts {
                 .get("fail_fast")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            mapped,
+            max_consecutive_failed_dag_runs: auto_pause_limit(dag, 0),
+            assets: crate::assets::AssetSchedule::from_dag(dag),
         };
         facts.leaves = facts.effective_leaves();
         facts.setup_ancestors = facts
@@ -198,22 +262,25 @@ impl DagFacts {
         facts
     }
 
-    /// `trigger_rule_dep._evaluate_setup_constraint` for one task: every setup ancestor must
-    /// have finished successfully. A failed one fails the task upstream and a skipped one
-    /// skips it; an unfinished (or absent) one only waits.
+    /// `trigger_rule_dep._evaluate_setup_constraint` for one task: every indirect setup
+    /// ancestor must have finished successfully. A failed one fails the task upstream and a
+    /// skipped one skips it; an unfinished (or absent) one only waits.
     pub fn setup_verdict(
         &self,
-        task_id: &str,
-        states: &HashMap<String, Vec<Option<String>>>,
+        states: &HashMap<String, Vec<(i32, Option<String>)>>,
     ) -> SetupVerdict {
         let mut skipped = false;
         let mut unfinished = false;
-        for setup in self.setup_ancestors.get(task_id).into_iter().flatten() {
-            let rows = states.get(setup);
-            if rows.is_none_or(|rows| rows.is_empty()) {
-                unfinished = true;
+        for (setup, rows) in states {
+            if rows.is_empty() {
+                // The reference counts selected rows: a mapped setup with no relevant row
+                // contributes nothing, an unmapped one is still one expected upstream.
+                if !self.mapped.contains_key(setup) {
+                    unfinished = true;
+                }
+                continue;
             }
-            for state in rows.into_iter().flatten() {
+            for (_, state) in rows {
                 match state.as_deref() {
                     Some("success") => {}
                     Some("failed" | "upstream_failed") => return SetupVerdict::UpstreamFailed,
@@ -377,6 +444,16 @@ fn timedelta(value: Option<&Value>) -> Option<f64> {
         Value::Object(map) => map.get("__var")?.as_f64(),
         _ => None,
     }
+}
+
+/// The auto-pause limit of a Dag: its serialized value, or `configured` when the document
+/// does not carry the key. 3.4.1 fills the config in at parse time (`Dag.__init__`,
+/// `fill_config_defaults`), so an unset Dag behaves as if it had the config value; an explicit
+/// 0 turns the feature off even when the config sets a limit.
+pub fn auto_pause_limit(dag: &Value, configured: i64) -> i64 {
+    dag.get("max_consecutive_failed_dag_runs")
+        .and_then(Value::as_i64)
+        .unwrap_or(configured)
 }
 
 /// The reference's `_tis_for_dagrun_state` evaluation (`models/dagrun.py:1425-1480`).
@@ -545,6 +622,26 @@ mod tests {
     }
 
     #[test]
+    fn auto_pause_limit_prefers_the_dag_and_falls_back_to_config() {
+        assert_eq!(auto_pause_limit(&json!({}), 3), 3);
+        assert_eq!(
+            auto_pause_limit(&json!({"max_consecutive_failed_dag_runs": 5}), 3),
+            5
+        );
+        // An explicit 0 turns it off even when the config sets a limit.
+        assert_eq!(
+            auto_pause_limit(&json!({"max_consecutive_failed_dag_runs": 0}), 3),
+            0
+        );
+        let data = json!({"dag": {"max_consecutive_failed_dag_runs": 4, "tasks": []}});
+        let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+        assert_eq!(
+            DagFacts::from_tasks(&tasks, data.get("dag").unwrap()).max_consecutive_failed_dag_runs,
+            4
+        );
+    }
+
+    #[test]
     fn leaves_ignore_plain_teardowns() {
         let facts = dag();
         assert!(facts.leaves.contains("work"));
@@ -567,33 +664,28 @@ mod tests {
     fn setup_constraint_waits_for_unstarted_setups() {
         let facts = dag();
         let states = |state: Option<&str>| {
-            let mut map: HashMap<String, Vec<Option<String>>> = HashMap::new();
-            map.insert("setup".to_string(), vec![state.map(str::to_string)]);
+            let mut map: HashMap<String, Vec<(i32, Option<String>)>> = HashMap::new();
+            map.insert("setup".to_string(), vec![(0, state.map(str::to_string))]);
             map
         };
         // A setup with no state yet is unfinished: the downstream waits, never fails early.
+        assert_eq!(facts.setup_verdict(&states(None)), SetupVerdict::Wait);
+        // No indirect setup at all: no constraint.
+        assert_eq!(facts.setup_verdict(&HashMap::new()), SetupVerdict::Pass);
         assert_eq!(
-            facts.setup_verdict("work", &states(None)),
+            facts.setup_verdict(&states(Some("running"))),
             SetupVerdict::Wait
         );
         assert_eq!(
-            facts.setup_verdict("work", &HashMap::new()),
-            SetupVerdict::Wait
-        );
-        assert_eq!(
-            facts.setup_verdict("work", &states(Some("running"))),
-            SetupVerdict::Wait
-        );
-        assert_eq!(
-            facts.setup_verdict("work", &states(Some("success"))),
+            facts.setup_verdict(&states(Some("success"))),
             SetupVerdict::Pass
         );
         assert_eq!(
-            facts.setup_verdict("work", &states(Some("failed"))),
+            facts.setup_verdict(&states(Some("failed"))),
             SetupVerdict::UpstreamFailed
         );
         assert_eq!(
-            facts.setup_verdict("work", &states(Some("skipped"))),
+            facts.setup_verdict(&states(Some("skipped"))),
             SetupVerdict::Skipped
         );
     }
@@ -676,6 +768,36 @@ mod tests {
         assert!(!task(json!({"has_on_success_callback": true})).runs_inline());
         assert!(!task(json!({"outlets": [1]})).runs_inline());
         assert!(!task(json!({"_is_empty": false})).runs_inline());
+    }
+
+    #[test]
+    fn invalid_start_trigger_args_are_reported_not_silently_dropped() {
+        let task = json!({
+            "task_type": "BaseOperator",
+            "start_from_trigger": true,
+            "start_trigger_args": {
+                "trigger_cls": "a.b.Trigger",
+                "next_method": "run",
+                "timeout": "60"
+            }
+        });
+        let facts = TaskFacts::from_effective("t", &task, None).unwrap();
+        assert!(facts.start_trigger_args.is_none());
+        assert!(facts.start_trigger_args_error.is_some());
+
+        let non_object = json!({
+            "task_type": "BaseOperator",
+            "start_from_trigger": true,
+            "start_trigger_args": "oops"
+        });
+        let facts = TaskFacts::from_effective("t", &non_object, None).unwrap();
+        assert!(facts.start_trigger_args.is_none());
+        assert!(facts.start_trigger_args_error.is_some());
+
+        let absent = json!({"task_type": "BaseOperator", "start_from_trigger": true});
+        let facts = TaskFacts::from_effective("t", &absent, None).unwrap();
+        assert!(facts.start_trigger_args.is_none());
+        assert!(facts.start_trigger_args_error.is_none());
     }
 
     #[test]

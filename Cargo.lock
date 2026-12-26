@@ -93,10 +93,14 @@ dependencies = [
  "airflow-config",
  "airflow-daghash",
  "airflow-db",
+ "airflow-timetable",
  "chrono",
+ "chrono-tz",
  "serde",
  "serde_json",
  "sqlx",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -154,7 +158,9 @@ version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "form_urlencoded",
  "getrandom 0.4.4",
+ "libc",
  "rustls",
  "serde_json",
 ]
@@ -191,7 +197,9 @@ dependencies = [
  "airflow-serialized",
  "airflow-timetable",
  "chrono",
+ "getrandom 0.4.4",
  "md-5",
+ "nix",
  "serde",
  "serde_json",
  "sqlx",
@@ -202,11 +210,15 @@ dependencies = [
 name = "airflow-dagrow"
 version = "0.2.0"
 dependencies = [
+ "airflow-config",
+ "airflow-db",
+ "airflow-fernet",
  "chrono",
  "serde",
  "serde_json",
  "sqlx",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -258,6 +270,7 @@ dependencies = [
 name = "airflow-execution"
 version = "0.2.0"
 dependencies = [
+ "airflow-assets",
  "airflow-auth",
  "airflow-config",
  "airflow-conn",
@@ -275,6 +288,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tower",
  "uuid",
 ]
 
@@ -363,13 +377,16 @@ dependencies = [
 name = "airflow-scheduler"
 version = "0.2.0"
 dependencies = [
+ "airflow-assets",
  "airflow-config",
  "airflow-dags",
  "airflow-db",
+ "airflow-execution",
  "airflow-executor",
  "airflow-fernet",
  "airflow-readiness",
  "airflow-timetable",
+ "airflow-worker",
  "chrono",
  "serde_json",
  "sqlx",
@@ -407,12 +424,22 @@ dependencies = [
 name = "airflow-triggerer"
 version = "0.2.0"
 dependencies = [
+ "airflow-assets",
  "airflow-config",
+ "airflow-dags",
  "airflow-db",
+ "airflow-execution",
  "airflow-fernet",
+ "axum",
+ "chrono",
+ "flate2",
+ "futures-core",
+ "jsonwebtoken",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -532,6 +559,8 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "sqlx",
+ "tokio",
  "uuid",
 ]
 
@@ -5560,9 +5589,12 @@ dependencies = [
  "itoa",
  "percent-encoding",
  "pin-project-lite",
+ "rustls",
+ "rustls-native-certs",
  "ryu",
  "socket2",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "url",
  "xxhash-rust",
@@ -7194,6 +7226,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

@@ -14,6 +14,12 @@ use original::shutdown_signal;
 
 #[tokio::main]
 async fn main() {
+    // One probe at start: with no hook registered nothing else changes, and a failed probe is
+    // fatal here, not in the middle of a request.
+    if let Err(err) = airflow_dags::ti_mutation::initialize().await {
+        eprintln!("airflow-api-server: task_instance_mutation_hook: {err}");
+        std::process::exit(1);
+    }
     original::report_fallbacks();
     if let Some(pool) = airflow_db::pool().await
         && let Err(err) = airflow_db::sync_fab_permissions(pool).await

@@ -93,7 +93,7 @@ fn execution_url_from(
     format!("{}/execution/", base.trim_end_matches('/'))
 }
 
-fn resolve_base_url() -> String {
+pub(crate) fn resolve_base_url() -> String {
     let explicit = std::env::var("RUST_WORKER_EXECUTION_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())

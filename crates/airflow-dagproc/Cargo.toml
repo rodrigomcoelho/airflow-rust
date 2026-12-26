@@ -24,8 +24,13 @@ airflow-timetable = { workspace = true }
 airflow-db = { workspace = true }
 airflow-serialized = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
+getrandom = { workspace = true }
 md-5 = { workspace = true }
+nix = { version = "0.32", features = ["signal"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "io-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "io-util", "sync"] }
+
+[dev-dependencies]
+airflow-db = { workspace = true, features = ["test-support"] }

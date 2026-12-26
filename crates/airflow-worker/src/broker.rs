@@ -1,0 +1,678 @@
+//! Kombu-compatible Redis ack emulation (late ack) for the worker slots.
+//!
+//! Sources: `kombu/transport/redis.py` `QoS.append/ack/reject/restore_visible/restore_by_tag`,
+//! `Channel._do_restore_message/_lookup/_q_for_pri/_brpop_read` and `kombu/transport/virtual/base.py`
+//! `_next_delivery_tag` (kombu 5.6.2, shipped in `apache/airflow:3.4.1`). Keys, hash fields and JSON
+//! payloads are kombu's own, so a Python Celery worker and this worker can share one broker.
+
+use airflow_executor::keys;
+use redis::Connection;
+use serde_json::Value;
+
+pub const UNACKED_KEY: &str = "unacked";
+pub const UNACKED_INDEX_KEY: &str = "unacked_index";
+pub const UNACKED_MUTEX_KEY: &str = "unacked_mutex";
+const UNACKED_MUTEX_EXPIRE_MS: u64 = 300_000;
+const RESTORE_BATCH: usize = 10;
+const SEP: &str = "\x06\x16";
+const PRIORITY_STEPS: [i64; 4] = [0, 3, 6, 9];
+
+/// Airflow's default `[celery_broker_transport_options] visibility_timeout`
+/// (`default_celery.py:84-94`).
+pub const DEFAULT_VISIBILITY_TIMEOUT_SECS: u64 = 86_400;
+
+/// How often a delivery that fails before it can start is put back before it is dropped (and its
+/// failure left to the scheduler's queued timeout), like Celery's `acks_on_failure`.
+pub const MAX_REQUEUES: u32 = 3;
+
+/// One popped message, tracked in kombu's unacked hash until it is acked or restored.
+#[derive(Debug, Clone)]
+pub struct Delivery {
+    /// `properties.delivery_tag`: kombu mints it at publish time, so a redelivery keeps it.
+    pub tag: String,
+    /// `headers.id`: the Celery task id, which is the task instance's external executor id.
+    pub task_id: Option<String>,
+    /// Base queue name, without a priority suffix.
+    pub queue: String,
+    /// The message JSON exactly as it sat in the queue list.
+    pub raw: String,
+    pub exchange: String,
+    pub routing_key: String,
+    /// Times this message was put back because it could not start.
+    pub requeues: u32,
+}
+
+impl Delivery {
+    pub fn from_message(queue: &str, raw: String) -> Self {
+        let value: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        let properties = value.get("properties");
+        let tag = properties
+            .and_then(|properties| properties.get("delivery_tag"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let task_id = value
+            .pointer("/headers/id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let delivery_info = properties.and_then(|properties| properties.get("delivery_info"));
+        let exchange = delivery_info
+            .and_then(|info| info.get("exchange"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let routing_key = delivery_info
+            .and_then(|info| info.get("routing_key"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| base_queue(queue).to_string());
+        let requeues = value
+            .pointer("/headers/x-rust-requeues")
+            .and_then(|count| {
+                count
+                    .as_u64()
+                    .or_else(|| count.as_f64().map(|value| value as u64))
+            })
+            .unwrap_or(0) as u32;
+        Self {
+            tag,
+            task_id,
+            queue: base_queue(queue).to_string(),
+            raw,
+            exchange,
+            routing_key,
+            requeues,
+        }
+    }
+}
+
+/// `_brpop_read`: the queue just served loses its priority suffix.
+pub fn base_queue(queue: &str) -> &str {
+    queue.rsplit_once(SEP).map_or(queue, |(base, _)| base)
+}
+
+/// `Channel._q_for_pri`: the list a message of this priority is consumed from or restored to.
+pub fn queue_for_priority(queue: &str, priority: i64) -> String {
+    let steps = PRIORITY_STEPS;
+    let index = steps
+        .iter()
+        .position(|step| *step > priority)
+        .unwrap_or(steps.len())
+        .saturating_sub(1);
+    match steps[index] {
+        0 => queue.to_string(),
+        step => format!("{queue}{SEP}{step}"),
+    }
+}
+
+/// Seconds since the epoch as kombu stores its ZADD scores.
+fn now_score() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs_f64())
+        .unwrap_or_default()
+}
+
+/// `QoS.append`: remember the message before the task runs so a crash can restore it.
+pub fn track(connection: &mut Connection, delivery: &Delivery) -> redis::RedisResult<()> {
+    let raw: Value = serde_json::from_str(&delivery.raw).unwrap_or(Value::Null);
+    let payload = serde_json::json!([raw, delivery.exchange, delivery.routing_key]);
+    let mut pipe = redis::pipe();
+    pipe.atomic()
+        .cmd("ZADD")
+        .arg(keys::prefixed(UNACKED_INDEX_KEY))
+        .arg(now_score())
+        .arg(&delivery.tag)
+        .cmd("HSET")
+        .arg(keys::prefixed(UNACKED_KEY))
+        .arg(&delivery.tag)
+        .arg(payload.to_string())
+        .ignore();
+    exec(connection, &mut pipe)
+}
+
+/// `QoS.ack`: the task ended, so the message is no longer redeliverable.
+pub fn ack(connection: &mut Connection, delivery: &Delivery) -> redis::RedisResult<()> {
+    let mut pipe = redis::pipe();
+    pipe.atomic()
+        .cmd("ZREM")
+        .arg(keys::prefixed(UNACKED_INDEX_KEY))
+        .arg(&delivery.tag)
+        .cmd("HDEL")
+        .arg(keys::prefixed(UNACKED_KEY))
+        .arg(&delivery.tag)
+        .ignore();
+    exec(connection, &mut pipe)
+}
+
+/// Run a MULTI/EXEC pipeline: an aborted transaction (a WATCH fired) answers nil, which
+/// `query::<()>` would accept as success and hide a lost track or ack.
+fn exec(connection: &mut Connection, pipe: &mut redis::Pipeline) -> redis::RedisResult<()> {
+    let value: redis::Value = pipe.query(connection)?;
+    if matches!(value, redis::Value::Nil) {
+        return Err(redis::RedisError::from((
+            redis::ErrorKind::Client,
+            "the watched unacked keys changed, so the transaction did not run",
+        )));
+    }
+    Ok(())
+}
+
+const RELEASE_MUTEX: &str = r#"
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("del", KEYS[1])
+end
+return 0
+"#;
+
+/// `QoS.restore_visible`: put messages older than the visibility timeout back on their queues.
+pub fn restore_visible(
+    connection: &mut Connection,
+    visibility_timeout_secs: u64,
+) -> redis::RedisResult<()> {
+    let token = uuid::Uuid::new_v4().to_string();
+    let acquired: Option<String> = redis::cmd("SET")
+        .arg(keys::prefixed(UNACKED_MUTEX_KEY))
+        .arg(&token)
+        .arg("NX")
+        .arg("PX")
+        .arg(UNACKED_MUTEX_EXPIRE_MS)
+        .query(connection)?;
+    if acquired.is_none() {
+        return Ok(());
+    }
+    let result = restore_visible_locked(connection, visibility_timeout_secs);
+    let _: i64 = redis::cmd("EVAL")
+        .arg(RELEASE_MUTEX)
+        .arg(1)
+        .arg(keys::prefixed(UNACKED_MUTEX_KEY))
+        .arg(&token)
+        .query(connection)
+        .unwrap_or_default();
+    result
+}
+
+fn restore_visible_locked(
+    connection: &mut Connection,
+    visibility_timeout_secs: u64,
+) -> redis::RedisResult<()> {
+    let ceiling = now_score() - visibility_timeout_secs as f64;
+    let tags: Vec<String> = redis::cmd("ZREVRANGEBYSCORE")
+        .arg(keys::prefixed(UNACKED_INDEX_KEY))
+        .arg(ceiling)
+        .arg(0)
+        .arg("LIMIT")
+        .arg(0)
+        .arg(RESTORE_BATCH)
+        .query(connection)?;
+    for tag in tags {
+        // One corrupt entry must not block the others; the entry stays for a later pass.
+        if let Err(err) = restore_by_tag(connection, &tag, false, None) {
+            eprintln!("airflow-worker: cannot restore unacked message {tag}: {err}");
+        }
+    }
+    Ok(())
+}
+
+/// `QoS.restore_by_tag` / `Channel._restore`: WATCH the unacked hash, move the message back.
+/// `requeues` is written to the message headers when a delivery is put back because it could
+/// not start; a later pop gives up on it after [`MAX_REQUEUES`].
+pub fn restore_by_tag(
+    connection: &mut Connection,
+    tag: &str,
+    leftmost: bool,
+    requeues: Option<u32>,
+) -> redis::RedisResult<()> {
+    let unacked = keys::prefixed(UNACKED_KEY);
+    redis::transaction(connection, &[unacked.as_str()], |connection, pipe| {
+        let payload: Option<String> = redis::cmd("HGET")
+            .arg(keys::prefixed(UNACKED_KEY))
+            .arg(tag)
+            .query(connection)?;
+        let Some(payload) = payload else {
+            // A stale index entry: drop both indices.
+            pipe.cmd("ZREM")
+                .arg(keys::prefixed(UNACKED_INDEX_KEY))
+                .arg(tag)
+                .cmd("HDEL")
+                .arg(keys::prefixed(UNACKED_KEY))
+                .arg(tag)
+                .ignore();
+            return pipe.query(connection);
+        };
+        match queue_restore(connection, pipe, &payload, leftmost, requeues) {
+            Ok(()) => {
+                pipe.cmd("ZREM")
+                    .arg(keys::prefixed(UNACKED_INDEX_KEY))
+                    .arg(tag)
+                    .cmd("HDEL")
+                    .arg(keys::prefixed(UNACKED_KEY))
+                    .arg(tag)
+                    .ignore();
+                pipe.query(connection)
+            }
+            // Keep the unacked entry (the transaction aborts): the caller reconnects and retries,
+            // or a later visibility pass does, instead of losing the message. redis::transaction
+            // does not UNWATCH when the closure errors, and this connection is reused.
+            Err(err) => {
+                let _: redis::RedisResult<()> = redis::cmd("UNWATCH").query(connection);
+                Err(err)
+            }
+        }
+    })
+}
+
+/// `Channel._do_restore_message`: mark the message redelivered and push it to every bound queue.
+fn queue_restore(
+    connection: &mut Connection,
+    pipe: &mut redis::Pipeline,
+    payload: &str,
+    leftmost: bool,
+    requeues: Option<u32>,
+) -> redis::RedisResult<()> {
+    let parts: Vec<Value> = serde_json::from_str(payload).map_err(|err| {
+        redis::RedisError::from((
+            redis::ErrorKind::UnexpectedReturnType,
+            "the unacked payload is not a message list",
+            err.to_string(),
+        ))
+    })?;
+    let mut raw = parts.first().cloned().unwrap_or(Value::Null);
+    let exchange = parts.get(1).and_then(Value::as_str).unwrap_or_default();
+    let routing_key = parts.get(2).and_then(Value::as_str).unwrap_or_default();
+    if let Some(headers) = raw.get_mut("headers").and_then(Value::as_object_mut) {
+        headers.insert("redelivered".to_string(), Value::Bool(true));
+        if let Some(requeues) = requeues {
+            headers.insert("x-rust-requeues".to_string(), Value::from(requeues));
+        }
+    }
+    if let Some(info) = raw
+        .pointer_mut("/properties/delivery_info")
+        .and_then(Value::as_object_mut)
+    {
+        info.insert("redelivered".to_string(), Value::Bool(true));
+    }
+    let priority = raw
+        .pointer("/properties/priority")
+        .and_then(|priority| {
+            priority
+                .as_i64()
+                .or_else(|| priority.as_f64().map(|value| value as i64))
+        })
+        .unwrap_or(0)
+        .clamp(0, 9);
+    let message = raw.to_string();
+    let mut queues = lookup(connection, exchange, routing_key)?;
+    if queues.is_empty() {
+        eprintln!(
+            "airflow-worker: no queue bound to exchange {exchange:?} routing key {routing_key:?}; restoring there"
+        );
+        queues.push(routing_key.to_string());
+    }
+    for queue in queues {
+        let queue = keys::prefixed(&queue_for_priority(&queue, priority));
+        if leftmost {
+            pipe.cmd("LPUSH").arg(queue).arg(&message).ignore();
+        } else {
+            pipe.cmd("RPUSH").arg(queue).arg(&message).ignore();
+        }
+    }
+    Ok(())
+}
+
+/// `Channel._lookup` for the exchange types Airflow publishes through: the anonymous exchange
+/// routes by routing key, direct matches the key, fanout takes every bound queue.
+fn lookup(
+    connection: &mut Connection,
+    exchange: &str,
+    routing_key: &str,
+) -> redis::RedisResult<Vec<String>> {
+    if exchange.is_empty() {
+        return Ok(vec![routing_key.to_string()]);
+    }
+    let key = keys::prefixed(&format!("_kombu.binding.{exchange}"));
+    let entries: Vec<String> = redis::cmd("SMEMBERS").arg(&key).query(connection)?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| {
+            let mut fields = entry.split(SEP);
+            let bound_key = fields.next().unwrap_or_default();
+            let pattern = fields.next().unwrap_or_default();
+            let queue = fields.next().unwrap_or_default();
+            let matches = bound_key == routing_key
+                || (!pattern.is_empty() && pattern_matches(pattern, routing_key));
+            matches.then(|| queue.to_string())
+        })
+        .collect())
+}
+
+/// A topic pattern (`*` one word, `#` zero or more) matched against a routing key.
+fn pattern_matches(pattern: &str, routing_key: &str) -> bool {
+    fn matches(pattern: &[&str], key: &[&str]) -> bool {
+        match pattern.split_first() {
+            None => key.is_empty(),
+            Some((word, rest)) => match *word {
+                "#" => (0..=key.len()).any(|skip| matches(rest, &key[skip..])),
+                "*" => !key.is_empty() && matches(rest, &key[1..]),
+                word => key.first() == Some(&word) && matches(rest, &key[1..]),
+            },
+        }
+    }
+    let pattern: Vec<&str> = pattern.split('.').collect();
+    let key: Vec<&str> = routing_key.split('.').collect();
+    matches(&pattern, &key)
+}
+
+/// One pop from the round-robin queue order, tracked in the unacked hash before it runs.
+pub fn pop(connection: &mut Connection, order: &[String]) -> redis::RedisResult<Option<Delivery>> {
+    let mut command = redis::cmd("BRPOP");
+    for priority in PRIORITY_STEPS {
+        for queue in order {
+            command.arg(keys::prefixed(&queue_for_priority(queue, priority)));
+        }
+    }
+    let popped: Option<(String, String)> = command.arg(1).query(connection)?;
+    let Some((queue, raw)) = popped else {
+        return Ok(None);
+    };
+    // `parse_response`: the BRPOP answer carries the prefix, the queue name below does not.
+    let queue = keys::stripped(&queue).to_string();
+    let delivery = Delivery::from_message(&queue, raw);
+    if let Err(err) = track(connection, &delivery) {
+        // The message is already off the queue; put it back to the same list (priority kept).
+        let _: redis::RedisResult<i64> = redis::cmd("RPUSH")
+            .arg(keys::prefixed(&queue))
+            .arg(&delivery.raw)
+            .query(connection);
+        return Err(err);
+    }
+    Ok(Some(delivery))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn delivery(raw: &str) -> Delivery {
+        Delivery::from_message("default", raw.to_string())
+    }
+
+    #[test]
+    fn the_base_queue_drops_the_priority_suffix() {
+        assert_eq!(base_queue("default"), "default");
+        assert_eq!(base_queue("default\x06\x163"), "default");
+        assert_eq!(base_queue("a\x06\x16b"), "a");
+    }
+
+    #[test]
+    fn priorities_map_to_kombus_priority_queues() {
+        assert_eq!(queue_for_priority("q", 0), "q");
+        assert_eq!(queue_for_priority("q", 2), "q");
+        assert_eq!(queue_for_priority("q", 3), "q\x06\x163");
+        assert_eq!(queue_for_priority("q", 5), "q\x06\x163");
+        assert_eq!(queue_for_priority("q", 6), "q\x06\x166");
+        assert_eq!(queue_for_priority("q", 9), "q\x06\x169");
+    }
+
+    #[test]
+    fn a_message_carries_kombus_delivery_tag_and_routing() {
+        let message = serde_json::json!({
+            "body": "e30=",
+            "properties": {
+                "delivery_tag": "tag-1",
+                "priority": 0,
+                "delivery_info": {"exchange": "", "routing_key": "default"},
+            },
+            "headers": {"id": "celery-task-id"},
+        });
+        let delivery = delivery(&message.to_string());
+        assert_eq!(delivery.tag, "tag-1");
+        assert_eq!(delivery.task_id.as_deref(), Some("celery-task-id"));
+        assert_eq!(delivery.queue, "default");
+        assert_eq!(delivery.exchange, "");
+        assert_eq!(delivery.routing_key, "default");
+    }
+
+    #[test]
+    fn a_message_without_a_tag_gets_one() {
+        let delivery = delivery(&serde_json::json!({"properties": {}}).to_string());
+        assert!(!delivery.tag.is_empty());
+        assert_eq!(delivery.routing_key, "default");
+    }
+
+    #[test]
+    #[ignore = "needs a scratch Redis on 16390"]
+    fn a_tracked_delivery_is_restored_after_the_visibility_timeout() {
+        let mut connection = redis::Client::open("redis://localhost:16390/1")
+            .expect("client")
+            .get_connection()
+            .expect("connection");
+        redis::cmd("FLUSHDB").exec(&mut connection).expect("flush");
+        let message = serde_json::json!({
+            "body": "e30=",
+            "properties": {
+                "delivery_tag": "tag-1",
+                "priority": 0,
+                "delivery_info": {"exchange": "", "routing_key": "default"},
+            },
+            "headers": {},
+        });
+        let delivery = Delivery::from_message("default", message.to_string());
+        track(&mut connection, &delivery).expect("track");
+        assert_eq!(
+            redis::cmd("HLEN")
+                .arg(keys::prefixed(UNACKED_KEY))
+                .query::<i64>(&mut connection)
+                .expect("hlen"),
+            1
+        );
+        // Not visible before the timeout.
+        restore_visible(&mut connection, 3600).expect("restore");
+        assert_eq!(
+            redis::cmd("LLEN")
+                .arg("default")
+                .query::<i64>(&mut connection)
+                .expect("llen"),
+            0
+        );
+        // Backdate the delivery and restore it.
+        redis::cmd("ZADD")
+            .arg(keys::prefixed(UNACKED_INDEX_KEY))
+            .arg(0)
+            .arg("tag-1")
+            .exec(&mut connection)
+            .expect("backdate");
+        restore_visible(&mut connection, 1).expect("restore");
+        assert_eq!(
+            redis::cmd("HLEN")
+                .arg(keys::prefixed(UNACKED_KEY))
+                .query::<i64>(&mut connection)
+                .expect("hlen"),
+            0
+        );
+        assert_eq!(
+            redis::cmd("LLEN")
+                .arg("default")
+                .query::<i64>(&mut connection)
+                .expect("llen"),
+            1
+        );
+        let restored: String = redis::cmd("LINDEX")
+            .arg("default")
+            .arg(0)
+            .query(&mut connection)
+            .expect("lindex");
+        let restored: Value = serde_json::from_str(&restored).expect("json");
+        assert_eq!(restored["properties"]["delivery_info"]["redelivered"], true);
+        // Ack removes both indices.
+        track(&mut connection, &delivery).expect("track");
+        ack(&mut connection, &delivery).expect("ack");
+        assert_eq!(
+            redis::cmd("HLEN")
+                .arg(keys::prefixed(UNACKED_KEY))
+                .query::<i64>(&mut connection)
+                .expect("hlen"),
+            0
+        );
+        assert_eq!(
+            redis::cmd("ZCARD")
+                .arg(keys::prefixed(UNACKED_INDEX_KEY))
+                .query::<i64>(&mut connection)
+                .expect("zcard"),
+            0
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a scratch Redis on 16390"]
+    fn a_restore_racing_another_writer_never_loses_a_message() {
+        const URL: &str = "redis://localhost:16390/2";
+        let mut setup = redis::Client::open(URL)
+            .expect("client")
+            .get_connection()
+            .expect("connection");
+        redis::cmd("FLUSHDB").exec(&mut setup).expect("flush");
+        let count = 20;
+        for index in 0..count {
+            let message = serde_json::json!({
+                "body": "e30=",
+                "properties": {
+                    "delivery_tag": format!("tag-{index}"),
+                    "delivery_info": {"exchange": "", "routing_key": "default"},
+                },
+                "headers": {},
+            });
+            let delivery = Delivery::from_message("default", message.to_string());
+            track(&mut setup, &delivery).expect("track");
+        }
+        // Another worker keeps touching the watched unacked hash while we restore.
+        let writer = std::thread::spawn(|| {
+            let mut con = redis::Client::open(URL)
+                .expect("client")
+                .get_connection()
+                .expect("connection");
+            for _ in 0..500 {
+                let _: i64 = redis::cmd("HSET")
+                    .arg(keys::prefixed(UNACKED_KEY))
+                    .arg("other")
+                    .arg("x")
+                    .query(&mut con)
+                    .expect("hset");
+                let _: i64 = redis::cmd("HDEL")
+                    .arg(keys::prefixed(UNACKED_KEY))
+                    .arg("other")
+                    .query(&mut con)
+                    .expect("hdel");
+            }
+        });
+        let mut restorer = redis::Client::open(URL)
+            .expect("client")
+            .get_connection()
+            .expect("connection");
+        for index in 0..count {
+            restore_by_tag(&mut restorer, &format!("tag-{index}"), false, None).expect("restore");
+        }
+        writer.join().expect("writer");
+        let queued: Vec<String> = redis::cmd("LRANGE")
+            .arg("default")
+            .arg(0)
+            .arg(-1)
+            .query(&mut setup)
+            .expect("lrange");
+        assert_eq!(queued.len(), count as usize);
+        let mut tags: Vec<String> = queued
+            .iter()
+            .map(|raw| {
+                let value: Value = serde_json::from_str(raw).expect("json");
+                value["properties"]["delivery_tag"]
+                    .as_str()
+                    .expect("tag")
+                    .to_string()
+            })
+            .collect();
+        tags.sort();
+        tags.dedup();
+        assert_eq!(tags.len(), count as usize);
+        assert_eq!(
+            redis::cmd("HLEN")
+                .arg(keys::prefixed(UNACKED_KEY))
+                .query::<i64>(&mut setup)
+                .expect("hlen"),
+            0
+        );
+    }
+
+    #[test]
+    fn topic_patterns_match_like_kombu() {
+        assert!(pattern_matches("a.*", "a.b"));
+        assert!(!pattern_matches("a.*", "a"));
+        assert!(pattern_matches("a.#", "a"));
+        assert!(pattern_matches("a.#", "a.b.c"));
+        assert!(pattern_matches("#", "anything"));
+        assert!(!pattern_matches("a.b", "a.c"));
+    }
+
+    /// A corrupt entry, as the LAST expired tag, makes restore_by_tag error. The connection is
+    /// reused: it must not keep watching `unacked`, or the next track/ack is aborted (nil) and
+    /// silently does nothing.
+    #[test]
+    #[ignore = "needs a scratch Redis on 16390"]
+    fn a_failed_restore_releases_the_watch_for_the_next_track_and_ack() {
+        const URL: &str = "redis://localhost:16390/3";
+        let mut connection = redis::Client::open(URL)
+            .expect("client")
+            .get_connection()
+            .expect("connection");
+        let mut writer = redis::Client::open(URL)
+            .expect("client")
+            .get_connection()
+            .expect("connection");
+        redis::cmd("FLUSHDB").exec(&mut connection).expect("flush");
+        // A restorable tag first, the corrupt one last (higher score sorts first).
+        let _: i64 = redis::cmd("HSET")
+            .arg(keys::prefixed(UNACKED_KEY))
+            .arg("corrupt")
+            .arg("not a message list")
+            .query(&mut connection)
+            .expect("hset");
+        let _: i64 = redis::cmd("ZADD")
+            .arg(keys::prefixed(UNACKED_INDEX_KEY))
+            .arg(now_score() - 100.0)
+            .arg("corrupt")
+            .query(&mut connection)
+            .expect("zadd");
+        restore_visible(&mut connection, 1).expect("the restore pass goes on after one error");
+
+        // Another slot changes the watched hash after the failed restore.
+        let _: i64 = redis::cmd("HSET")
+            .arg(keys::prefixed(UNACKED_KEY))
+            .arg("other")
+            .arg("x")
+            .query(&mut writer)
+            .expect("hset");
+
+        let message = serde_json::json!({
+            "body": "e30=",
+            "properties": {
+                "delivery_tag": "watch-tag",
+                "delivery_info": {"exchange": "", "routing_key": "default"},
+            },
+            "headers": {},
+        });
+        let delivery = Delivery::from_message("default", message.to_string());
+        track(&mut connection, &delivery).expect("track is really applied");
+        let tracked: bool = redis::cmd("HEXISTS")
+            .arg(keys::prefixed(UNACKED_KEY))
+            .arg(&delivery.tag)
+            .query(&mut connection)
+            .expect("hexists");
+        assert!(tracked, "track was silently aborted by a leftover WATCH");
+        ack(&mut connection, &delivery).expect("ack is really applied");
+        let tracked: bool = redis::cmd("HEXISTS")
+            .arg(keys::prefixed(UNACKED_KEY))
+            .arg(&delivery.tag)
+            .query(&mut connection)
+            .expect("hexists");
+        assert!(!tracked, "ack was silently aborted by a leftover WATCH");
+    }
+}

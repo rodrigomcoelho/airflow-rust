@@ -287,6 +287,11 @@ pub fn last<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 pub fn percent_decode(value: &str) -> String {
+    percent_decode_path(&value.replace('+', " "))
+}
+
+/// Percent-decode a URL path: `%XX` becomes a byte, `+` stays `+` (space is `%20` in paths).
+pub fn percent_decode_path(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -304,10 +309,6 @@ pub fn percent_decode(value: &str) -> String {
                         i += 1;
                     }
                 }
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
             }
             byte => {
                 out.push(byte);

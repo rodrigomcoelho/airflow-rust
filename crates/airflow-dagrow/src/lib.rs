@@ -64,5 +64,7 @@ pub mod assets;
 pub mod port;
 pub mod write;
 
-pub use port::{DagRow, Gaps, PartitionMapperInfo, ProjectError, project, to_json};
-pub use write::{Facts, NextRun, WriteError, sync_tags, upsert_dag};
+pub use port::{
+    DagRow, Gaps, PartitionMapperInfo, ProjectError, project, to_json, validate_config,
+};
+pub use write::{Facts, NextRun, WriteError, sync_owner_links_many, sync_tags_many, upsert_dag};

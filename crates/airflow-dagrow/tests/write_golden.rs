@@ -3,7 +3,7 @@
 //! `harness/dagproc/write.sh` creates and migrates the database, runs this test, then diffs the
 //! rows with the recorded `dag` golden (fixtures shared with `golden.rs`).
 
-use airflow_dagrow::write::{Facts, NextRun, sync_tags, upsert_dag};
+use airflow_dagrow::write::{Facts, NextRun, sync_tags_many, upsert_dag};
 use airflow_dagrow::{project, to_json};
 use serde_json::Value;
 
@@ -101,7 +101,9 @@ async fn writes_all_rows() {
         upsert_dag(&mut tx, dag_id, &row, &facts)
             .await
             .expect("upsert");
-        sync_tags(&mut tx, dag_id, &tags).await.expect("tags");
+        sync_tags_many(&mut tx, &[(dag_id.to_string(), tags)])
+            .await
+            .expect("tags");
         tx.commit().await.expect("commit");
     }
 

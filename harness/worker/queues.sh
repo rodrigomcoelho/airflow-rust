@@ -5,6 +5,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
 BASE="http://localhost:8080"
@@ -24,7 +25,7 @@ cleanup() {
   kill_own "target/debug/airflow-scheduler"
   kill_own "target/debug/airflow-execution"
   rm -f dags/worker_queues.py
-  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-worker airflow-dag-processor >/dev/null 2>&1 || true
   rm -rf "$HOME_DIR"
 }
 trap cleanup EXIT
@@ -173,5 +174,60 @@ grep -q "slot(s) on sc1_queue_cfg" /tmp/worker-queues-env.log || {
   cat /tmp/worker-queues-env.log >&2
   exit 1
 }
+
+# 5. The published workload carries the run's bundle version and manifest, never the Dag row's:
+#    a pinned run ships its created version's version_data, an unpinned one ships null.
+kill_own "target/debug/airflow-scheduler"
+# The dag processor keeps parsing in the reference stack: write_dag refreshes the bundle
+# metadata of an unchanged Dag in place, which would undo the pin below. Cleanup starts it.
+$COMPOSE stop airflow-dag-processor >/dev/null 2>&1 || true
+sleep 1
+VERSION_ID=$(psql_q "select v.id from dag_version v where v.dag_id = 'worker_queues' order by v.version_number desc limit 1")
+psql_q "update dag_version set bundle_version = 'pinned-v', version_data = '{\"files\": [\"queues.py\"]}'::json where id = '$VERSION_ID'::uuid" >/dev/null
+submit worker_queues bundle_pinned 2026-11-21T00:00:00Z
+submit worker_queues bundle_unpinned 2026-11-22T00:00:00Z
+psql_q "update dag_run set bundle_version = 'pinned-v' where dag_id = 'worker_queues' and run_id = 'bundle_pinned'" >/dev/null
+psql_q "update dag_run set bundle_version = null where dag_id = 'worker_queues' and run_id = 'bundle_unpinned'" >/dev/null
+# A rewritten version row would make the failure below say why, not only that a value is None.
+PINNED_VERSION=$(psql_q "select created_dag_version_id from dag_run where dag_id = 'worker_queues' and run_id = 'bundle_pinned'")
+[ "$PINNED_VERSION" = "$VERSION_ID" ] || {
+  echo "bundle_pinned was created on version '$PINNED_VERSION', not the pinned '$VERSION_ID'" >&2
+  exit 1
+}
+# write_dag refreshes the row in place, so the id alone would not show it: read the row back.
+PINNED_ROW=$(psql_q "select coalesce(bundle_version, 'null') || '|' || (version_data is not null) from dag_version where id = '$VERSION_ID'::uuid")
+[ "$PINNED_ROW" = "pinned-v|true" ] || {
+  echo "the pinned version row was rewritten: '$PINNED_ROW'" >&2
+  exit 1
+}
+redis_cli DEL sc1_queue_a >/dev/null
+(sh scripts/run-rust-scheduler.sh > /tmp/worker-queues-bundle.log 2>&1 &)
+for _ in $(seq 1 90); do
+  [ "$(psql_q "select count(*) from task_instance where dag_id='worker_queues' and run_id in ('bundle_pinned','bundle_unpinned') and state='queued'")" = "4" ] && break
+  sleep 1
+done
+[ "$(psql_q "select count(*) from task_instance where dag_id='worker_queues' and run_id in ('bundle_pinned','bundle_unpinned') and state='queued'")" = "4" ] || {
+  echo "the scheduler did not queue the bundle runs" >&2
+  tail -30 /tmp/worker-queues-bundle.log >&2
+  exit 1
+}
+redis_cli LRANGE sc1_queue_a 0 -1 > /tmp/worker-queues-bundle-a.txt
+.venv/bin/python - /tmp/worker-queues-bundle-a.txt <<'PY'
+import base64, json, sys
+
+seen = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    if not line.strip():
+        continue
+    frame = json.loads(line)
+    body = json.loads(base64.b64decode(frame["body"]))
+    workload = json.loads(body[0][0])
+    seen[workload["ti"]["run_id"]] = workload["bundle_info"]
+assert seen["bundle_pinned"]["version"] == "pinned-v", seen
+assert seen["bundle_pinned"]["version_data"] == {"files": ["queues.py"]}, seen
+assert seen["bundle_unpinned"]["version"] is None, seen
+assert seen["bundle_unpinned"]["version_data"] is None, seen
+print("the workload carries the run bundle")
+PY
 
 echo "QUEUE ROUTING MATCHES"

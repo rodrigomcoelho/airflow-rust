@@ -57,7 +57,15 @@ execution_canary() {
 triggerer_ab() {
   sh harness/triggerer/run.sh original > /tmp/suite-triggerer-original.txt &&
     sh harness/triggerer/run.sh --rust > /tmp/suite-triggerer-rust.txt &&
-    diff -q /tmp/suite-triggerer-original.txt /tmp/suite-triggerer-rust.txt
+    # Two documented differences: the compose stack has one original triggerer, and an SDK call
+    # in a trigger's constructor works only on the native side.
+    grep -qx 'two-triggerers: a-runs=1 b-runs=1' /tmp/suite-triggerer-rust.txt &&
+    grep -qx 'sdk: .* init=yes .*' /tmp/suite-triggerer-rust.txt &&
+    diff <(comparable_triggerer /tmp/suite-triggerer-original.txt) \
+      <(comparable_triggerer /tmp/suite-triggerer-rust.txt)
+}
+comparable_triggerer() {
+  sed -e '/^two-triggerers: /d' -e '/^sdk: /s/ init=[a-z]*//' "$1"
 }
 scheduler_canary() {
   sh harness/scheduler/run.sh http://localhost:8080 > /tmp/suite-scheduler-canary.txt &&
@@ -88,6 +96,21 @@ run_delete_ab() {
   sh harness/api/run-delete.sh original > /tmp/suite-run-delete-original.txt &&
     sh harness/api/run-delete.sh --rust > /tmp/suite-run-delete-rust.txt &&
     diff -q /tmp/suite-run-delete-original.txt /tmp/suite-run-delete-rust.txt
+}
+mapped_creation_ab() {
+  sh harness/api/mapped-creation.sh original > /tmp/suite-mapped-creation-original.txt &&
+    sh harness/api/mapped-creation.sh --rust > /tmp/suite-mapped-creation-rust.txt &&
+    diff -q /tmp/suite-mapped-creation-original.txt /tmp/suite-mapped-creation-rust.txt
+}
+mutation_hook_ab() {
+  sh harness/api/mutation-hook.sh original > /tmp/suite-mutation-hook-original.txt &&
+    sh harness/api/mutation-hook.sh --rust > /tmp/suite-mutation-hook-rust.txt &&
+    diff -q /tmp/suite-mutation-hook-original.txt /tmp/suite-mutation-hook-rust.txt
+}
+updated_at_ab() {
+  sh harness/api/updated-at.sh original > /tmp/suite-updated-at-original.txt &&
+    sh harness/api/updated-at.sh --rust > /tmp/suite-updated-at-rust.txt &&
+    diff -q /tmp/suite-updated-at-original.txt /tmp/suite-updated-at-rust.txt
 }
 permissions_ab() {
   sh harness/api/permissions.sh original > /tmp/suite-permissions-original.txt &&
@@ -143,6 +166,11 @@ writes_ab() {
   sh harness/api/writes.sh original > /tmp/suite-writes-original.txt &&
     sh harness/api/writes.sh --rust > /tmp/suite-writes-rust.txt &&
     diff -q /tmp/suite-writes-original.txt /tmp/suite-writes-rust.txt
+}
+native_writes_ab() {
+  sh harness/api/native-writes.sh original > /tmp/suite-native-writes-original.txt &&
+    sh harness/api/native-writes.sh --rust > /tmp/suite-native-writes-rust.txt &&
+    diff -q /tmp/suite-native-writes-original.txt /tmp/suite-native-writes-rust.txt
 }
 hitl_ab() {
   sh harness/execution/hitl.sh original > /tmp/suite-hitl-original.txt &&
@@ -259,10 +287,26 @@ reschedule_ab() {
     sh harness/scheduler/reschedule.sh --rust > /tmp/suite-reschedule-rust.txt &&
     diff -q /tmp/suite-reschedule-original.txt /tmp/suite-reschedule-rust.txt
 }
+start_from_trigger_ab() {
+  sh harness/scheduler/start-from-trigger.sh original > /tmp/suite-start-from-trigger-original.txt &&
+    sh harness/scheduler/start-from-trigger.sh --rust > /tmp/suite-start-from-trigger-rust.txt &&
+    diff /tmp/suite-start-from-trigger-original.txt /tmp/suite-start-from-trigger-rust.txt
+}
 heartbeat_ab() {
   sh harness/scheduler/heartbeat.sh original >/dev/null 2>&1 &&
     sh harness/scheduler/heartbeat.sh --rust >/dev/null 2>&1 &&
     diff -q /tmp/heartbeat-original.txt /tmp/heartbeat---rust.txt
+}
+executors_ab() {
+  sh harness/scheduler/executors.sh original > /tmp/suite-executors-original.txt &&
+    sh harness/scheduler/executors.sh --rust > /tmp/suite-executors-rust.txt &&
+    diff -q /tmp/suite-executors-original.txt /tmp/suite-executors-rust.txt &&
+    sh harness/scheduler/executor-refusal.sh
+}
+local_executor_ab() {
+  sh harness/scheduler/local-executor.sh original > /tmp/suite-local-executor-original.txt &&
+    sh harness/scheduler/local-executor.sh --rust > /tmp/suite-local-executor-rust.txt &&
+    diff -q /tmp/suite-local-executor-original.txt /tmp/suite-local-executor-rust.txt
 }
 task_instance_dry_run_ab() {
   sh harness/api/task-instance-dry-run.sh original > /tmp/suite-task-instance-dry-run-original.txt &&
@@ -310,9 +354,11 @@ step "dagproc/serializer" sh harness/dagproc/serializer.sh
 step "dagproc/pool" sh harness/dagproc/pool.sh
 step "dagproc/next-run" sh harness/dagproc/next-run.sh
 step "dagproc/bundles" sh harness/dagproc/bundles.sh
+step "dagproc/bundle-daemon" sh harness/dagproc/bundle-daemon.sh
 step "dagproc/discovery" sh harness/dagproc/discovery.sh
 step "dagproc/discovery-gap" sh harness/dagproc/discovery_gap.sh
 step "dagproc/write" sh harness/dagproc/write.sh
+step "dagproc/watchers" sh harness/dagproc/watchers.sh
 step "dagproc/daemon" sh harness/dagproc/daemon.sh
 callbacks_ab() {
   sh harness/dagproc/callbacks.sh original > /tmp/suite-callbacks-original.txt &&
@@ -323,6 +369,11 @@ scheduler_task_callbacks_ab() {
   sh harness/scheduler/task-callbacks.sh original > /tmp/suite-scheduler-task-callbacks-original.txt &&
     sh harness/scheduler/task-callbacks.sh --rust > /tmp/suite-scheduler-task-callbacks-rust.txt &&
     diff -q /tmp/suite-scheduler-task-callbacks-original.txt /tmp/suite-scheduler-task-callbacks-rust.txt
+}
+scheduler_mapped_ab() {
+  sh harness/scheduler/mapped.sh > /tmp/suite-scheduler-mapped-original.txt &&
+    sh harness/scheduler/mapped.sh --rust > /tmp/suite-scheduler-mapped-rust.txt &&
+    diff -q /tmp/suite-scheduler-mapped-original.txt /tmp/suite-scheduler-mapped-rust.txt
 }
 scheduler_backfills_ab() {
   sh harness/scheduler/backfills.sh original > /tmp/suite-scheduler-backfills-original.txt &&
@@ -340,29 +391,36 @@ priority_ab() {
     diff -q /tmp/suite-priority-original.txt /tmp/suite-priority-rust.txt
 }
 step "dagproc/errors" sh harness/dagproc/errors.sh
+step "dagproc/write-errors" sh harness/dagproc/write-errors.sh
 step "dagproc/priority" priority_ab
 step "dagproc/callbacks" callbacks_ab
 step "dagproc/incremental" sh harness/dagproc/incremental.sh
+step "dagproc/config-options" sh harness/dagproc/config-options.sh
 step "scheduler/callbacks" scheduler_callbacks_ab
 step "scheduler/backfills" scheduler_backfills_ab
 step "scheduler/deadlines" scheduler_deadlines_ab
 step "scheduler/task-callbacks" scheduler_task_callbacks_ab
+step "scheduler/mapped" scheduler_mapped_ab
 step "auth" cargo test --manifest-path crates/airflow-auth/Cargo.toml
 step "daghash" cargo test --manifest-path crates/airflow-daghash/Cargo.toml
 step "dagproc/serialized" sh harness/dagproc/serialized.sh
 step "dags/manual-interval" sh harness/dags/manual-interval.sh
 step "canary" canary_diff
 step "execution/canary" execution_canary
+step "execution/access-rule" sh harness/execution/access-rule.sh
+step "execution/small-differences" sh harness/execution/small-differences.sh
 step "execution/secrets" sh harness/execution/secrets.sh
 step "execution/version-kwargs" sh harness/execution/version-kwargs.sh
 step "execution/resume" sh harness/execution/resume.sh
 step "execution/deferral" sh harness/execution/deferral.sh
 [ -x harness/execution/routes.sh ] && step "execution/routes" sh harness/execution/routes.sh
+[ -x harness/execution/missing-routes.sh ] && step "execution/missing-routes" sh harness/execution/missing-routes.sh
 step "execution/trigger" sh harness/execution/trigger.sh
 step "execution/state-store" sh harness/execution/state-store.sh
 step "execution/asset-state-store" sh harness/execution/asset-state-store.sh
 step "execution/assets" sh harness/execution/assets.sh
 step "execution/asset-events" sh harness/execution/asset-events.sh
+step "execution/asset-changes" sh harness/execution/asset-changes.sh
 step "execution/dag-runs" sh harness/execution/dag-runs.sh
 step "execution/reschedules" sh harness/execution/reschedules.sh
 step "execution/supervisor-states" sh harness/execution/supervisor-states.sh
@@ -390,6 +448,9 @@ step "api/deadlines" deadlines_ab
 step "api/xcom" xcom_ab
 step "api/list-filters" list_filters_ab
 step "api/run-delete" run_delete_ab
+step "api/mapped-creation" mapped_creation_ab
+step "api/mutation-hook" mutation_hook_ab
+step "api/updated-at" updated_at_ab
 step "api/permissions" permissions_ab
 step "api/warnings" warnings_ab
 step "api/favorites" favorites_ab
@@ -403,6 +464,11 @@ step "cli/db-shell" cli_db_shell_ab
 step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab
+step "api/native-writes" native_writes_ab
+# Multi-team (their own PostgreSQL and reference api-server): each script compares by itself.
+step "api/teams-writes-admin" sh harness/api/teams-writes-admin.sh
+step "api/teams-writes-bulk" sh harness/api/teams-writes-bulk.sh
+step "api/teams-writes-ui" sh harness/api/teams-writes-ui.sh
 step "api/connection-test" bash harness/api/connection-test.sh
 step "api/metadata" sh harness/api/metadata.sh
 step "api/task-instance-dry-run" task_instance_dry_run_ab
@@ -412,6 +478,7 @@ step "api/tasks" tasks_ab
 step "api/task-instance-settings" task_instance_settings_ab
 step "api/compressed-dags" compressed_dags_ab
 step "api/compressed-dags-scale" sh harness/api/compressed-dags.sh --scale
+step "worker/redis-tls" sh harness/worker/redis-tls.sh
 step "worker/pidbox" sh harness/worker/pidbox.sh
 step "worker/canary" worker_canary
 step "worker/local" sh harness/worker/local.sh
@@ -420,13 +487,25 @@ step "worker/bridge" sh harness/worker/bridge.sh
 step "worker/secrets" sh harness/worker/secrets.sh
 step "worker/hardening" sh harness/worker/hardening.sh
 step "worker/queues" sh harness/worker/queues.sh
+step "worker/late_ack" sh harness/worker/late_ack.sh
+step "worker/results" sh harness/worker/results.sh
+step "worker/executor_events" sh harness/worker/executor_events.sh
+step "worker/warm_shutdown" sh harness/worker/warm_shutdown.sh
 step "triggerer/run" triggerer_ab
 step "scheduler/canary" scheduler_canary
+step "scheduler/config-options" sh harness/scheduler/config-options.sh
+step "scheduler/auto-pause" sh harness/scheduler/auto-pause.sh
+step "scheduler/dag-changed" sh harness/scheduler/dag-changed.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
+step "scheduler/task-limits" sh harness/scheduler/task-limits.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
+step "scheduler/start-from-trigger" start_from_trigger_ab
+step "scheduler/executors" executors_ab
+step "scheduler/local-executor" local_executor_ab
 step "scheduler/reschedule" reschedule_ab
+step "scheduler/asset-runs" sh harness/scheduler/asset-runs.sh
 step "triggerer/deadline-callback" sh scripts/deadline_trigger_probe.sh
 step "scheduler/executor-callback" sh scripts/executor_trigger_probe.sh
 step "canary/all-native" all_native

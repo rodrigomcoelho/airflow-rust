@@ -17,8 +17,12 @@ Two modes:
 
     dagproc_child.py --pool
         long-lived warm parent for the Rust dag-processor pool: imports Airflow once, then reads
-        JSON request lines on stdin (`mode`: bundles, discover, parse, priority, next-runs,
-        callbacks, shutdown) and writes one JSON reply line per request. Every user Dag/plugin
+        JSON request lines on stdin (`mode`: bundles, bundle-refresh, discover, parse, priority,
+        next-runs, callbacks, shutdown) and writes one JSON reply line per request.
+        `bundle-refresh` initializes or refreshes one configured bundle in this process and
+        returns its working copy path and version; every other mode forks per file. A `parse`/`priority`
+        request names one file and streams its payload back through a pipe without touching the
+        disk (a `manifest`/`out_dir` request still writes per-file JSON). Every user Dag/plugin
         path forks a child; the parent never imports user Dag code.
 
 The document is the inner `serialized_dag.data` object, not the `LazyDeserializedDAG` wrapper.
@@ -35,6 +39,7 @@ import inspect
 import json
 import math
 import os
+import select
 import signal
 import sys
 import time
@@ -86,6 +91,48 @@ def _wait_child(pid: int, timeout: float | None = None) -> tuple[int, bool]:
     finally:
         _active_pid = None
     return status, timed_out
+
+
+def _wait_child_payload(
+    pid: int, read_fd: int, timeout: float | None = None
+) -> tuple[bytes, int, bool]:
+    """Wait for a fork child while draining its result pipe (the payload can exceed the pipe
+    buffer, so waiting first would deadlock). Returns (payload, status, timed_out)."""
+    global _active_pid
+    _active_pid = pid
+    chunks: list[bytes] = []
+    timed_out = False
+    status = 0
+    deadline = None if not timeout or timeout <= 0 else time.monotonic() + timeout
+    try:
+        while True:
+            done, status = os.waitpid(pid, os.WNOHANG)
+            wait = 0.0 if done else 0.01
+            ready, _, _ = select.select([read_fd], [], [], wait)
+            if ready:
+                chunk = os.read(read_fd, 1 << 20)
+                if chunk:
+                    chunks.append(chunk)
+            if done:
+                # Drain only what is already there: a grandchild of the Dag could still hold
+                # the write end open, and waiting for EOF would hang on it.
+                while select.select([read_fd], [], [], 0)[0]:
+                    chunk = os.read(read_fd, 1 << 20)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                _, status = os.waitpid(pid, 0)
+                timed_out = True
+                break
+    finally:
+        _active_pid = None
+    return b"".join(chunks), status, timed_out
 
 
 def _timeout_result(entry: dict, timeout: float) -> dict:
@@ -437,7 +484,7 @@ def _validate_custom_family(value, kind: str, cls_path: str) -> None:
     registered = getattr(plugins_manager, getters[kind])()
     if cls_path not in registered:
         messages = {
-            "timetable": f"Timetable class {cls_path!r} is not registered or you have a top level database access that disrupted the session.",
+            "timetable": f"Timetable class {cls_path!r} is not registered or you have a top level database access that disrupted the session. Please check the airflow best practices documentation.",
             "mapper": f"PartitionMapper class {cls_path!r} could not be imported or you have a top level database access that disrupted the session.",
             "window": f"Window class {cls_path!r} is not registered. Custom Window subclasses must be registered via the ``windows`` attribute on an AirflowPlugin.",
         }
@@ -1382,16 +1429,125 @@ def bundles() -> list[dict]:
     specs = []
     for name, config in manager._bundle_config.items():
         bundle_class = config.bundle_class
+        # The class may need its connection at construction time (GitHook): one broken bundle
+        # must not hide the others. Its refresh then reports the error and keeps the last copy.
+        try:
+            bundle = manager.get_bundle(name)
+            path = str(bundle.path)
+            refresh_interval = float(bundle.refresh_interval)
+            supports_versioning = bool(bundle.supports_versioning)
+        except Exception:
+            print(f"bundle {name}: {traceback.format_exc()}", file=sys.stderr)
+            path = ""
+            refresh_interval = None
+            supports_versioning = bool(getattr(bundle_class, "supports_versioning", False))
         specs.append(
             {
                 "name": name,
                 "classpath": f"{bundle_class.__module__}.{bundle_class.__qualname__}",
                 "kwargs": dict(config.kwargs),
-                "path": str(manager.get_bundle(name).path),
+                "path": path,
                 "custom_importers": _has_custom_importers(name),
+                "refresh_interval": refresh_interval,
+                "supports_versioning": supports_versioning,
             }
         )
     return specs
+
+
+_BUNDLE_CACHE: dict[tuple[str, str | None], object] = {}
+
+
+def _cached_bundle(name: str, version: str | None = None, version_data: dict | None = None):
+    """One bundle instance per (name, version) for the life of this child.
+
+    Keeping the instance is what makes a refresh cheap: the Git repo object, the S3 hook and
+    the initialized working copy survive between calls instead of being rebuilt each time.
+    """
+    from airflow.dag_processing.bundles.manager import DagBundlesManager
+
+    key = (name, version)
+    if key not in _BUNDLE_CACHE:
+        _BUNDLE_CACHE[key] = DagBundlesManager().get_bundle(
+            name=name, version=version, version_data=version_data
+        )
+    return _BUNDLE_CACHE[key]
+
+
+def _clear_interrupted_bundle_state(bundle) -> None:
+    """Remove git lock files a killed process left behind in the tracking copy.
+
+    Git checks for ``index.lock`` by existence, not by flock, so a killed checkout blocks every
+    later one. Only lock files inside a git directory are touched: a ``poetry.lock`` or
+    ``uv.lock`` of the user in the working copy is not Git's. ``versions/`` is skipped: those
+    copies belong to tasks and their locks are held by live processes. The same flock
+    ``BaseDagBundle.lock()`` takes is held while clearing, so a live git of another processor or
+    task is never disturbed. GitPython already drops and re-clones a half-written repository;
+    this handles only the lock files it does not.
+    """
+    import fcntl
+
+    from airflow.dag_processing.bundles.base import get_bundle_storage_root_path
+
+    lock_dir = get_bundle_storage_root_path() / "_locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with open(lock_dir / f"{bundle.name}.lock", "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            base = Path(bundle.base_dir)
+            if not base.exists():
+                return
+            for root, dirs, files in os.walk(base):
+                dirs[:] = [directory for directory in dirs if directory != "versions"]
+                is_git = os.path.basename(root) == ".git" or (
+                    "HEAD" in files and "objects" in dirs and "refs" in dirs
+                )
+                if not is_git:
+                    continue
+                for file in files:
+                    if file.endswith(".lock"):
+                        try:
+                            os.remove(os.path.join(root, file))
+                        except OSError:
+                            pass
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _ensure_bundle(bundle) -> None:
+    if not bundle.is_initialized:
+        bundle.initialize()
+    else:
+        bundle.refresh()
+
+
+def bundle_refresh(bundle_name: str, recover: bool = False) -> dict:
+    """Initialize or refresh one configured bundle and report its path and version.
+
+    ``recover`` is set by the manager when the previous call for this bundle was killed (a
+    timeout): the leftover git locks are cleared and the bundle is rebuilt once.
+    """
+    from airflow.dag_processing.bundles.base import unpack_bundle_version
+
+    bundle = _cached_bundle(bundle_name)
+    try:
+        _ensure_bundle(bundle)
+    except BaseException:
+        if not recover:
+            raise
+        print(f"bundle {bundle_name}: recovering after an interrupted call", file=sys.stderr)
+        _clear_interrupted_bundle_state(bundle)
+        _BUNDLE_CACHE.pop((bundle_name, None), None)
+        bundle = _cached_bundle(bundle_name)
+        _ensure_bundle(bundle)
+    version, version_data = unpack_bundle_version(bundle.get_current_version(), bundle)
+    return {
+        "path": str(bundle.path),
+        "version": version,
+        "version_data": version_data,
+        "supports_versioning": bool(bundle.supports_versioning),
+        "refresh_interval": float(bundle.refresh_interval),
+    }
 
 
 def list_bundle_definitions(bundle_name: str, root: str, safe_mode: bool = True) -> list[dict]:
@@ -1547,6 +1703,51 @@ def fork_batch(
             failures += 1
             print(f"child {index} ({entry.get('file')}) exited with {status}", file=sys.stderr)
     return failures
+
+
+def fork_parse_one_raw(entry: dict, timeout: float | None = None) -> str:
+    """One file in the pool: fork, parse, and return the complete reply line.
+
+    The result never touches the disk: the parent forwards the child's bytes to the Rust
+    manager without parsing them again, so a slow file only occupies its own slot.
+    """
+    file = entry.get("file", "")
+    bundle_path = entry.get("bundle_path", "")
+    bundle_name = entry.get("bundle_name", "")
+    serializer = entry.get("serializer") or os.environ.get("RUST_DAGPROC_SERIALIZER", "python")
+    parent = os.getpid()
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(read_fd)
+        _child_lifeline(parent)
+        try:
+            payload = parse(file, bundle_path, bundle_name, serializer)
+            data = json.dumps(payload).encode()
+        except BaseException:
+            # A payload that cannot be encoded must still reach the manager as a real error,
+            # not as an empty result with status 0.
+            data = json.dumps({"fileloc": file, "error": traceback.format_exc()}).encode()
+        try:
+            with os.fdopen(write_fd, "wb") as handle:
+                handle.write(data)
+        finally:
+            os._exit(0)
+    os.close(write_fd)
+    try:
+        data, status, timed_out = _wait_child_payload(pid, read_fd, timeout)
+    finally:
+        os.close(read_fd)
+    if timed_out:
+        payload = _timeout_result(entry, float(timeout))
+    elif status != 0 or not data:
+        payload = {
+            "fileloc": file,
+            "error": f"parse child for {file!r} exited with status {status} and no result",
+        }
+    else:
+        return '{"ok": true, "result": ' + data.decode() + "}\n"
+    return json.dumps({"ok": True, "result": payload}) + "\n"
 
 
 def _callback_env():
@@ -1705,11 +1906,17 @@ def run_pool() -> int:
     signal.signal(signal.SIGTERM, _terminate)
     signal.signal(signal.SIGINT, _terminate)
     _preload_pool()
-    for raw in sys.stdin:
-        line = raw.strip()
+    # One ready line tells the Rust manager this worker can parse. A worker that ends before
+    # it (broken environment, no memory) could not start at all: that is not a file failure.
+    protocol.write(json.dumps({"ok": True, "ready": True}) + "\n")
+    protocol.flush()
+    for line in sys.stdin:
+        line = line.strip()
         if not line:
             continue
         shutdown = False
+        reply = None
+        request = None
         try:
             request = json.loads(line)
             mode = request["mode"]
@@ -1752,12 +1959,16 @@ def run_pool() -> int:
                         ),
                     }
                 elif mode in ("parse", "priority"):
-                    response = {
-                        "ok": True,
-                        "failures": fork_batch(
-                            request["manifest"], request["out_dir"], file_timeout
-                        ),
-                    }
+                    if "manifest" in request:
+                        response = {
+                            "ok": True,
+                            "failures": fork_batch(
+                                request["manifest"], request["out_dir"], file_timeout
+                            ),
+                        }
+                    else:
+                        # The child's payload is forwarded verbatim: no second parse here.
+                        reply = fork_parse_one_raw(request, file_timeout)
                 elif mode == "next-runs":
                     response = {
                         "ok": True,
@@ -1772,15 +1983,30 @@ def run_pool() -> int:
                             request["manifest"], request["out_dir"], file_timeout
                         ),
                     }
+                elif mode == "bundle-refresh":
+                    # Runs in this process, not a fork: the bundle instance (Git repo, S3 hook,
+                    # working copy) is the cache the next call reuses.
+                    response = {
+                        "ok": True,
+                        "id": request.get("id"),
+                        "result": bundle_refresh(
+                            request["bundle_name"], bool(request.get("recover"))
+                        ),
+                    }
                 else:
                     raise ValueError(f"unknown pool mode {mode!r}")
         except BaseException:
             response = {"ok": False, "error": traceback.format_exc()}
+            if isinstance(request, dict) and request.get("id") is not None:
+                response["id"] = request["id"]
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
         if shutdown:
             break
-        protocol.write(json.dumps(response) + "\n")
+        if reply is not None:
+            protocol.write(reply)
+        else:
+            protocol.write(json.dumps(response) + "\n")
         protocol.flush()
     return 0
 

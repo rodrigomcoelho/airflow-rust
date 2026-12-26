@@ -122,18 +122,6 @@ async fn load(
     }))
 }
 
-async fn template(pool: &PgPool, id: Option<i32>) -> Result<Option<String>, sqlx::Error> {
-    let sql = match id {
-        Some(_) => "select filename from log_template where id = $1",
-        None => "select filename from log_template order by id limit 1",
-    };
-    let mut query = sqlx::query_scalar::<_, String>(sql);
-    if let Some(id) = id {
-        query = query.bind(id);
-    }
-    query.fetch_optional(pool).await
-}
-
 fn logs_folder() -> String {
     airflow_config::get("logging", "base_log_folder").unwrap_or_else(|| "/opt/airflow/logs".into())
 }
@@ -145,7 +133,8 @@ fn display_folder() -> String {
 }
 
 /// `render_task_log_filename` (`utils/log/task_log_address.py`) for one try, with its regional
-/// address (ADR-073).
+/// address (ADR-073). The renderer is shared with the triggerer, which writes the trigger log
+/// next to this path.
 async fn relative_path(
     pool: &PgPool,
     template: &str,
@@ -155,47 +144,25 @@ async fn relative_path(
     task_id: &str,
     try_number: i32,
 ) -> Result<String, String> {
-    let (position, map_index) = crate::task_coordinates::log_address(
+    crate::task_log_path::render(
         pool,
-        dag_id,
-        run_id,
-        task_id,
-        info.version,
-        info.region_id,
-        info.region_index,
-    )
-    .await?;
-    // `ti` is the stored row; only a Jinja template reads it.
-    let ti = if template.contains("{{") {
-        sqlx::query_scalar::<_, Value>(
-            "select row_to_json(ti) from task_instance ti where id = $1::uuid",
-        )
-        .bind(&info.ti_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|err| err.to_string())?
-    } else {
-        Value::Null
-    };
-    let iso = |when: Option<DateTime<Utc>>| {
-        when.map(crate::dags_write::python_isoformat)
-            .unwrap_or_default()
-    };
-    crate::log_template::render(
         template,
-        &crate::log_template::Context {
-            ti: &ti,
+        &crate::task_log_path::TaskLogAddress {
             dag_id,
-            task_id,
             run_id,
+            task_id,
             try_number,
-            map_index,
-            logical_date: iso(info.logical_date.or(info.run_after)),
-            data_interval_start: iso(info.data_interval_start),
-            data_interval_end: iso(info.data_interval_end),
-            log_position: &position,
+            ti_id: Some(info.ti_id.as_str()),
+            logical_date: info.logical_date,
+            run_after: info.run_after,
+            data_interval_start: info.data_interval_start,
+            data_interval_end: info.data_interval_end,
+            version: info.version,
+            region_id: info.region_id,
+            region_index: info.region_index,
         },
     )
+    .await
 }
 
 /// `_read_from_local` (`file_task_handler.py:852-889`), the matches by name, each with its resolved
@@ -514,7 +481,8 @@ pub async fn supported(
     if try_number == 0 {
         return true;
     }
-    let Ok(Some(filename)) = template(pool, info.log_template_id).await else {
+    let Ok(Some(filename)) = crate::task_log_path::template(pool, info.log_template_id).await
+    else {
         return false;
     };
     if !crate::log_template::supported(&filename) {
@@ -526,60 +494,17 @@ pub async fn supported(
         .is_ok()
 }
 
-const LOCAL_EXECUTOR_PATH: &str = "airflow.executors.local_executor.LocalExecutor";
-const CELERY_EXECUTOR_PATH: &str =
-    "airflow.providers.celery.executors.celery_executor.CeleryExecutor";
-const KUBERNETES_EXECUTOR_PATH: &str =
-    "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor";
-
-fn core_executor_path(name: &str) -> Option<&'static str> {
-    match name {
-        "LocalExecutor" => Some(LOCAL_EXECUTOR_PATH),
-        "CeleryExecutor" => Some(CELERY_EXECUTOR_PATH),
-        "KubernetesExecutor" => Some(KUBERNETES_EXECUTOR_PATH),
-        _ => None,
-    }
-}
-
 /// `ExecutorLoader.lookup_executor_name_by_str` over the global `[core] executor` list: the class
 /// path a try loads (`None` means the first configured executor). A malformed config or an
 /// executor that is not configured returns `None`; the reference raises there.
 fn resolve_executor(executor: Option<&str>, configured: &str) -> Option<String> {
-    let global = configured.split(';').next().unwrap_or_default();
-    if global.contains('=') && !global.starts_with('=') {
-        return None;
-    }
-    let mut entries: Vec<(Option<String>, String)> = Vec::new();
-    for entry in global.trim_matches('=').split(',').map(str::trim) {
-        let parts: Vec<&str> = entry.split(':').collect();
-        let (alias, path) = match parts.as_slice() {
-            [name] => match core_executor_path(name) {
-                Some(path) => (Some(name.to_string()), path.to_string()),
-                None if name.contains('.') => (None, name.to_string()),
-                None => return None,
-            },
-            [alias, name] => match core_executor_path(name) {
-                Some(path) => (Some(alias.to_string()), path.to_string()),
-                None if name.contains('.') => (Some(alias.to_string()), name.to_string()),
-                None => return None,
-            },
-            _ => return None,
-        };
-        entries.push((alias, path));
-    }
-    let (_, path) = match executor.filter(|name| !name.is_empty() && *name != "_default_executor") {
-        None => entries.first()?,
-        Some(name) => entries
-            .iter()
-            .find(|(alias, _)| alias.as_deref() == Some(name))
-            .or_else(|| entries.iter().find(|(_, path)| path == name))
-            .or_else(|| {
-                entries
-                    .iter()
-                    .find(|(_, path)| path.rsplit('.').next() == Some(name))
-            })?,
-    };
-    Some(path.clone())
+    let names =
+        airflow_config::executor::parse_executor_names(configured, airflow_config::multi_team())
+            .ok()?;
+    let executor = executor.filter(|name| !name.is_empty() && *name != "_default_executor");
+    airflow_config::executor::resolve_executor_name(executor, None, &names)
+        .ok()
+        .map(|name| name.module_path)
 }
 
 /// Executors whose `get_task_log` is the base class's empty answer, so 3.4.0 reads the worker's
@@ -588,10 +513,11 @@ fn executor_without_logs(executor: Option<&str>) -> bool {
     if airflow_config::multi_team() {
         return false;
     }
-    let configured =
-        airflow_config::get("core", "executor").unwrap_or_else(|| "LocalExecutor".into());
-    resolve_executor(executor, &configured)
-        .is_some_and(|path| path == LOCAL_EXECUTOR_PATH || path == CELERY_EXECUTOR_PATH)
+    let configured = airflow_config::executor::configured();
+    resolve_executor(executor, &configured).is_some_and(|path| {
+        path == airflow_config::executor::LOCAL_EXECUTOR_PATH
+            || path == airflow_config::executor::CELERY_EXECUTOR_PATH
+    })
 }
 
 /// The local matches of a try's log, as `(shown sources, contents)` (`_read_from_local`).
@@ -930,7 +856,7 @@ pub async fn read(
             Answer::json(&messages)
         });
     }
-    let filename = template(pool, info.log_template_id)
+    let filename = crate::task_log_path::template(pool, info.log_template_id)
         .await
         .map_err(|err| (500, json!({ "detail": err.to_string() }).to_string()))?
         .ok_or((
@@ -1117,6 +1043,9 @@ mod tests {
 
     #[test]
     fn running_executor_resolution_follows_executor_loader() {
+        use airflow_config::executor::{
+            CELERY_EXECUTOR_PATH, KUBERNETES_EXECUTOR_PATH, LOCAL_EXECUTOR_PATH,
+        };
         let local = Some(LOCAL_EXECUTOR_PATH.to_string());
         assert_eq!(resolve_executor(None, "LocalExecutor"), local);
         assert_eq!(
@@ -1155,6 +1084,7 @@ mod tests {
             local
         );
         assert_eq!(resolve_executor(None, "team=KubernetesExecutor"), None);
+        // An explicitly empty value is the reference's mandatory-value error.
         assert_eq!(resolve_executor(None, ""), None);
     }
 

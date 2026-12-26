@@ -1973,32 +1973,46 @@ async fn route_111(State(original): State<Original>, req: Request) -> Response {
     }
 }
 
+/// A write the native handler must not take: the unit is switched off, or the body is not JSON and
+/// FastAPI's answer to it is left to the original.
+fn write_needs_original(unit: &str, req: &Request) -> bool {
+    sent_to_original(unit) || !airflow_conn::is_json_content_type(req.headers())
+}
+
+/// The reference runs plugin listeners inside state patches and asset events; the port does not.
+async fn has_write_hooks() -> bool {
+    ::airflow_dags::metadata::api_write_hooks().await
+}
+
 async fn route_bulk_dags(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if write_needs_original("AIRFLOW_DAGS", &req) {
         return original::proxy(State(original), req).await;
     }
     airflow_dags_bulk::handle_bulk_dags(req).await
 }
 
 async fn route_patch_dags(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if write_needs_original("AIRFLOW_DAGS", &req) {
         return original::proxy(State(original), req).await;
     }
     airflow_dags_bulk::handle_patch_dags(req).await
 }
 
 async fn route_bulk_dag_runs(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if write_needs_original("AIRFLOW_DAGS", &req) || has_write_hooks().await {
         return original::proxy(State(original), req).await;
     }
     airflow_dags_bulk::handle_bulk_dag_runs(req).await
 }
 
 async fn route_bulk_task_instances(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if write_needs_original("AIRFLOW_DAGS", &req) || has_write_hooks().await {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags_bulk::handle_bulk_task_instances(req).await
+    match airflow_dags_bulk::unsupported_bulk_task_instances(req).await {
+        Ok(req) => airflow_dags_bulk::handle_bulk_task_instances(req).await,
+        Err(req) => original::proxy(State(original), *req).await,
+    }
 }
 
 async fn route_bulk_pools(State(original): State<Original>, req: Request) -> Response {
@@ -2032,7 +2046,7 @@ async fn route_bulk_connections(State(original): State<Original>, req: Request) 
 }
 
 async fn route_delete_dag(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
@@ -2044,7 +2058,7 @@ async fn route_delete_dag(State(original): State<Original>, req: Request) -> Res
 }
 
 async fn route_delete_ti(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
@@ -2059,7 +2073,7 @@ async fn route_delete_ti(State(original): State<Original>, req: Request) -> Resp
 }
 
 async fn route_asset_events_create(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_ASSETS") || !simple_auth::multi_team_enabled() {
+    if write_needs_original("AIRFLOW_ASSETS", &req) || has_write_hooks().await {
         return original::proxy(State(original), req).await;
     }
     airflow_assets::handle("POST /api/v2/assets/events", HashMap::new(), req).await
@@ -2134,8 +2148,7 @@ async fn route_66(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_xcom_post(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS")
-        || !simple_auth::multi_team_enabled()
+    if write_needs_original("AIRFLOW_DAGS", &req)
         || ::airflow_dags::xcom_write::has_legacy_rows().await
     {
         return original::proxy(State(original), req).await;
@@ -2152,8 +2165,7 @@ async fn route_xcom_post(State(original): State<Original>, req: Request) -> Resp
 }
 
 async fn route_xcom_patch(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS")
-        || !simple_auth::multi_team_enabled()
+    if write_needs_original("AIRFLOW_DAGS", &req)
         || ::airflow_dags::xcom_write::has_legacy_rows().await
     {
         return original::proxy(State(original), req).await;
@@ -2170,10 +2182,7 @@ async fn route_xcom_patch(State(original): State<Original>, req: Request) -> Res
 }
 
 async fn route_xcom_delete(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS")
-        || !simple_auth::multi_team_enabled()
-        || ::airflow_dags::xcom_write::has_legacy_rows().await
-    {
+    if sent_to_original("AIRFLOW_DAGS") || ::airflow_dags::xcom_write::has_legacy_rows().await {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
@@ -2188,7 +2197,7 @@ async fn route_xcom_delete(State(original): State<Original>, req: Request) -> Re
 }
 
 async fn route_hitl_patch(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || !simple_auth::multi_team_enabled() {
+    if write_needs_original("AIRFLOW_DAGS", &req) {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
@@ -4015,6 +4024,55 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn dag_run_task_and_xcom_writes_are_native_without_multi_team() {
+        let app = build_app(echo_original("/").await, false, false);
+        let run = "/api/v2/dags/d/dagRuns/r";
+        let ti = format!("{run}/taskInstances/t");
+        // No bulk run/TI and asset event here: without a metadata child their hooks are unknown.
+        for (method, path) in [
+            ("PATCH", "/api/v2/dags".to_string()),
+            ("PATCH", "/api/v2/dags/bulk".to_string()),
+            ("DELETE", "/api/v2/dags/d".to_string()),
+            ("DELETE", ti.clone()),
+            ("PATCH", format!("{ti}/-1/hitlDetails")),
+        ] {
+            assert_eq!(
+                ask(app.clone(), method, &path).await,
+                (401, r#"{"detail":"Not authenticated"}"#.to_string()),
+                "{method} {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn writes_with_unknown_plugin_hooks_or_a_form_body_reach_the_original() {
+        let app = build_app(echo_original("/").await, false, false);
+        for (method, path) in [
+            ("PATCH", "/api/v2/dags/d/dagRuns"),
+            ("PATCH", "/api/v2/dags/d/dagRuns/r/taskInstances"),
+            ("POST", "/api/v2/assets/events"),
+        ] {
+            assert_eq!(
+                ask(app.clone(), method, path).await,
+                (200, format!("original {method} {path}")),
+                "{method} {path}"
+            );
+        }
+        use tower::ServiceExt;
+        let form = Request::builder()
+            .method("PATCH")
+            .uri("/api/v2/dags/bulk")
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.oneshot(form).await.expect("answer");
+        assert_eq!(response.status(), 200);
     }
 
     #[tokio::test]

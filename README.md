@@ -31,6 +31,21 @@ decisions and accepted gaps are in [`docs/MAP.md`](docs/MAP.md) and [`docs/DECIS
 | init (`db migrate`, admin user) | Rust; the one-time `config/airflow.cfg` seed uses the 3.4.1 Python CLI |
 | DAGs and tasks | Python, unchanged `airflow.sdk` code |
 
+## Performance (preliminary)
+
+Rust stack (commit `e836fc0f`) against the original Apache Airflow 3.4.1, same machine (4 vCPU, 8 GiB), same Dags and configuration, one stack at a time. Harness: [`harness/bench`](harness/bench/README.md).
+
+| Metric | 143 Dags: Airflow | 143 Dags: Rust | 1199 Dags: Airflow | 1199 Dags: Rust |
+|---|---:|---:|---:|---:|
+| Steady memory, all services (MiB) | ~1775 | ~869 | ~1701 | ~761 |
+| Cold parse (s) | 27.7 | 9.4 | 73.7 | 20.6 |
+| Dag file edit seen, p50 (s) | 0.76 | 0.92 | not measured | not measured |
+| Dag file added / removed (s) | 1.51 / 2.01 | 0.55 / 1.04 | not measured | not measured |
+| Throughput (tasks/s, 240 tasks) | 12.1 | 10.6 | 7.9 | 9.8 |
+| Dag processor memory (MiB) | 226 | 270 | 254 | 285 |
+
+Read with care: 143 Dags is the median of 3 runs, 1199 Dags is a single run, other programs were running on the host, and throughput varied a lot between runs. The UI and the API under load were not measured. The Rust stack is currently worse at picking up an edited file, at Dag processor memory and at throughput with 143 Dags. These numbers will be measured again.
+
 ## Quick start
 
 This follows the Apache Airflow Docker Compose guide: fetch one compose file, initialize the
@@ -332,7 +347,7 @@ cargo test --workspace --locked
 cargo test -p airflow-auth
 ```
 
-Before pushing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets --locked -- -D warnings`; CI runs both on every pull request and on `main`.
+Before pushing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets --locked -- -D warnings`; CI runs both on every pull request and on `main`. A push to a pull request that only changes documentation or harness scripts skips the heavy jobs when the same code already passed (`.github/actions/light-change`).
 
 State and decisions: [`docs/MAP.md`](docs/MAP.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
 

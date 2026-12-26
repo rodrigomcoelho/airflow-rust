@@ -177,7 +177,11 @@ pub(crate) fn dag_run_json(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::E
         "partition_key": row.try_get::<Option<String>, _>("partition_key")?,
         "partition_date": isoformat_utc(row.try_get("partition_date")?),
         "note": row.try_get::<Option<String>, _>("note")?,
-        "team_name": Value::Null,
+        "team_name": if airflow_config::multi_team() {
+            row.try_get::<Option<String>, _>("team_name")?
+        } else {
+            None
+        },
     }))
 }
 
@@ -261,11 +265,16 @@ pub async fn run_task_instance(
         select ti.state, ti.dag_id, ti.run_id, ti.task_id, ti.region_id, ti.region_index,
                ti.try_number, ti.max_tries, ti.start_date as ti_start_date, ti.next_method, ti.next_kwargs,
                ti.hostname, ti.unixname, ti.pid, ti.dag_version_id, ti.is_stub,
-               dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
+               dr.id as dag_run_id, dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
                dr.start_date as dr_start_date, dr.end_date as dr_end_date,
                dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
                dr.triggering_user_name, dr.partition_key, dr.partition_date,
                (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
+               (select bt.team_name from dag d2
+                  left join dag_bundle_team bt on bt.dag_bundle_name = d2.bundle_name
+                 where d2.dag_id = ti.dag_id) as team_name,
+               exists (select 1 from dagrun_asset_event dae where dae.dag_run_id = dr.id)
+                 as has_consumed_asset_events,
                d.owners
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -321,7 +330,8 @@ pub async fn run_task_instance(
            set state = 'running', hostname = $2, unixname = $3, pid = $4,
                start_date = case when $5 then start_date else $6::timestamptz end,
                end_date = null, last_heartbeat_at = now(),
-               retry_delay_override = null, retry_at = null, retry_reason = null
+               retry_delay_override = null, retry_at = null, retry_reason = null,
+               updated_at = now()
          where id = $1
         "#,
     )
@@ -396,7 +406,16 @@ pub async fn run_task_instance(
             .fetch_one(&mut *tx)
             .await?;
 
-    let dag_run = dag_run_json(&row)?;
+    let mut dag_run = dag_run_json(&row)?;
+    if row.try_get::<bool, _>("has_consumed_asset_events")?
+        && let Some(object) = dag_run.as_object_mut()
+    {
+        object.insert(
+            "consumed_asset_events".to_string(),
+            crate::asset_changes::consumed_asset_events(&mut tx, row.try_get("dag_run_id")?)
+                .await?,
+        );
+    }
     // Region/loop context and stub arg bindings: only a regional or stub task pays for the
     // pinned Dag load (`routes/task_instances.py:378-421`).
     let extras = crate::mapped::run_extras(
@@ -553,6 +572,28 @@ fn encode_deferred_trigger_kwargs(
     }
 }
 
+/// `[state_store] backend` default (`config.yml`): the backend that keeps its keys in
+/// `task_state_store`. Any other backend is user code with its own storage.
+const METASTORE_BACKEND: &str = "airflow.state.metastore.MetastoreBackend";
+
+fn metastore_state_backend() -> bool {
+    airflow_config::get("state_store", "backend")
+        .map(|backend| backend.trim() == METASTORE_BACKEND)
+        .unwrap_or(true)
+}
+
+/// `State.unfinished` (`utils/state.py`): the task states `_stop_remaining_tasks` fetches, plus NULL.
+const UNFINISHED_STATES: [&str; 8] = [
+    "scheduled",
+    "queued",
+    "running",
+    "restarting",
+    "up_for_retry",
+    "up_for_reschedule",
+    "deferred",
+    "awaiting_input",
+];
+
 /// `PATCH /execution/task-instances/{id}/state` for the canary's four transitions.
 ///
 /// Sources: `execution_api/routes/task_instances.py:895-1000` (terminal/retry/deferred), the
@@ -560,6 +601,19 @@ fn encode_deferred_trigger_kwargs(
 /// `models/taskinstance.py:1773-1812`, the duplicate/invalid guards at `:605-631`,
 /// `execution_api/versions/v2026_12_01.py:28-49` (string kwargs rejected for older versions) and
 /// `models/trigger.py:162-167` (Fernet-encrypted JSON kwargs).
+/// `is_deadlock_error` (`utils/sqlalchemy.py:776-789`): a deadlock is transient, so the route
+/// answers 5xx and the Task SDK retries instead of failing the task.
+fn is_deadlock(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database) if database.code().as_deref() == Some("40P01"))
+}
+
+/// A `DataError` (SQLSTATE class 22) is a client error: 3.4.1 lets it reach the 422 handler
+/// instead of marking the task failed (`api_fastapi/common/exceptions.py:139-152`).
+fn is_data_error(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database)
+        if database.code().is_some_and(|code| code.starts_with("22")))
+}
+
 pub async fn update_state(
     pool: &PgPool,
     id: &str,
@@ -573,9 +627,44 @@ pub async fn update_state(
             "Scope '{scope}' is not allowed for this endpoint"
         ))));
     }
-    let Some(state) = body.get("state").and_then(Value::as_str) else {
-        return Err(ExecutionError::BadRequest("state is required".to_string()));
+    let Some(raw_state) = body.get("state") else {
+        return Err(ExecutionError::InvalidPayload(json!([{
+            "type": "missing",
+            "loc": ["body", "_other_", "state"],
+            "msg": "Field required",
+            "input": body,
+        }])));
     };
+    // `TIStateUpdate` is a discriminated union and the discriminator never fails
+    // (`datamodels/taskinstance.py:250-295`): a state that names no member lands on
+    // TITargetStatePayload ("_other_") and fails its `IntermediateTIState` enum.
+    const MEMBER_STATES: [&str; 10] = [
+        "success",
+        "failed",
+        "skipped",
+        "removed",
+        "upstream_failed",
+        "server_terminated",
+        "up_for_retry",
+        "up_for_reschedule",
+        "deferred",
+        "awaiting_input",
+    ];
+    const TARGET_STATES: [&str; 3] = ["scheduled", "queued", "restarting"];
+    let named_member = raw_state
+        .as_str()
+        .is_some_and(|state| MEMBER_STATES.contains(&state) || TARGET_STATES.contains(&state));
+    if !named_member {
+        const EXPECTED: &str = "'scheduled', 'queued', 'restarting', 'up_for_retry', 'up_for_reschedule', 'deferred' or 'awaiting_input'";
+        return Err(ExecutionError::InvalidPayload(json!([{
+            "type": "enum",
+            "loc": ["body", "_other_", "state"],
+            "msg": format!("Input should be {EXPECTED}"),
+            "input": raw_state,
+            "ctx": { "expected": EXPECTED },
+        }])));
+    }
+    let state = raw_state.as_str().unwrap_or_default();
     let deferred_kwargs = match state {
         "deferred" => Some(validate_deferred_trigger_kwargs(body, api_version)?),
         _ => None,
@@ -605,19 +694,43 @@ pub async fn update_state(
     }
 
     let mut tx = pool.begin().await?;
-    let row = sqlx::query(
+    // A failure on a `fail_fast` Dag locks the DagRun row before the attempt, the lock order the
+    // other task-instance writers use (`acknowledge_server_terminated` below, the clear API).
+    // Two failures arriving together then serialize: each task changes once instead of both
+    // waiting on the other's row in the fail-fast stop. A Dag without `fail_fast` locks nothing.
+    if state == "failed" {
+        sqlx::query(
+            r#"
+            select dr.id from dag_run dr
+             where exists (
+                 select 1 from task_instance ti
+                  join dag d on d.dag_id = ti.dag_id
+                  where ti.id = $1 and ti.dag_id = dr.dag_id and ti.run_id = dr.run_id
+                    and d.fail_fast)
+             for update of dr
+            "#,
+        )
+        .bind(ti_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    }
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select ti.state, ti.working_set, ti.dag_id, ti.run_id, ti.task_id,
-               ti.region_index, ti.try_number, ti.max_tries, ti.hostname, ti.start_date,
-               ti.next_method, ti.next_kwargs, ti.dag_version_id, ti.context_carrier,
-               dr.logical_date, d.owners
+               {PUBLIC_MAP_INDEX} as public_map_index,
+               ti.region_index, ti.region_id, ti.try_number, ti.max_tries, ti.hostname,
+               ti.start_date, ti.next_method, ti.next_kwargs, ti.dag_version_id,
+               ti.context_carrier,
+               dr.logical_date, d.owners, d.fail_fast, dr.partition_key, dr.partition_date,
+               dr.created_dag_version_id, dr.bundle_version
         from task_instance ti
         join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
         join dag d on d.dag_id = ti.dag_id
         where ti.id = $1
         for update of ti
         "#,
-    )
+        PUBLIC_MAP_INDEX = crate::mapped::PUBLIC_MAP_INDEX,
+    )))
     .bind(ti_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -627,10 +740,17 @@ pub async fn update_state(
             "message": "Task Instance not found",
         })));
     };
-    if !row
-        .try_get::<Option<bool>, _>("working_set")?
-        .unwrap_or(false)
-    {
+    let working_set: Option<bool> = row.try_get("working_set")?;
+    if working_set != Some(true) {
+        // The route checks liveness itself (`skip_auto_ti_attempt_live`) and the row is already
+        // locked here, so no earlier query is added: archived is 410 from the 2026-10-30 API
+        // version on, else 404.
+        if working_set.is_none() && api_version >= "2026-10-30" {
+            return Err(ExecutionError::Gone(json!({
+                "reason": "not_found",
+                "message": "Task Instance not found, it may have been moved to the Task Instance History table",
+            })));
+        }
         return Err(ExecutionError::NotFound(json!({
             "reason": "not_found",
             "message": "Task Instance not found",
@@ -649,6 +769,26 @@ pub async fn update_state(
         })));
     }
 
+    let task_outlets: &[Value] = body
+        .get("task_outlets")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let outlet_events: &[Value] = body
+        .get("outlet_events")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    // Validated before any write, and before the catch-all that would mark the TI failed.
+    if state == "success" {
+        crate::asset_changes::validate_partition_keys(outlet_events).map_err(|message| {
+            ExecutionError::InvalidPayload(json!({
+                "reason": "invalid_partition_key",
+                "message": message,
+            }))
+        })?;
+    }
+
     let end_date = terminal_end_date.or_else(|| {
         body.get("end_date")
             .and_then(|value| serde_json::from_value::<DateTime<Utc>>(value.clone()).ok())
@@ -660,6 +800,9 @@ pub async fn update_state(
         .map(|reason| reason.chars().take(500).collect::<String>());
     let hostname: Option<String> = row.try_get("hostname")?;
 
+    // A failed asset registration rewrites the state to `failed` below, and the log row must
+    // record what was actually written.
+    let mut state = state;
     match state {
         "success" | "failed" | "up_for_retry" | "skipped" | "removed" | "upstream_failed" => {
             let Some(end_date) = end_date else {
@@ -672,6 +815,7 @@ pub async fn update_state(
                 r#"
                 update task_instance
                    set state = $2, end_date = $3,
+                       updated_at = clock_timestamp(),
                        duration = case when start_date is not null
                                        then extract(epoch from ($3::timestamptz - start_date))
                                        else duration end,
@@ -695,8 +839,83 @@ pub async fn update_state(
             .execute(&mut *tx)
             .await?;
 
+            if state == "success" {
+                let dag_id: String = row.try_get("dag_id")?;
+                let task_id: String = row.try_get("task_id")?;
+                let run_id: String = row.try_get("run_id")?;
+                let partition_key: Option<String> = row.try_get("partition_key")?;
+                let task = crate::asset_changes::TaskRef {
+                    id: ti_id,
+                    dag_id: &dag_id,
+                    task_id: &task_id,
+                    run_id: &run_id,
+                    map_index: row.try_get("public_map_index")?,
+                    partition_key: partition_key.as_deref(),
+                    partition_date: row.try_get("partition_date")?,
+                };
+                // A failed asset registration must not leave the TI running: 3.4.1 rolls the
+                // session back and re-applies the update with state FAILED, except for a
+                // deadlock, which answers 5xx so the Task SDK retries
+                // (`execution_api/routes/task_instances.py:692-710`).
+                let mut registration = sqlx::Acquire::begin(&mut *tx).await?;
+                match crate::asset_changes::register(
+                    &mut registration,
+                    &task,
+                    task_outlets,
+                    outlet_events,
+                )
+                .await
+                {
+                    Ok(()) => registration.commit().await?,
+                    Err(err) => {
+                        registration.rollback().await?;
+                        if matches!(&err, ExecutionError::Database(error) if is_deadlock(error)) {
+                            return Err(err);
+                        }
+                        if matches!(&err, ExecutionError::Database(error) if is_data_error(error)) {
+                            return Err(ExecutionError::InvalidPayload(json!({
+                                "reason": "Value rejected by database",
+                                "statement": Value::Null,
+                                "orig_error": Value::Null,
+                                "message": "Serious error when handling your request. Check logs for more details",
+                            })));
+                        }
+                        eprintln!(
+                            "airflow-execution: error updating the state of {}/{}/{}: {err:?}; setting the task to failed",
+                            task.dag_id, task.run_id, task.task_id
+                        );
+                        // `duration_expression_update(timezone.utcnow())`
+                        // (`models/taskinstance.py:3466-3486`): the failure is stamped now, not
+                        // with the payload end date.
+                        sqlx::query(
+                            r#"
+                            update task_instance
+                               set state = 'failed', end_date = clock_timestamp(),
+                                   duration = case when start_date is not null
+                                                   then extract(epoch from (clock_timestamp() - start_date))
+                                                   else duration end,
+                                   updated_at = now()
+                             where id = $1
+                            "#,
+                        )
+                        .bind(ti_id)
+                        .execute(&mut *tx)
+                        .await?;
+                        state = "failed";
+                    }
+                }
+            }
             if state == "up_for_retry" {
                 successor(&mut tx, ti_id).await?;
+            }
+            // `_handle_fail_fast_for_dag` also runs when the asset registration above rewrote a
+            // success to `failed`.
+            if state == "failed"
+                && row
+                    .try_get::<Option<bool>, _>("fail_fast")?
+                    .unwrap_or(false)
+            {
+                stop_remaining_tasks(&mut tx, &row).await?;
             }
         }
         "awaiting_input" => {
@@ -728,7 +947,7 @@ pub async fn update_state(
                     r#"
                     update task_instance
                        set state = 'scheduled', trigger_id = null, next_method = $2,
-                           next_kwargs = $3, scheduled_dttm = now()
+                           next_kwargs = $3, scheduled_dttm = now(), updated_at = now()
                      where id = $1
                     "#,
                 )
@@ -744,7 +963,8 @@ pub async fn update_state(
                        set state = 'awaiting_input', trigger_id = null,
                            next_method = $2, next_kwargs = $3,
                            trigger_timeout = case when $4::double precision is null then null
-                                                  else now() + make_interval(secs => $4) end
+                                                  else now() + make_interval(secs => $4) end,
+                           updated_at = now()
                      where id = $1
                     "#,
                 )
@@ -788,7 +1008,7 @@ pub async fn update_state(
                        duration = case when start_date is not null
                                        then extract(epoch from ($2::timestamptz - start_date))
                                        else duration end,
-                       next_method = null, next_kwargs = 'null'::jsonb
+                       next_method = null, next_kwargs = 'null'::jsonb, updated_at = now()
                  where id = $1
                 "#,
             )
@@ -836,7 +1056,8 @@ pub async fn update_state(
                    set state = 'deferred', trigger_id = $2, next_method = $3,
                        next_kwargs = $4,
                        trigger_timeout = case when $5::double precision is null then null
-                                              else now() + make_interval(secs => $5) end
+                                              else now() + make_interval(secs => $5) end,
+                       updated_at = now()
                  where id = $1
                 "#,
             )
@@ -884,12 +1105,150 @@ pub async fn update_state(
     .execute(&mut *tx)
     .await?;
 
+    // `[state_store] clear_on_success` (`routes/task_instances.py:763-784`): the attempt's keys
+    // go away with its success, in the same transaction. A custom backend is user code: the
+    // metastore rows are not its storage, so leave them and say so.
+    if state == "success"
+        && airflow_config::get("state_store", "clear_on_success")
+            .and_then(|value| airflow_config::parse_bool(&value))
+            .unwrap_or(false)
+    {
+        if metastore_state_backend() {
+            sqlx::query(
+                r#"
+                delete from task_state_store
+                 where dag_id = $1 and run_id = $2 and task_id = $3
+                   and region_id = $4 and region_index = $5
+                "#,
+            )
+            .bind(row.try_get::<String, _>("dag_id")?)
+            .bind(row.try_get::<String, _>("run_id")?)
+            .bind(row.try_get::<String, _>("task_id")?)
+            .bind(row.try_get::<uuid::Uuid, _>("region_id")?)
+            .bind(row.try_get::<i32, _>("region_index")?)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            eprintln!(
+                "airflow-execution: [state_store] backend is not the metastore backend; \
+                 the task state store was not cleared on success"
+            );
+        }
+    }
+
     tx.commit().await?;
     Ok(StateOutcome { duplicate: false })
 }
 
+/// `_stop_remaining_tasks` (`models/taskinstance.py:213-240`): after a failed task of a
+/// `fail_fast` Dag, every other unfinished task of the run is failed when already running or
+/// skipped otherwise; teardown tasks and tasks missing from the run's Dag version are left alone.
+async fn stop_remaining_tasks(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: &sqlx::postgres::PgRow,
+) -> Result<(), sqlx::Error> {
+    let dag_id: String = row.try_get("dag_id")?;
+    let run_id: String = row.try_get("run_id")?;
+    let task_id: String = row.try_get("task_id")?;
+    let version_id = run_version(tx, row).await?;
+    // An unreadable Dag document must not roll back the failure it arrived with: keep the state
+    // and say why nothing was stopped. Only a database error ends the request.
+    let data = match run_serialized_data(tx, &dag_id, version_id).await {
+        Ok(Some(data)) => data,
+        Ok(None) => return Ok(()),
+        Err(sqlx::Error::Protocol(reason)) => {
+            eprintln!(
+                "airflow-execution: cannot decode the serialized Dag of {dag_id} \
+                 (version {version_id:?}): {reason}; not stopping the run's tasks"
+            );
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+    let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+    // `dag.task_dict.get(ti.task_id)` and `task.is_teardown`.
+    let stoppable: Vec<String> = tasks
+        .tasks()
+        .iter()
+        .filter(|(_, task)| task.get("is_teardown").and_then(Value::as_bool) != Some(true))
+        .map(|(task_id, _)| task_id.clone())
+        .collect();
+
+    // The Log rows the reference adds before `set_state`: one per stopped attempt. Archived
+    // attempts are absent because `fetch_task_instances` eager-loads `TI.dag_run`
+    // (`lazy="joined", innerjoin=True`, `models/taskinstance.py:1274`) whose relationship
+    // filters `working_set is true` (`models/dagrun.py:377-384`): the inner join drops them.
+    sqlx::query(
+        r#"
+        insert into log (dttm, event, task_instance_id, task_id, dag_id, run_id, map_index,
+                         try_number, logical_date, owner, extra)
+        select now(),
+               case when ti.state = 'running' then 'fail task' else 'skip task' end,
+               ti.id, ti.task_id, ti.dag_id, ti.run_id, ti.region_index, ti.try_number,
+               dr.logical_date, null,
+               case when ti.state = 'running'
+                    then 'Forcing task to fail due to dag''s `fail_fast` setting.'
+                    else 'Skipping task due to dag''s `fail_fast` setting.' end
+          from task_instance ti
+          join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
+         where ti.dag_id = $1 and ti.run_id = $2
+           and ti.task_id <> $3
+           and ti.task_id = any($4::text[])
+           and (ti.state is null or ti.state = any($5::text[]))
+           and ti.working_set is not null
+        "#,
+    )
+    .bind(&dag_id)
+    .bind(&run_id)
+    .bind(&task_id)
+    .bind(&stoppable)
+    .bind(UNFINISHED_STATES.as_slice())
+    .execute(&mut **tx)
+    .await?;
+
+    // One statement for the run: `ti.error()` keeps only the state, `ti.set_state(SKIPPED)` also
+    // fills the start/end dates, the duration and clears the retry policy of a retrying attempt.
+    // `updated_at` has an `onupdate` in 3.4.1; one wall-clock value per run serves the dates and
+    // the duration, since the transaction may have waited for the run lock.
+    sqlx::query(
+        r#"
+        with at as materialized (select clock_timestamp() as now)
+        update task_instance ti
+           set state = case when ti.state = 'running' then 'failed'
+                            else 'skipped' end,
+               start_date = case when ti.state = 'running' then ti.start_date
+                                 else coalesce(ti.start_date, at.now) end,
+               end_date = case when ti.state = 'running' then ti.end_date
+                               else coalesce(ti.end_date, at.now) end,
+               duration = case when ti.state = 'running' then ti.duration
+                               else extract(epoch from (coalesce(ti.end_date, at.now)
+                                                        - coalesce(ti.start_date, at.now))) end,
+               retry_reason = case when ti.state = 'up_for_retry' then null
+                                   else ti.retry_reason end,
+               retry_delay_override = case when ti.state = 'up_for_retry' then null
+                                           else ti.retry_delay_override end,
+               retry_at = case when ti.state = 'up_for_retry' then null else ti.retry_at end,
+               updated_at = at.now
+          from at
+         where ti.dag_id = $1 and ti.run_id = $2
+           and ti.task_id <> $3
+           and ti.task_id = any($4::text[])
+           and (ti.state is null or ti.state = any($5::text[]))
+           and ti.working_set is not null
+        "#,
+    )
+    .bind(&dag_id)
+    .bind(&run_id)
+    .bind(&task_id)
+    .bind(&stoppable)
+    .bind(UNFINISHED_STATES.as_slice())
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// `prepare_db_for_next_try`: archive the attempt and insert its successor as `up_for_retry`.
-async fn successor(
+pub async fn successor(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     old_id: uuid::Uuid,
 ) -> Result<String, sqlx::Error> {
@@ -906,7 +1265,7 @@ async fn successor(
                end_date = coalesce(end_date, now()),
                duration = coalesce(duration, case when start_date is not null
                                  then extract(epoch from (now() - start_date)) end),
-               trigger_id = null
+               trigger_id = null, updated_at = now()
          where id = $1
         "#,
     )
@@ -1227,7 +1586,8 @@ async fn acknowledge_server_terminated(
                    set end_date = $2,
                        duration = case when start_date is not null
                                        then extract(epoch from ($2::timestamptz - start_date))
-                                       end
+                                       end,
+                       updated_at = now()
                  where id = $1
                 "#,
             )
@@ -1248,11 +1608,11 @@ async fn acknowledge_server_terminated(
 
 /// `TaskInstance.complete_restart` (`models/taskinstance.py:1806-1841`): archive the cleared
 /// attempt and leave the successor for the scheduler.
-async fn restart_successor(
+pub async fn restart_successor(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     old_id: uuid::Uuid,
     row: &sqlx::postgres::PgRow,
-) -> Result<(), ExecutionError> {
+) -> Result<(), sqlx::Error> {
     let dag_id: String = row.try_get("dag_id")?;
     let run_id: String = row.try_get("run_id")?;
     let task_id: String = row.try_get("task_id")?;
@@ -1273,13 +1633,18 @@ async fn restart_successor(
     .await?;
     let region_index: i32 = row.try_get("region_index")?;
     if restart_is_superseded(region_index, replaced) {
-        // The reference archives the attempt as superseded and then creates the replacement
-        // region's placeholder row (`dag_run.reconcile_legacy_expansions`, `models/dagrun.py:1954`).
-        // Archiving without that row would drop the task from the run silently.
-        return Err(ExecutionError::NotPorted(
-            "restarting a mapped attempt whose generated work was replaced is not ported"
-                .to_string(),
-        ));
+        // The attempt is archived as superseded, then the replacement region's placeholder is
+        // recreated (`dag_run.reconcile_legacy_expansions`, `models/dagrun.py:1954`); the
+        // scheduler expands it again.
+        airflow_dags::supersede_restarting_attempt(
+            tx,
+            &old_id.to_string(),
+            &dag_id,
+            &run_id,
+            Utc::now(),
+        )
+        .await?;
+        return Ok(());
     }
     let successor_id = successor(tx, old_id).await?;
     let try_number: i32 = row.try_get("try_number")?;
@@ -1296,7 +1661,8 @@ async fn restart_successor(
         r#"
         update task_instance
            set state = null, retry_at = null, next_method = null, next_kwargs = null,
-               max_tries = $2, dag_version_id = coalesce($3::uuid, dag_version_id)
+               max_tries = $2, dag_version_id = coalesce($3::uuid, dag_version_id),
+               updated_at = now()
          where id = $1::uuid
         "#,
     )
@@ -1334,14 +1700,13 @@ async fn run_version(
     Ok(created)
 }
 
-/// The task's `retries` from the serialized Dag the run resolves to (`dag.get_task(ti.task_id)`
-/// in `complete_restart`), or None when the task is missing.
-async fn task_retries(
+/// The serialized Dag document of one version (the run's, else the latest), decoded from
+/// `data` or the zlib `data_compressed` payload.
+async fn run_serialized_data(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     dag_id: &str,
-    task_id: &str,
     version_id: Option<uuid::Uuid>,
-) -> Result<Option<i32>, sqlx::Error> {
+) -> Result<Option<Value>, sqlx::Error> {
     let row = sqlx::query(
         r#"
         select data, data_compressed from serialized_dag
@@ -1360,8 +1725,18 @@ async fn task_retries(
     };
     let data: Option<Value> = row.try_get("data")?;
     let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
-    let data =
-        serialized_document(data.as_ref(), compressed.as_deref()).map_err(sqlx::Error::Protocol)?;
+    serialized_document(data.as_ref(), compressed.as_deref()).map_err(sqlx::Error::Protocol)
+}
+
+/// The task's `retries` from the serialized Dag the run resolves to (`dag.get_task(ti.task_id)`
+/// in `complete_restart`), or None when the task is missing.
+async fn task_retries(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    dag_id: &str,
+    task_id: &str,
+    version_id: Option<uuid::Uuid>,
+) -> Result<Option<i32>, sqlx::Error> {
+    let data = run_serialized_data(tx, dag_id, version_id).await?;
     Ok(data
         .as_ref()
         .and_then(|data| task_retries_in(data, task_id)))
@@ -1410,8 +1785,9 @@ pub async fn heartbeat(
             json!({ "reason": "not_found", "message": "Task Instance not found" }),
         )
     })?;
+    // The reference's fast path is an ORM update, so the attempt filter applies to it too.
     let updated = sqlx::query(
-        "update task_instance set last_heartbeat_at = now() where id = $1 and state = 'running' and hostname = $2 and pid = $3",
+        "update task_instance set last_heartbeat_at = now(), updated_at = now() where id = $1 and working_set and state = 'running' and hostname = $2 and pid = $3",
     )
     .bind(ti_id)
     .bind(hostname)
@@ -1439,7 +1815,7 @@ pub async fn heartbeat(
     {
         return Err(ExecutionError::Gone(json!({
             "reason": "not_found",
-            "message": "Task Instance not found in the working set; its attempt has been archived",
+            "message": "Task Instance not found, it may have been moved to the Task Instance History table",
         })));
     }
     let current_hostname: Option<String> = row.try_get("hostname")?;
@@ -1461,12 +1837,55 @@ pub async fn heartbeat(
 }
 
 /// `PUT /execution/task-instances/{id}/rtif`: upsert the rendered fields (`rtif_v2`).
-pub async fn rtif(pool: &PgPool, id: &str, rendered_fields: &Value) -> Result<(), ExecutionError> {
+/// `ti_put_rtif` (`routes/task_instances.py:1346-1378`) and `update_rtif`
+/// (`models/taskinstance.py:2670-2676`): store the rendered fields for a live attempt and keep the
+/// RTIF history of the task bounded.
+pub async fn rtif(
+    pool: &PgPool,
+    id: &str,
+    rendered_fields: &Value,
+    api_version: &str,
+) -> Result<(), ExecutionError> {
     let ti_id = uuid::Uuid::parse_str(id).map_err(|_| {
         ExecutionError::NotFound(
             json!({ "reason": "not_found", "message": "Task Instance not found" }),
         )
     })?;
+    if !rendered_fields.is_object() {
+        return Err(ExecutionError::InvalidPayload(json!([{
+            "type": "dict_type",
+            "loc": ["body"],
+            "msg": "Input should be a valid dictionary",
+            "input": rendered_fields,
+        }])));
+    }
+    let row = sqlx::query("select dag_id, task_id, working_set from task_instance where id = $1")
+        .bind(ti_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else {
+        return Err(ExecutionError::NotFound(
+            json!({ "reason": "not_found", "message": "Task Instance not found" }),
+        ));
+    };
+    if row.try_get::<Option<bool>, _>("working_set")? != Some(true) {
+        // The automatic admission answers 410 for an archived attempt on the current API
+        // versions; the handler's own message is the history one on the older ones.
+        return Err(ExecutionError::Gone(if api_version >= "2026-10-30" {
+            json!({
+                "reason": "not_found",
+                "message": "Task Instance not found in the working set; its attempt has been archived",
+            })
+        } else {
+            json!({
+                "reason": "not_found",
+                "message": "Task Instance not found, it may have been moved to the Task Instance History table",
+            })
+        }));
+    }
+    let dag_id: String = row.try_get("dag_id")?;
+    let task_id: String = row.try_get("task_id")?;
+    let mut tx = pool.begin().await?;
     sqlx::query(
         r#"
         insert into rtif_v2 (id, task_instance_id, rendered_fields, k8s_pod_yaml)
@@ -1477,7 +1896,64 @@ pub async fn rtif(pool: &PgPool, id: &str, rendered_fields: &Value) -> Result<()
     .bind(uuid::Uuid::now_v7())
     .bind(ti_id)
     .bind(rendered_fields)
-    .execute(pool)
+    .execute(&mut *tx)
+    .await?;
+    prune_rtif(&mut tx, &dag_id, &task_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `RenderedTaskInstanceFields.delete_old_records` (`models/renderedtifields.py:294-372`): keep the
+/// RTIF of the `[core] num_dag_runs_to_retain_rendered_fields` most recent runs of the Dag and
+/// clear the next batch past them (older leftovers are `airflow db clean`'s).
+async fn prune_rtif(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    dag_id: &str,
+    task_id: &str,
+) -> Result<(), sqlx::Error> {
+    let num_to_keep: i64 = airflow_config::get("core", "num_dag_runs_to_retain_rendered_fields")
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(30);
+    if num_to_keep <= 0 {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"
+        with recent as (
+            select run_id from dag_run
+             where dag_id = $1
+             order by run_after desc, id desc
+             offset $2 limit $2
+        )
+        delete from rtif_v2
+         where task_instance_id in (
+             -- Every attempt, archived included: the reference's DELETE runs with
+             -- include_all_attempts=True (`renderedtifields.py:378-382`).
+             select ti.id from task_instance ti
+              where ti.dag_id = $1 and ti.task_id = $3
+                and ti.run_id in (select run_id from recent)
+         )
+        "#,
+    )
+    .bind(dag_id)
+    .bind(num_to_keep)
+    .bind(task_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        r#"
+        delete from rtif_v1
+         where dag_id = $1 and task_id = $2
+           and run_id not in (
+               select run_id from dag_run
+                where dag_id = $1 order by run_after desc, id desc limit $3
+           )
+        "#,
+    )
+    .bind(dag_id)
+    .bind(task_id)
+    .bind(num_to_keep)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
@@ -1781,5 +2257,61 @@ mod tests {
             .claims;
         assert_eq!(claims["scope"], "execution");
         assert_eq!(claims["sub"], "id");
+    }
+
+    /// A `DatabaseError` carrying only a SQLSTATE code, for the deadlock classification.
+    #[derive(Debug)]
+    struct FakeDatabaseError(&'static str);
+
+    impl std::fmt::Display for FakeDatabaseError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "fake database error {}", self.0)
+        }
+    }
+
+    impl std::error::Error for FakeDatabaseError {}
+
+    impl sqlx::error::DatabaseError for FakeDatabaseError {
+        fn message(&self) -> &str {
+            "fake database error"
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn only_a_deadlock_is_retried() {
+        let deadlock = sqlx::Error::Database(Box::new(FakeDatabaseError("40P01")));
+        assert!(is_deadlock(&deadlock));
+        let unique_violation = sqlx::Error::Database(Box::new(FakeDatabaseError("23505")));
+        assert!(!is_deadlock(&unique_violation));
+        assert!(!is_deadlock(&sqlx::Error::RowNotFound));
+    }
+
+    #[test]
+    fn only_a_class_22_sqlstate_is_a_client_error() {
+        let too_long = sqlx::Error::Database(Box::new(FakeDatabaseError("22001")));
+        assert!(is_data_error(&too_long));
+        let deadlock = sqlx::Error::Database(Box::new(FakeDatabaseError("40P01")));
+        assert!(!is_data_error(&deadlock));
+        assert!(!is_data_error(&sqlx::Error::RowNotFound));
     }
 }

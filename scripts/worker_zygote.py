@@ -218,6 +218,12 @@ def _fork_child(token, request, wake_r, wake_w, active, forks):
 
 
 def main():
+    # Keep the zygote out of the terminal's foreground group: Ctrl-C (SIGINT to the group) must
+    # reach the Rust worker's warm-shutdown handler, not kill the runtime under running tasks.
+    try:
+        os.setpgid(0, 0)
+    except OSError:
+        pass
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_r, False)
     os.set_blocking(wake_w, False)

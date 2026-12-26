@@ -5,12 +5,14 @@
 //! container's dags folder, logs volume and network; the Rust process owns the queue and slot.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-use airflow_worker::bridge::{Bridge, BridgeConfig};
+use airflow_worker::bridge::{Bridge, BridgeConfig, BridgeError};
+use airflow_worker::broker;
 use airflow_worker::queues::{queues_from_args, resolve_queues};
-use airflow_worker::supervisor::WorkerRuntime;
+use airflow_worker::results::ResultWriter;
+use airflow_worker::supervisor::{TaskRunError, WorkerRuntime};
 
 /// `redis://user:password@host` with the password masked, for logs: the broker URL is a secret
 /// when it carries credentials and the worker prints it at startup.
@@ -34,18 +36,65 @@ fn redact(url: &str) -> String {
     redacted
 }
 
+/// Where the broker URL came from, for an error a user must act on: the service override, the
+/// environment, `airflow.cfg` or the built-in default.
+fn broker_source(override_var: &str) -> String {
+    let set = |name: &str| std::env::var(name).is_ok_and(|value| !value.trim().is_empty());
+    if set(override_var) {
+        return override_var.to_string();
+    }
+    let mut source = "the default";
+    for key in ["broker_url", "broker_url_cmd", "broker_url_secret"] {
+        match airflow_config::source("celery", key) {
+            Some("environment") => return "the environment".to_string(),
+            Some("airflow.cfg") => source = "airflow.cfg [celery] broker_url",
+            _ => {}
+        }
+    }
+    source.to_string()
+}
+
 fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
-    redis::Client::open(url)?.get_connection()
+    airflow_executor::RedisTls::broker_client(url)?.get_connection()
+}
+
+/// `[celery_broker_transport_options] visibility_timeout`, Airflow's 24 h default.
+fn visibility_timeout() -> u64 {
+    airflow_config::get("celery_broker_transport_options", "visibility_timeout")
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| *value >= 0.0)
+        .map(|value| value as u64)
+        .unwrap_or(broker::DEFAULT_VISIBILITY_TIMEOUT_SECS)
+}
+
+/// Celery's signal table (`celery/apps/worker.py`): the first SIGTERM/SIGINT is a warm shutdown
+/// (finish running tasks); a second one, or SIGQUIT, is the cold shutdown that kills them.
+#[derive(Debug, PartialEq, Eq)]
+enum ShutdownAction {
+    Warm,
+    Cold,
+}
+
+fn shutdown_action(first: bool, signal: i32) -> ShutdownAction {
+    if first && matches!(signal, libc::SIGTERM | libc::SIGINT) {
+        ShutdownAction::Warm
+    } else {
+        ShutdownAction::Cold
+    }
 }
 
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
 /// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
+/// Every popped message is tracked in kombu's unacked hash until it is acked, so a crash or a
+/// failed start restores instead of losing it.
 fn consume(
     url: &str,
     queues: &[String],
     slot: usize,
     config: BridgeConfig,
     runtime: Arc<WorkerRuntime>,
+    visibility_timeout: u64,
+    results: Option<ResultWriter>,
 ) {
     println!(
         "airflow-worker: slot {slot} consuming {} from {}",
@@ -56,6 +105,7 @@ fn consume(
     // so a busy queue cannot starve the others. Each slot keeps its own order.
     let mut order = queues.to_vec();
     let mut bridge = Bridge::new(slot, config);
+    let mut pops: u64 = 0;
     // A broker restart must not kill the slot (and, with every slot dead, the process): reconnect
     // and keep consuming instead of panicking out of the thread.
     loop {
@@ -65,7 +115,11 @@ fn consume(
         let mut connection = match connection(url) {
             Ok(connection) => connection,
             Err(err) => {
-                eprintln!("airflow-worker: slot {slot} cannot reach the broker: {err}");
+                eprintln!(
+                    "airflow-worker: slot {slot} cannot reach the broker {} (from {}): {err}",
+                    redact(url),
+                    broker_source("RUST_WORKER_REDIS_URL")
+                );
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
@@ -74,29 +128,59 @@ fn consume(
             if runtime.is_shutting_down() {
                 return;
             }
-            let mut command = redis::cmd("BRPOP");
-            for queue in &order {
-                command.arg(queue);
+            // Kombu restores expired unacked messages on every tenth poll loop.
+            pops += 1;
+            if pops % 10 == 1
+                && let Err(err) = broker::restore_visible(&mut connection, visibility_timeout)
+            {
+                eprintln!("airflow-worker: slot {slot} cannot restore unacked messages: {err}");
             }
-            let popped: Option<(String, String)> = match command.arg(1).query(&mut connection) {
-                Ok(popped) => popped,
+            let delivery = match broker::pop(&mut connection, &order) {
+                Ok(Some(delivery)) => delivery,
+                Ok(None) => continue,
                 Err(err) => {
                     eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
                     break;
                 }
             };
-            let Some((queue, raw)) = popped else {
-                continue;
-            };
-            rotate_to_end(&mut order, &queue);
+            rotate_to_end(&mut order, &delivery.queue);
             if runtime.is_shutting_down() {
-                let _ = redis::cmd("RPUSH")
-                    .arg(&queue)
-                    .arg(&raw)
-                    .query::<i64>(&mut connection);
+                requeue(url, &mut connection, &delivery, None, slot);
                 return;
             }
-            handle_frame(&mut bridge, &runtime, &raw);
+            match handle_frame(&mut bridge, &runtime, &delivery, results.as_ref()) {
+                DeliveryOutcome::Ack(reason) => {
+                    if let Some(reason) = reason {
+                        eprintln!("airflow-worker: slot {slot} discarding the delivery: {reason}");
+                    }
+                    ack(url, &mut connection, &delivery, slot);
+                }
+                DeliveryOutcome::Requeue(reason) => {
+                    if delivery.requeues >= broker::MAX_REQUEUES {
+                        // Celery acks a task that failed `acks_on_failure` times; the failure row
+                        // lets the scheduler retry or fail the TI without waiting for its timeout.
+                        eprintln!(
+                            "airflow-worker: slot {slot} giving up after {} requeues: {reason}",
+                            delivery.requeues
+                        );
+                        if let Some(results) = &results {
+                            results.failure(delivery.task_id.as_deref(), &reason);
+                        }
+                        ack(url, &mut connection, &delivery, slot);
+                    } else {
+                        eprintln!("airflow-worker: slot {slot} requeueing the delivery: {reason}");
+                        requeue(
+                            url,
+                            &mut connection,
+                            &delivery,
+                            Some(delivery.requeues + 1),
+                            slot,
+                        );
+                        // Do not hot-loop a message that fails before it can start.
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            }
             if runtime.is_shutting_down() {
                 return;
             }
@@ -114,77 +198,224 @@ fn rotate_to_end(order: &mut Vec<String>, popped: &str) {
     }
 }
 
-fn handle_frame(bridge: &mut Bridge, runtime: &WorkerRuntime, raw: &str) {
-    let slot = bridge.slot();
-    let envelope: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(envelope) => envelope,
-        Err(err) => {
-            eprintln!("airflow-worker: dropping a non-JSON frame: {err}");
-            return;
+/// What settling a delivery does with kombu's unacked entry.
+enum Settle {
+    /// The attempt ended, or the server already owns it: drop the entry.
+    Ack,
+    /// Put the message back on its queue; `Some` writes the requeue counter into the headers.
+    Restore(Option<u32>),
+}
+
+/// Settle a delivery on a connection that may have been idle for the whole task: reconnect and
+/// retry a few times instead of leaving the message unacked for the visibility timeout.
+fn settle(
+    url: &str,
+    con: &mut redis::Connection,
+    delivery: &broker::Delivery,
+    action: Settle,
+) -> Result<(), redis::RedisError> {
+    let mut last = None;
+    for _ in 0..3 {
+        let result = match action {
+            Settle::Ack => broker::ack(con, delivery),
+            Settle::Restore(requeues) => broker::restore_by_tag(con, &delivery.tag, true, requeues),
+        };
+        match result {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last = Some(err);
+                match connection(url) {
+                    Ok(fresh) => *con = fresh,
+                    Err(_) => std::thread::sleep(Duration::from_secs(1)),
+                }
+            }
         }
+    }
+    Err(last.expect("a failed attempt leaves an error"))
+}
+
+fn ack(url: &str, con: &mut redis::Connection, delivery: &broker::Delivery, slot: usize) {
+    if let Err(err) = settle(url, con, delivery, Settle::Ack) {
+        eprintln!("airflow-worker: slot {slot} cannot ack the delivery: {err}");
+    }
+}
+
+fn requeue(
+    url: &str,
+    con: &mut redis::Connection,
+    delivery: &broker::Delivery,
+    requeues: Option<u32>,
+    slot: usize,
+) {
+    if let Err(err) = settle(url, con, delivery, Settle::Restore(requeues)) {
+        eprintln!("airflow-worker: slot {slot} cannot requeue the delivery: {err}");
+    }
+}
+
+/// What the slot does with the broker message once a workload attempt is over.
+enum DeliveryOutcome {
+    /// The attempt ended, or the server already owns it (`Ignore`): remove the unacked entry.
+    Ack(Option<String>),
+    /// The attempt never started: put the message back for another slot or worker.
+    Requeue(String),
+}
+
+/// An attempt that ended before it could start: record the failure when the Celery task id
+/// (the TI's external executor id) is known, then drop the delivery.
+fn reject(
+    results: Option<&ResultWriter>,
+    task_id: Option<&str>,
+    reason: String,
+) -> DeliveryOutcome {
+    if let Some(results) = results {
+        results.failure(task_id, &reason);
+    }
+    DeliveryOutcome::Ack(Some(reason))
+}
+
+fn handle_frame(
+    bridge: &mut Bridge,
+    runtime: &WorkerRuntime,
+    delivery: &broker::Delivery,
+    results: Option<&ResultWriter>,
+) -> DeliveryOutcome {
+    let slot = bridge.slot();
+    let task_id = delivery.task_id.as_deref();
+    let envelope: serde_json::Value = match serde_json::from_str(&delivery.raw) {
+        Ok(envelope) => envelope,
+        Err(err) => return reject(results, task_id, format!("non-JSON frame: {err}")),
     };
     let workload = match airflow_worker::decode_envelope(&envelope) {
         Ok(workload) => workload,
-        Err(err) => {
-            eprintln!("airflow-worker: dropping a frame: {err}");
-            return;
-        }
+        Err(err) => return reject(results, task_id, format!("undecodable frame: {err}")),
     };
     let ti = workload.ti.clone();
     println!(
         "airflow-worker: slot {slot} running {}.{} try={}",
         ti.dag_id, ti.task_id, ti.try_number
     );
-    let outcome = if runtime.legacy_bridge_required() {
+    if runtime.legacy_bridge_required() {
         let payload = match serde_json::to_string(&workload) {
             Ok(payload) => payload,
             Err(err) => {
-                eprintln!("airflow-worker: cannot serialise the workload: {err}");
-                return;
+                return reject(
+                    results,
+                    task_id,
+                    format!("cannot serialise the workload: {err}"),
+                );
             }
         };
-        bridge.run(&payload)
-    } else {
-        let payload = match airflow_worker::port::decode_payload(&envelope) {
-            Ok(payload) => payload,
-            Err(err) => {
-                eprintln!("airflow-worker: cannot read the workload payload: {err}");
-                return;
+        return match bridge.run(&payload) {
+            Ok(exit_code) => {
+                if let Some(results) = results {
+                    results.success(task_id);
+                }
+                println!(
+                    "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
+                    ti.dag_id, ti.task_id
+                );
+                DeliveryOutcome::Ack(None)
             }
-        };
-        let value: serde_json::Value = match serde_json::from_str(&payload) {
-            Ok(value) => value,
-            Err(err) => {
-                eprintln!("airflow-worker: cannot parse the workload payload: {err}");
-                return;
+            // The workload itself was rejected: the attempt is over, like a Celery failure.
+            Err(BridgeError::Workload(message)) => {
+                let reason = format!(
+                    "{}.{} bridge rejected the workload: {message}",
+                    ti.dag_id, ti.task_id
+                );
+                if let Some(results) = results {
+                    results.failure(task_id, &reason);
+                }
+                DeliveryOutcome::Ack(Some(reason))
             }
+            // The bridge died before it could run the workload: the message can run again.
+            Err(err) => DeliveryOutcome::Requeue(format!(
+                "{}.{} bridge error: {err}",
+                ti.dag_id, ti.task_id
+            )),
         };
-        runtime
-            .run_task(&value)
-            .map_err(airflow_worker::bridge::BridgeError::Workload)
+    }
+    let payload = match airflow_worker::port::decode_payload(&envelope) {
+        Ok(payload) => payload,
+        Err(err) => {
+            return reject(
+                results,
+                task_id,
+                format!("cannot read the workload payload: {err}"),
+            );
+        }
     };
-    match outcome {
-        Ok(exit_code) => println!(
-            "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
-            ti.dag_id, ti.task_id
-        ),
-        Err(err) => eprintln!(
-            "airflow-worker: slot {slot} {}.{} bridge error: {err}",
-            ti.dag_id, ti.task_id
-        ),
+    let value: serde_json::Value = match serde_json::from_str(&payload) {
+        Ok(value) => value,
+        Err(err) => {
+            return reject(
+                results,
+                task_id,
+                format!("cannot parse the workload payload: {err}"),
+            );
+        }
+    };
+    let mut on_started = |pid: u32| {
+        if let Some(results) = results {
+            results.started(task_id, pid);
+        }
+    };
+    match runtime.run_task(&value, &mut on_started) {
+        Ok(exit_code) => {
+            // `/state` already ran inside the supervisor: the terminal row comes before the ack.
+            if let Some(results) = results {
+                results.success(task_id);
+            }
+            println!(
+                "airflow-worker: slot {slot} {}.{} exited exit_code={exit_code}",
+                ti.dag_id, ti.task_id
+            );
+            DeliveryOutcome::Ack(None)
+        }
+        Err(TaskRunError::Ignore(message)) => {
+            DeliveryOutcome::Ack(Some(format!("{}.{}: {message}", ti.dag_id, ti.task_id)))
+        }
+        Err(TaskRunError::Ack(message)) => {
+            let reason = format!("{}.{}: {message}", ti.dag_id, ti.task_id);
+            if let Some(results) = results {
+                results.failure(task_id, &reason);
+            }
+            DeliveryOutcome::Ack(Some(reason))
+        }
+        Err(TaskRunError::Requeue(message)) => {
+            DeliveryOutcome::Requeue(format!("{}.{}: {message}", ti.dag_id, ti.task_id))
+        }
     }
 }
 
 fn main() {
-    let url = std::env::var("RUST_WORKER_REDIS_URL")
-        .unwrap_or_else(|_| "redis://localhost:16379/0".to_string());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if airflow_worker::local::is_local(&args) {
+        std::process::exit(airflow_worker::local::run_local(&args));
+    }
+    if let Err(err) = airflow_executor::RedisTls::install() {
+        eprintln!("airflow-worker: {err}");
+        std::process::exit(2);
+    }
+    airflow_executor::keys::set_prefix(
+        &airflow_config::get("celery_broker_transport_options", "global_keyprefix")
+            .unwrap_or_default(),
+    );
+    let url = match airflow_config::celery_broker_url(
+        "RUST_WORKER_REDIS_URL",
+        "redis://localhost:16379/0",
+    ) {
+        Ok(url) => url,
+        Err(err) => {
+            eprintln!("airflow-worker: {err}");
+            std::process::exit(2);
+        }
+    };
     let node = std::env::var("RUST_WORKER_NODENAME").unwrap_or_else(|_| {
-        format!(
-            "celery@{}",
-            std::env::var("HOSTNAME")
-                .or_else(|_| std::env::var("HOST"))
-                .unwrap_or_else(|_| "localhost".to_string())
-        )
+        let hostname = airflow_config::hostname::get_hostname().unwrap_or_else(|error| {
+            eprintln!("airflow-worker: {error}");
+            std::process::exit(1);
+        });
+        format!("celery@{hostname}")
     });
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         match airflow_worker::pidbox::check(&url, &node, Duration::from_secs(1)) {
@@ -223,7 +454,7 @@ fn main() {
             None
         }
     };
-    airflow_worker::pidbox::spawn(&url, node);
+    airflow_worker::pidbox::spawn(&url, node.clone());
     println!(
         "airflow-worker: {concurrency} slot(s) on {}",
         queues.join(",")
@@ -241,50 +472,86 @@ fn main() {
         None => println!("airflow-worker: native Rust task supervisor selected"),
     }
     let shutdown_signal = Arc::new(AtomicI32::new(0));
-    let shutdown_done = Arc::new(AtomicBool::new(false));
+    let cold_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if let Some(pipe) = signal_pipe {
         let runtime = Arc::clone(&runtime);
         let shutdown_signal = Arc::clone(&shutdown_signal);
-        let shutdown_done = Arc::clone(&shutdown_done);
+        let cold_started = Arc::clone(&cold_started);
         std::thread::spawn(move || {
             use std::io::Read as _;
             let mut file = std::fs::File::from(pipe);
             let mut byte = [0u8; 1];
-            if file.read_exact(&mut byte).is_ok() {
+            while file.read_exact(&mut byte).is_ok() {
                 let signal = i32::from(byte[0]);
-                shutdown_signal.store(signal, Ordering::Release);
-                eprintln!("airflow-worker: received signal {signal}; shutting down");
-                runtime.shutdown();
-                shutdown_done.store(true, Ordering::Release);
-                std::process::exit(128 + signal);
+                let first = shutdown_signal
+                    .compare_exchange(0, signal, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok();
+                match shutdown_action(first, signal) {
+                    ShutdownAction::Warm => {
+                        eprintln!(
+                            "airflow-worker: received signal {signal}; warm shutdown, waiting for running tasks (send it again or SIGQUIT to stop them)"
+                        );
+                        runtime.begin_shutdown();
+                    }
+                    ShutdownAction::Cold => {
+                        eprintln!("airflow-worker: received signal {signal}; cold shutdown");
+                        cold_started.store(true, Ordering::Release);
+                        runtime.shutdown();
+                        std::process::exit(128 + signal);
+                    }
+                }
             }
         });
     }
+    let visibility_timeout = visibility_timeout();
+    let results = ResultWriter::from_config(&node);
     let mut slots = Vec::with_capacity(concurrency);
     for slot in 0..concurrency {
         let url = url.clone();
         let queues = queues.clone();
         let config = bridge_config.clone();
         let runtime = Arc::clone(&runtime);
+        let results = results.clone();
         slots.push(std::thread::spawn(move || {
-            consume(&url, &queues, slot, config, runtime)
+            consume(
+                &url,
+                &queues,
+                slot,
+                config,
+                runtime,
+                visibility_timeout,
+                results,
+            )
         }));
     }
     for slot in slots {
         let _ = slot.join();
     }
-    if runtime.is_shutting_down() {
-        while !shutdown_done.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(10));
+    if cold_started.load(Ordering::Acquire) {
+        // The signal thread owns the exit status of a cold shutdown (128+signal): the killed
+        // slots return early, and main must not race it with an EX_OK exit.
+        loop {
+            std::thread::park();
         }
-        let signal = shutdown_signal.load(Ordering::Acquire);
-        std::process::exit(128 + signal);
     }
+    // Only a shutdown signal makes every slot return. A warm shutdown has drained them, so the
+    // idle zygotes can stop now and the worker leaves like Celery (EX_OK).
+    runtime.shutdown();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{connection, redact, rotate_to_end};
+    use super::{connection, redact, rotate_to_end, settle};
+
+    #[test]
+    fn shutdown_signals_follow_celerys_warm_then_cold_table() {
+        use super::{ShutdownAction, shutdown_action};
+        assert_eq!(shutdown_action(true, libc::SIGTERM), ShutdownAction::Warm);
+        assert_eq!(shutdown_action(true, libc::SIGINT), ShutdownAction::Warm);
+        assert_eq!(shutdown_action(true, libc::SIGQUIT), ShutdownAction::Cold);
+        assert_eq!(shutdown_action(false, libc::SIGTERM), ShutdownAction::Cold);
+        assert_eq!(shutdown_action(false, libc::SIGQUIT), ShutdownAction::Cold);
+    }
 
     /// The queue just served goes to the end so a busy queue cannot starve the others.
     #[test]
@@ -320,5 +587,37 @@ mod tests {
     #[test]
     fn an_unreachable_broker_is_an_error() {
         assert!(connection("redis://127.0.0.1:1/0").is_err());
+    }
+
+    /// The shutdown path restores a popped delivery without a requeue counter: it must go back on
+    /// its queue exactly once, not be acked away.
+    #[test]
+    #[ignore = "needs a scratch Redis on 16390"]
+    fn a_restore_without_a_counter_puts_the_message_back() {
+        use airflow_worker::broker::{self, Delivery, UNACKED_KEY};
+        const URL: &str = "redis://localhost:16390/4";
+        let mut con = connection(URL).expect("connection");
+        redis::cmd("FLUSHDB").exec(&mut con).expect("flush");
+        let message = serde_json::json!({
+            "body": "e30=",
+            "properties": {
+                "delivery_tag": "shutdown-tag",
+                "delivery_info": {"exchange": "", "routing_key": "default"},
+            },
+            "headers": {},
+        });
+        let delivery = Delivery::from_message("default", message.to_string());
+        broker::track(&mut con, &delivery).expect("track");
+        settle(URL, &mut con, &delivery, super::Settle::Restore(None)).expect("restore");
+        let queued: i64 = redis::cmd("LLEN")
+            .arg("default")
+            .query(&mut con)
+            .expect("llen");
+        assert_eq!(queued, 1, "the message is back on its queue once");
+        let unacked: i64 = redis::cmd("HLEN")
+            .arg(UNACKED_KEY)
+            .query(&mut con)
+            .expect("hlen");
+        assert_eq!(unacked, 0, "the unacked entry is gone");
     }
 }

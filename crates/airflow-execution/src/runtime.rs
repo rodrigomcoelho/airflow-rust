@@ -65,12 +65,33 @@ fn parse_ti_id(id: &str) -> Result<uuid::Uuid, ExecutionError> {
 
 /// `_require_live_attempt` (`security.py:281-303`): a mutation from an archived attempt is 410, a
 /// mutation from an id nobody ever issued is 404. Both carry the not_found reason pair.
-async fn live_attempt(pool: &PgPool, ti_id: uuid::Uuid) -> Result<(), ExecutionError> {
+///
+/// `allow_callback` is the reference's `"task_instance_id" not in path_params`: a callback child
+/// exchanges its callback token for an execution token whose subject is the `callback` row id, so
+/// routes without a task instance in the path accept it.
+pub(crate) async fn live_attempt(
+    pool: &PgPool,
+    subject: &str,
+    allow_callback: bool,
+) -> Result<(), ExecutionError> {
+    let Ok(id) = uuid::Uuid::parse_str(subject) else {
+        return Err(ti_not_found());
+    };
     let row = sqlx::query("select working_set from task_instance where id = $1")
-        .bind(ti_id)
+        .bind(id)
         .fetch_optional(pool)
         .await?;
     let Some(row) = row else {
+        if allow_callback {
+            let callback: bool =
+                sqlx::query_scalar("select exists(select 1 from callback where id = $1)")
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await?;
+            if callback {
+                return Ok(());
+            }
+        }
         return Err(ti_not_found());
     };
     match row.try_get::<Option<bool>, _>("working_set")? {
@@ -88,7 +109,6 @@ pub async fn skip_downstream(
     payload: &SkipDownstreamPayload,
 ) -> Result<(), ExecutionError> {
     let ti_id = parse_ti_id(id)?;
-    live_attempt(pool, ti_id).await?;
     let row = sqlx::query(
         "select dag_id, run_id, task_id, dag_version_id, region_id, region_index \
          from task_instance where id = $1 and working_set is true",
@@ -184,13 +204,14 @@ pub async fn rendered_map_index(
         ));
     }
     let ti_id = parse_ti_id(id)?;
-    live_attempt(pool, ti_id).await?;
-    let updated = sqlx::query("update task_instance set rendered_map_index = $2 where id = $1")
-        .bind(ti_id)
-        .bind(index)
-        .execute(pool)
-        .await?
-        .rows_affected();
+    let updated = sqlx::query(
+        "update task_instance set rendered_map_index = $2, updated_at = now() where id = $1",
+    )
+    .bind(ti_id)
+    .bind(index)
+    .execute(pool)
+    .await?
+    .rows_affected();
     if updated == 0 {
         // The handler's own 404 uses the detail as a bare string (`routes/task_instances.py:1428-1432`).
         return Err(ExecutionError::NotFound(json!("Task Instance not found")));
@@ -262,7 +283,10 @@ pub async fn dag_run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Value,
                dr.run_after, dr.start_date as dr_start_date, dr.end_date as dr_end_date,
                dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
                dr.triggering_user_name, dr.partition_key, dr.partition_date,
-               (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note
+               (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
+               (select bt.team_name from dag d
+                  left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
+                 where d.dag_id = dr.dag_id) as team_name
           from dag_run dr
          where dr.dag_id = $1 and dr.run_id = $2
         "#,
@@ -323,7 +347,10 @@ pub async fn previous_dag_run(
                dr.run_after, dr.start_date as dr_start_date, dr.end_date as dr_end_date,
                dr.clear_number, dr.run_type, dr.state as run_state, dr.conf,
                dr.triggering_user_name, dr.partition_key, dr.partition_date,
-               (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note
+               (select n.content from dag_run_note n where n.dag_run_id = dr.id) as note,
+               (select bt.team_name from dag d
+                  left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
+                 where d.dag_id = dr.dag_id) as team_name
           from dag_run dr
          where dr.dag_id = $1 and dr.logical_date < $2
            and ($3::text is null or dr.state = $3)

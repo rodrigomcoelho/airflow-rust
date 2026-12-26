@@ -1,11 +1,11 @@
 //! The `dag`/`import_error`/staleness writes the manager owns besides the per-document writes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use airflow_dagrow::NextRun;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 /// `DagModelOperation.deactivate_deleted_dags` (`manager.py:1054-1079`): a file that no longer
 /// exists marks its DAGs stale instead of deleting them.
@@ -104,87 +104,143 @@ fn file_finished_time(
 
 /// `_update_import_errors` (`collection.py:386-478`): clear errors of every parsed definition
 /// that has no error, upsert each error keyed by its own bundle-relative filename and flag the
-/// matching DAGs.
+/// matching DAGs. Batched for one file inside its transaction: one delete, one insert, one flag.
 pub async fn import_errors(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     bundle_name: &str,
     files_parsed: &[String],
     errors: &[(String, String)],
 ) -> sqlx::Result<()> {
-    let error_keys: HashSet<&str> = errors
-        .iter()
-        .map(|(filename, _)| filename.as_str())
-        .collect();
-    let clear: Vec<&String> = files_parsed
-        .iter()
-        .filter(|filename| !error_keys.contains(filename.as_str()))
-        .collect();
-    if !clear.is_empty() {
-        let names: Vec<&str> = clear.into_iter().map(String::as_str).collect();
+    let mut cleared: Vec<&str> = files_parsed.iter().map(String::as_str).collect();
+    cleared.extend(errors.iter().map(|(filename, _)| filename.as_str()));
+    if !cleared.is_empty() {
         sqlx::query("delete from import_error where bundle_name = $1 and filename = any($2)")
             .bind(bundle_name)
-            .bind(&names)
-            .execute(pool)
+            .bind(&cleared)
+            .execute(&mut **tx)
             .await?;
     }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    // A filename can only have one row: keep the last traceback, like the reference dict.
+    let mut last: HashMap<&str, &str> = HashMap::new();
     for (filename, stacktrace) in errors {
-        sqlx::query("delete from import_error where bundle_name = $1 and filename = $2")
-            .bind(bundle_name)
-            .bind(filename)
-            .execute(pool)
-            .await?;
-        sqlx::query(
-            r#"
-            insert into import_error (timestamp, filename, source_reference, bundle_name, stacktrace)
-            values (now(), $1, $2, $3, $4)
-            "#,
-        )
-        .bind(filename)
-        .bind(filename)
-        .bind(bundle_name)
-        .bind(stacktrace)
-        .execute(pool)
-        .await?;
-        sqlx::query(
-            "update dag set has_import_errors = true, is_stale = true \
-             where bundle_name = $1 and relative_fileloc = $2",
-        )
-        .bind(bundle_name)
-        .bind(filename)
-        .execute(pool)
-        .await?;
+        last.insert(filename.as_str(), stacktrace.as_str());
     }
-    Ok(())
-}
-
-/// `collection.py:833-835`: the columns `calculate_dagrun_date_fields` writes.
-pub async fn upsert_next_run(pool: &PgPool, dag_id: &str, next: &NextRun) -> sqlx::Result<()> {
+    let filenames: Vec<&str> = last.keys().copied().collect();
+    let stacktraces: Vec<&str> = last.values().copied().collect();
     sqlx::query(
         r#"
-        update dag
-           set next_dagrun = $2, next_dagrun_data_interval_start = $3,
-               next_dagrun_data_interval_end = $4, next_dagrun_create_after = $5,
-               next_dagrun_partition_key = $6, next_dagrun_partition_date = $7
-         where dag_id = $1
+        insert into import_error (timestamp, filename, source_reference, bundle_name, stacktrace)
+        select now(), v.filename, v.filename, $1, v.stacktrace
+          from unnest($2::text[], $3::text[]) as v(filename, stacktrace)
         "#,
     )
-    .bind(dag_id)
-    .bind(next.logical_date)
-    .bind(next.data_interval_start)
-    .bind(next.data_interval_end)
-    .bind(next.create_after)
-    .bind(&next.partition_key)
-    .bind(next.partition_date)
-    .execute(pool)
+    .bind(bundle_name)
+    .bind(&filenames)
+    .bind(&stacktraces)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "update dag set has_import_errors = true, is_stale = true \
+         where bundle_name = $1 and relative_fileloc = any($2)",
+    )
+    .bind(bundle_name)
+    .bind(&filenames)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
 
-/// `_RunInfo.calculate` (`collection.py:130-206`) for one dag: the latest automated run, as the
-/// native/child timetable computation expects it. Partitioned timetables pick the latest
+/// `collection.py:833-835`: the columns `calculate_dagrun_date_fields` writes, for every Dag of
+/// one batch in a single statement.
+pub async fn upsert_next_runs(pool: &PgPool, rows: &[(String, NextRun)]) -> sqlx::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // The scheduler updates `dag` rows too: lock them in one order (dag_id) so the two can
+    // never deadlock on a batch.
+    let mut rows: Vec<&(String, NextRun)> = rows.iter().collect();
+    rows.sort_by(|left, right| left.0.cmp(&right.0));
+    rows.dedup_by(|left, right| left.0 == right.0);
+    let dag_ids: Vec<String> = rows.iter().map(|(dag_id, _)| dag_id.clone()).collect();
+    let next: Vec<&NextRun> = rows.iter().map(|(_, next)| next).collect();
+    let mut tx = pool.begin().await?;
+    sqlx::query("select dag_id from dag where dag_id = any($1) order by dag_id for update")
+        .bind(&dag_ids)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        r#"
+        update dag d
+           set next_dagrun = v.next_dagrun,
+               next_dagrun_data_interval_start = v.next_dagrun_data_interval_start,
+               next_dagrun_data_interval_end = v.next_dagrun_data_interval_end,
+               next_dagrun_create_after = v.next_dagrun_create_after,
+               next_dagrun_partition_key = v.next_dagrun_partition_key,
+               next_dagrun_partition_date = v.next_dagrun_partition_date
+          from unnest(
+                 $1::text[], $2::timestamptz[], $3::timestamptz[], $4::timestamptz[],
+                 $5::timestamptz[], $6::text[], $7::timestamptz[]
+               ) as v(
+                 dag_id, next_dagrun, next_dagrun_data_interval_start,
+                 next_dagrun_data_interval_end, next_dagrun_create_after,
+                 next_dagrun_partition_key, next_dagrun_partition_date
+               )
+         where d.dag_id = v.dag_id
+        "#,
+    )
+    .bind(&dag_ids)
+    .bind(
+        next.iter()
+            .map(|next| next.logical_date)
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.data_interval_start)
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.data_interval_end)
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.create_after)
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.partition_key.clone())
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        next.iter()
+            .map(|next| next.partition_date)
+            .collect::<Vec<_>>(),
+    )
+    // Same connection as the locks above: a second connection would wait on them forever.
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `_RunInfo.calculate` (`collection.py:130-206`) for the given Dags: the latest automated run, as
+/// the native/child timetable computation expects it. Partitioned timetables pick the latest
 /// `partition_key is not null` run ordered by `partition_date`/`run_after`; non-schedulable
-/// Null timetables have no reference run.
-pub async fn next_run_rows(pool: &PgPool) -> sqlx::Result<Vec<(String, Option<Value>)>> {
+/// Null timetables have no reference run. Read per file, when it is written, so a run the
+/// scheduler created meanwhile is never missed.
+pub async fn next_run_rows(
+    pool: &PgPool,
+    dag_ids: &[String],
+) -> sqlx::Result<Vec<(String, Option<Value>)>> {
+    if dag_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows = sqlx::query(
         r#"
         select d.dag_id,
@@ -215,9 +271,11 @@ pub async fn next_run_rows(pool: &PgPool) -> sqlx::Result<Vec<(String, Option<Va
                     limit 1)
                end as reference_run
           from dag d
+         where d.dag_id = any($1)
          order by d.dag_id
         "#,
     )
+    .bind(dag_ids)
     .fetch_all(pool)
     .await?;
     use sqlx::Row;
@@ -241,37 +299,69 @@ pub const WARNING_TYPES: [&str; 4] = [
     "task group cycle",
 ];
 
-/// `_update_dag_warnings` (`collection.py:351-384`): set-diff on `(dag_id, warning_type)` — the
-/// message of an existing type is refreshed, the others are dropped.
+/// `_update_dag_warnings`: replace the managed warnings of every Dag of one file, batched into
+/// one delete and one insert inside the file's transaction.
 pub async fn replace_warnings(
-    pool: &PgPool,
-    dag_id: &str,
-    warnings: &[(String, String)],
+    tx: &mut Transaction<'_, Postgres>,
+    rows: &[(String, Vec<(String, String)>)],
 ) -> sqlx::Result<()> {
-    let types: Vec<&str> = warnings.iter().map(|(kind, _)| kind.as_str()).collect();
-    sqlx::query(
-        "delete from dag_warning where dag_id = $1 and warning_type = any($2) and not (warning_type = any($3))",
-    )
-    .bind(dag_id)
-    .bind(&WARNING_TYPES[..])
-    .bind(&types)
-    .execute(pool)
-    .await?;
-    for (kind, message) in warnings {
-        sqlx::query(
-            r#"
-            insert into dag_warning (dag_id, warning_type, message, timestamp)
-            values ($1, $2, $3, now())
-            on conflict (dag_id, warning_type) do update
-               set message = excluded.message, timestamp = excluded.timestamp
-            "#,
-        )
-        .bind(dag_id)
-        .bind(kind)
-        .bind(message)
-        .execute(pool)
-        .await?;
+    if rows.is_empty() {
+        return Ok(());
     }
+    let dag_ids: Vec<&str> = rows.iter().map(|(dag_id, _)| dag_id.as_str()).collect();
+    // (dag_id, warning_type) is the primary key: the same pair can come twice (two warnings of
+    // one type for a Dag, or the same dag_id twice in one file), and the upsert would fail with
+    // "cannot affect row a second time". The last message wins, like `session.merge`.
+    let mut kept: Vec<(&str, &str, &str)> = Vec::new();
+    let mut position: HashMap<(&str, &str), usize> = HashMap::new();
+    for (dag_id, warnings) in rows {
+        for (kind, message) in warnings {
+            let key = (dag_id.as_str(), kind.as_str());
+            match position.get(&key) {
+                Some(index) => kept[*index] = (dag_id, kind, message),
+                None => {
+                    position.insert(key, kept.len());
+                    kept.push((dag_id, kind, message));
+                }
+            }
+        }
+    }
+    let kept_dags: Vec<&str> = kept.iter().map(|(dag_id, _, _)| *dag_id).collect();
+    let kept_types: Vec<&str> = kept.iter().map(|(_, kind, _)| *kind).collect();
+    let messages: Vec<&str> = kept.iter().map(|(_, _, message)| *message).collect();
+    sqlx::query(
+        r#"
+        delete from dag_warning w
+         where w.dag_id = any($1)
+           and w.warning_type = any($2)
+           and not exists (
+             select 1 from unnest($3::text[], $4::text[]) as keep(dag_id, warning_type)
+              where keep.dag_id = w.dag_id and keep.warning_type = w.warning_type)
+        "#,
+    )
+    .bind(&dag_ids)
+    .bind(&WARNING_TYPES[..])
+    .bind(&kept_dags)
+    .bind(&kept_types)
+    .execute(&mut **tx)
+    .await?;
+    if kept_dags.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"
+        insert into dag_warning (dag_id, warning_type, message, timestamp)
+        select v.dag_id, v.warning_type, v.message, now()
+          from unnest($1::text[], $2::text[], $3::text[]) as v(dag_id, warning_type, message)
+        on conflict (dag_id, warning_type) do update
+           set message = excluded.message, timestamp = excluded.timestamp
+        "#,
+    )
+    .bind(&kept_dags)
+    .bind(&kept_types)
+    .bind(&messages)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -405,13 +495,17 @@ mod tests {
         .await
         .expect("fixture");
 
+        let mut tx = pool.begin().await.expect("transaction");
         replace_warnings(
-            &pool,
-            "d1",
-            &[("non-existent pool".to_string(), "new warning".to_string())],
+            &mut tx,
+            &[(
+                "d1".to_string(),
+                vec![("non-existent pool".to_string(), "new warning".to_string())],
+            )],
         )
         .await
         .expect("replace warnings");
+        tx.commit().await.expect("commit");
 
         let types: Vec<String> = sqlx::query_scalar(
             "select warning_type from dag_warning where dag_id = 'd1' order by 1",

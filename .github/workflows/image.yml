@@ -38,7 +38,11 @@ jobs:
   meta:
     name: Resolve tags and labels
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      light: ${{ steps.light.outputs.light }}
       push: ${{ steps.meta.outputs.push }}
       tags: ${{ steps.meta.outputs.tags }}
       version: ${{ steps.meta.outputs.version }}
@@ -50,6 +54,15 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 2
+
+      # Documentation and harness scripts are not in the image: no build and no image test.
+      - name: Detect a light change
+        id: light
+        # A release build may check out an older tag, which does not have this action.
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/light-change
+        with:
+          workflow: image.yml
 
       # The UI parity paths filter: a pull request compares its merge commit with the base, a push
       # with the previous head; anything else (or an unknown base) runs the parity jobs.
@@ -120,7 +133,7 @@ jobs:
   ui:
     name: Build the UI bundle
     needs: meta
-    if: needs.meta.outputs.push != 'true'
+    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -175,18 +188,16 @@ jobs:
           retention-days: 1
 
   server:
-    name: Build the server binaries (linux/${{ matrix.arch }})
+    # No matrix expression in the name: a skipped job would show it as is. GitHub appends "(<arch>)".
+    name: Build the server binaries
     needs: meta
-    if: needs.meta.outputs.push != 'true'
+    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true'
     strategy:
       fail-fast: false
       matrix:
         # A pull request builds amd64 only; pushes keep both arches.
-        include: >-
-          ${{ fromJSON(github.event_name != 'pull_request'
-          && '[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
-          || '[{"arch":"amd64","runner":"ubuntu-latest"}]') }}
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ fromJSON(github.event_name != 'pull_request' && '["amd64","arm64"]' || '["amd64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # The Dockerfile's `chef` image: rust 1.99 on bookworm, like the runtime image's glibc.
     container: lukemathwalker/cargo-chef:0.1.78-rust-1.99-bookworm@sha256:022ee6109960abe8e3e34588f5ce1ba03d5005b03a489f7534dba9bc0c1fae76
     timeout-minutes: 60
@@ -226,7 +237,8 @@ jobs:
 
   # A called (release) build compiles inside Docker for both arches and pushes by digest.
   build:
-    name: Build linux/${{ matrix.arch }}
+    # No matrix expression in the name: a skipped job would show it as is. GitHub appends "(<arch>)".
+    name: Build the release image
     needs: meta
     if: needs.meta.outputs.push == 'true'
     permissions:
@@ -236,12 +248,8 @@ jobs:
       fail-fast: false
       matrix:
         # A pull request builds amd64 only; pushes and called release builds keep both arches.
-        include: >-
-          ${{ fromJSON(github.event_name != 'pull_request'
-          && '[{"arch":"amd64","platform":"linux/amd64","runner":"ubuntu-latest"},
-          {"arch":"arm64","platform":"linux/arm64","runner":"ubuntu-24.04-arm"}]'
-          || '[{"arch":"amd64","platform":"linux/amd64","runner":"ubuntu-latest"}]') }}
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ fromJSON(github.event_name != 'pull_request' && '["amd64","arm64"]' || '["amd64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -263,7 +271,7 @@ jobs:
         with:
           context: .
           file: Dockerfile
-          platforms: ${{ matrix.platform }}
+          platforms: linux/${{ matrix.arch }}
           labels: |
             org.opencontainers.image.title=rust-airflow
             org.opencontainers.image.description=Apache Airflow 3.4.1 rewritten in Rust
@@ -353,11 +361,11 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:${{ needs.meta.outputs.ref_name }}"
 
   # Unpublished builds test what they just built; a release build is tested by its caller. The
-  # test jobs only need `meta`: they set up while the build jobs run and wait for their artifacts.
+  # test jobs need the build jobs, so no runner is held while an artifact is still missing.
   quickstart:
     name: Quick start
-    needs: meta
-    if: needs.meta.outputs.push != 'true'
+    needs: [meta, ui, server]
+    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true'
     uses: ./.github/workflows/quickstart.yml
     permissions:
       contents: read
@@ -368,8 +376,8 @@ jobs:
 
   ui-parity:
     name: UI parity
-    needs: meta
-    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.ui_parity == 'true'
+    needs: [meta, ui, server]
+    if: needs.meta.outputs.push != 'true' && needs.meta.outputs.light != 'true' && needs.meta.outputs.ui_parity == 'true'
     uses: ./.github/workflows/ui-parity.yml
     permissions:
       contents: read

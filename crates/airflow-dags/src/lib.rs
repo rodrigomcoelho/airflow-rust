@@ -1,4 +1,5 @@
 //! Dag families served from the metadata database.
+#![recursion_limit = "256"]
 
 pub mod api_error;
 pub mod bulk;
@@ -25,7 +26,7 @@ pub mod executor_config;
 pub mod extra_links;
 pub mod hitl;
 pub mod hitl_params;
-mod log_template;
+pub mod log_template;
 pub mod logs;
 pub mod metadata;
 pub mod parse;
@@ -33,15 +34,18 @@ pub mod port;
 pub mod query;
 mod served_logs;
 pub mod stringify;
-mod task_carrier;
+pub mod task_carrier;
 pub mod task_coordinates;
 pub mod task_instance_history;
 pub mod task_instance_patch;
 pub mod task_instances;
+pub mod task_log_path;
 pub mod task_scope;
 pub mod task_settings;
 pub mod task_state_store;
 pub mod tasks;
+pub mod ti_mutation;
+pub mod verify_integrity;
 pub mod xcom_write;
 pub mod xcoms;
 
@@ -54,6 +58,7 @@ pub use clear::{
     clear_task_instances_needs_proxy, parse_bulk_clear, prepare_backfill_reprocess,
     validate_bulk_clear,
 };
+pub use clear_api::supersede_restarting_attempt;
 pub use dag_delete::{DeleteDagError, delete_dag};
 pub use dag_details::{dag_details, details, has_serialized_dag};
 pub use dag_favorite::{FavoriteError, set_favorite};

@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/host-env.sh
 
 BASE="http://localhost:8080"
 REST="$(cat .dev-token)"
@@ -444,8 +445,8 @@ wait_run_terminal hardening_load load_1 120
 }
 echo "PASS fork-cap recycle under load"
 
-# 7. Worker SIGTERM gives a task's on_kill the configured killed_task_cleanup_time to finish before
-# the supervisor SIGKILLs it.
+# 7. Worker cold shutdown (SIGQUIT after the warm SIGTERM) gives a task's on_kill the configured
+# killed_task_cleanup_time to finish before the supervisor SIGKILLs it.
 rm -f "$ON_KILL" "$ON_KILL_STARTED"
 start_worker "$WORK/worker-onkill.log" AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME=5
 trigger_run hardening_on_kill onkill_1
@@ -461,6 +462,9 @@ done
 pid=$(worker_pid)
 started=$(date +%s)
 kill -TERM "$pid"
+sleep 1
+kill -0 "$pid" 2>/dev/null || { echo "warm SIGTERM exited the worker with a task running" >&2; exit 1; }
+kill -QUIT "$pid"
 for _ in $(seq 1 150); do
   kill -0 "$pid" 2>/dev/null || break
   sleep 0.1

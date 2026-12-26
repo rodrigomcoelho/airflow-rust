@@ -2308,3 +2308,100 @@ cai para o de um único interpretador compartilhado; `harness/triggerer/run.sh` 
 canário e `semantics.sh` prova multi-evento, timeout, cancelamento por usuário e SIGTERM contra o
 triggerer de referência. Ficam abertos: asset watchers, shared streams, filas/times, logs e
 métricas (linhas TR do `docs/FUNCTIONAL_GAPS.md`).
+
+## ADR-125: Expansão literal de tasks mapped na criação do run
+
+Status: accepted (2026-12-23)
+Context: na 3.4.1 a criação do run (`DagRun.verify_integrity` → `TaskInstance` init) já materializa a
+primeira expansão de cada task mapped: uma `dynamic_region` de topo por task mapped (inclusive cada
+membro de um mapped task group), e então `range(mapped_length)` de TIs literais ou um placeholder
+`-1` quando o comprimento depende de XCom/upstream; um comprimento literal zero no root nasce
+`skipped`. A `slot_key` da região é determinística (SHA-256 de dag/run/node com tamanho prefixado,
+16 bytes zero e o parent index `-1` em big-endian). `verify_integrity` roda
+`DagRun.reconcile_legacy_expansions` antes de criar rows, e o restart de um attempt superseded
+arquiva a linha e reconcilia as expansões.
+Decision: `crates/airflow-dags/src/dags_write.rs` porta isso: `task_settings::DagTasks` calcula o
+`MappedContext` (grupos mapeados do mais interno ao mais externo, `in_loop`), `expand_input`,
+`is_mapped_task`, `needs_expansion` e o comprimento literal (produto checked do count da task por
+cada grupo mapeado ancestral; `None` quando qualquer entrada é xcomref ou mapped argument);
+`ensure_original_regions` insere todas as regiões de topo faltantes num único statement com
+`on conflict (slot_key) do nothing`, relê os ids e `insert_task_instances` grava placeholders ou
+índices literais num único `unnest($1::text[], $2::int[])`. `clear_api::reconcile_legacy_expansions`
+passa a ser `pub` e `supersede_restarting_attempt` (reexportado) arquiva o attempt como
+`superseded` e reconcilia; o 501 do EX-26 virou essa chamada no `airflow-execution`.
+Tasks dentro de loop mantêm o placeholder de hoje (nenhuma região), e um comprimento vazio vira
+`skipped` só quando não há upstream, `depends_on_past` nem `wait_for_downstream`. Supersede o
+ADR-031 na parte que deixava as tasks mapeadas sem expansão na criação.
+Consequences: `harness/api/mapped-creation.sh` compara, via API e backfill, as rows de
+`dynamic_region`/`task_instance` de todos os formatos de expansão (literal, produto, zero no root e
+abaixo de upstream, XCom, `expand_kwargs`, mapped group aninhado, segunda ordem, consumidor) contra a
+3.4.1: 125 linhas idênticas. A expansão posterior à criação (scheduler) é a metade seguinte desta
+mesma linha.
+
+## ADR-126: Um Dag que não grava vira import error do arquivo, e erros de banco são retentados
+
+Status: accepted (2026-12-23)
+Context: na 3.4.1, `update_dag_parsing_results_in_db` (`dag_processing/collection.py:601-717`)
+grava primeiro o bulk (`SerializedDAG.bulk_write_to_db`: linhas de `dag`, tags, assets) e depois
+cada Dag em `_serialize_dag_capturing_errors` (`:256-310`): um erro que não seja
+`OperationalError` vira `import_error` do arquivo do Dag, com o traceback cortado em
+`[core] dagbag_import_error_traceback_depth`, e os outros Dags do arquivo continuam. A escrita
+inteira é repetida em `run_with_db_retries` (`utils/retries.py:38-53`): `[database]
+max_db_retries` (3 tentativas), espera exponencial aleatória (`multiplier=0.5`, teto 5 s), e erro
+de tentativa anterior não é registrado. `_update_import_errors` e `_update_dag_warnings` vêm
+depois, cada um com o seu `try/except`: os Dags ficam quando só eles falham. No port nativo,
+`airflow-dagproc/src/port.rs::persist` gravava o arquivo inteiro numa transação: um erro de um Dag
+derrubava todos, com uma linha de log e nada na UI.
+Decision: `persist` faz uma primeira passada com exatamente os statements de hoje (sem
+savepoint). Um erro retentável (`retryable_sqlx`: SQLSTATE 08xxx, 40001, 40P01, 55P03, 53300,
+57P01/57P02/57P03, 57014 só de timeout, ou perda de conexão/pool) não dorme no writer: o arquivo
+volta para a fila com `WriteRetries` (espera exponencial aleatória `0,5 s × 2^(n-1)`, teto 5 s, até
+`max_db_retries` tentativas) e a descoberta não o reparseia antes da hora; depois da última
+tentativa a espera cresce até `min_file_process_interval`, sem `import_error`. Um erro não retentável repete
+o arquivo uma vez com um savepoint por Dag: o Dag que falha volta ao savepoint e vira
+`import_error` do seu arquivo (Dag id + motivo, cortado em `dagbag_import_error_traceback_depth`,
+sem senha nem DSN), os outros são gravados; `import_error` e `dag_warning` têm savepoint próprio.
+Um erro de bulk não retentável (tags, assets, referências) não é
+retentado: a transação volta, as últimas versões boas ficam, e um `import_error` do arquivo é
+escrito em transação própria. Quando esse import error foi escrito, o arquivo conta como parseado
+(com o snapshot), então uma falha permanente não é reparseada a cada volta nem impede o parse
+periódico dos outros arquivos; se nem o import error pôde ser escrito, vale o backoff.
+Consequences: `harness/dagproc/write-errors.sh` compara, contra o dag-processor de referência, o
+arquivo com um Dag bom e um Dag não serializável (`dag`, `serialized_dag`, `import_error` com o
+motivo final): 1 Dag bom gravado e 1 import error dos dois lados. Diferenças conhecidas,
+documentadas no harness: um valor jsonb com NUL - a 3.4.1 aborta a transação do arquivo e nenhuma
+linha de `dag`/`serialized_dag` aparece; numa tentativa seguinte ela pode gravar um `import_error`
+enganoso (`ForeignKeyViolation` da sessão abortada, verificado na imagem 3.4.1), enquanto o nativo
+desfaz só o Dag ruim, mantém o bom e grava o import error real. `has_import_errors`/`is_stale`: a 3.4.1
+marca `true`/stale na linha do Dag que falhou (o bulk já a tinha gravado); no nativo o savepoint
+desfaz a linha do Dag que falhou, então ela só é marcada se já existia - um Dag novo que falha não
+aparece, mas o import error do arquivo aparece. Um arquivo saudável não ganha nenhum statement
+(savepoint = 0, uma escrita por Dag, provado em teste com `ScratchDatabase`).
+
+## ADR-127: Expansão em tempo de execução das tasks mapped no scheduler
+
+Status: accepted (2026-12-23)
+Context: a 3.4.1 expande o placeholder `-1` em `_get_ready_tis` (`dagrun.py:1767-1830`) depois que as
+dependências passam: `TI.expand_mapped_task` (`taskinstance.py:3245-3446`) resolve o
+`get_mapped_ti_count`, marca o placeholder `skipped` num comprimento zero, `upstream_failed` quando
+não resolve, promove a índice 0 (ou apaga o placeholder quando o índice 0 já existe), cria só os
+índices acima do máximo atual e marca `removed` os além do comprimento.
+Decision: `crates/airflow-scheduler/src/mapped.rs` porta isso. O comprimento de um XCom vem de
+`xcom_v2.mapped_length` (`xcom_arg.py:150-260`), nunca de `len(value)`: um produtor mapeado contribui
+com a contagem das suas rows de XCom (`map_index >= 0`), map/zip/concat combinam os argumentos, e só
+os produtores referenciados são lidos, numa query por passe e run. Comprimento desconhecido marca o
+placeholder `upstream_failed` com uma linha de log; um produtor mapeado que compartilha um mapped
+task group não é resolvido (visível: `upstream_failed` + log, porque as coordenadas por índice ainda
+não são portadas). Todas as escritas ficam na região do placeholder, com `updated_at`; a promoção e
+os novos índices seguem `get_last_try_numbers`, `max_tries` e um `context_carrier` novo; attempts
+arquivados do placeholder são apagados quando `try_number > 0`; um placeholder na região sentinela
+muda para a região da task (`ensure_original_region`, o get-or-create do #266). Índices criados
+numa expansão são agendados no passe seguinte, não no mesmo como na referência.
+Faltam: `_revise_map_indexes_if_mapped` (efeito visível: depois de um clear ou de uma mudança de
+comprimento de upstream, a região não é reexpandida nem reduzida até o próximo placeholder) e as
+dependências por índice dentro de um mapped task group (efeito visível: `b[1]` depende de todo `a`,
+então um `a[0]` falho falha todos os `b`).
+Consequences: `harness/scheduler/mapped.sh` A/B com quatro probes (sucesso literal com downstream,
+uma instância que falha, comprimento zero no meio da Dag, e expansões em tempo de execução: XCom
+lista, produto de dois XComs, `expand_kwargs` sobre XCom, produtor mapeado e mapped group sobre
+XCom).

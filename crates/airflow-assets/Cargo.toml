@@ -17,7 +17,15 @@ airflow-config = { workspace = true }
 airflow-daghash = { workspace = true }
 airflow-db = { workspace = true }
 chrono = { workspace = true }
+airflow-timetable = { workspace = true }
+chrono-tz = { workspace = true }
 serde = { workspace = true }
 # `preserve_order`: `extra` is re-serialised from the JSON document and keeps its key order.
 serde_json = { workspace = true, features = ["preserve_order"] }
-sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json", "uuid"] }
+uuid = { workspace = true }
+
+[dev-dependencies]
+airflow-db = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+uuid = { workspace = true, features = ["v4"] }
