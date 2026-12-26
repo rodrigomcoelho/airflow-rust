@@ -1376,8 +1376,8 @@ impl Scheduler {
 
     /// `schedule_tis`: apply the ready actions with state-checked writes, short-circuiting
     /// trivial `EmptyOperator`s to success and deferring a `start_from_trigger` task (its trigger
-    /// row is created here, `start_from_trigger.rs`) instead of queueing it to a worker. The
-    /// warning stays only for a task we cannot defer.
+    /// row is created here, `start_from_trigger.rs`) instead of queueing it to a worker. A task
+    /// with no start trigger args falls through to normal scheduling, as in 3.4.1.
     async fn schedule_tis(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -1408,13 +1408,12 @@ impl Scheduler {
                 .await?
                 {
                     // Deferred: the triggerer starts it. Superseded: the row changed, so the
-                    // stale ready item is not scheduled either (and is no unsupported task).
+                    // stale ready item is not scheduled either.
                     crate::start_from_trigger::Outcome::Deferred
                     | crate::start_from_trigger::Outcome::Superseded => continue,
-                    crate::start_from_trigger::Outcome::NoArgs => {
-                        self.warn_unsupported(tx, dag_id, &item.task_id, "start_from_trigger")
-                            .await?;
-                    }
+                    // No start_trigger_args: schedule it like a normal task (3.4.1 defer_task
+                    // returns False, so schedule_tis queues it).
+                    crate::start_from_trigger::Outcome::NoArgs => {}
                 }
             }
             count += write_ready(tx, item, task).await? as usize;
