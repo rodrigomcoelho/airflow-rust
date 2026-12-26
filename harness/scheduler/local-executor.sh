@@ -107,7 +107,8 @@ stop_scheduler() {
         fi
         if [ "$_cwd" = "$(pwd -P)" ]; then
           _pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
-          [ -n "$_pgid" ] && kill -9 -- "-$_pgid" 2>/dev/null || true
+          # Only a group leader (the supervisor): the scheduler shares the group of this script.
+          [ "$_pgid" = "$pid" ] && kill -9 -- "-$_pgid" 2>/dev/null || true
           kill -9 "$pid" 2>/dev/null || true
         fi
       done
