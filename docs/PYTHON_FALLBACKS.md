@@ -1,6 +1,6 @@
 # Where Python still runs
 
-Checked against the code of `origin/main` `669ebc43` (2026-12-26); no process was observed at run
+Checked against the code of `origin/main` `7f03c1c4` (2026-12-26); no process was observed at run
 time. The goal: Python runs only user code (the top-level import of a Dag file, operator
 `execute()` and callbacks, trigger `run()`, plugins and providers). Everything else listed here is
 still to be ported. Missing behaviour is in [FUNCTIONAL_GAPS.md](FUNCTIONAL_GAPS.md).

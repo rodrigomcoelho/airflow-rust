@@ -1,6 +1,6 @@
 # Functional gaps: Airflow 3.4.1 vs the Rust stack
 
-What is still missing, checked against the code of `origin/main` `669ebc43` (2026-12-26) by
+What is still missing, checked against the code of `origin/main` `7f03c1c4` (2026-12-26) by
 reading and searching the source. No stack or harness run was made for this list. Closed rows are
 not kept here (see the git history). Scheduler internals have their own inventory in
 [FUNCTIONAL_GAPS_SCHEDULER.md](FUNCTIONAL_GAPS_SCHEDULER.md); where Python still runs is in
