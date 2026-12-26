@@ -87,10 +87,7 @@ pub fn executor_names() -> Result<Vec<ExecutorName>, ExecutorError> {
 /// `LocalExecutor` (`default_cfg.txt`: `executor = LocalExecutor`); an explicitly empty one is
 /// rejected by [`parse_executor_names`].
 pub fn configured() -> String {
-    match get("core", "executor") {
-        Some(value) if !value.trim().is_empty() => value,
-        _ => LOCAL_EXECUTOR.to_string(),
-    }
+    get("core", "executor").unwrap_or_else(|| LOCAL_EXECUTOR.to_string())
 }
 
 /// `ExecutorLoader._get_executor_names` over one value: `Name`, `Alias:Name`,
