@@ -7,6 +7,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
 BASE="${1:-http://localhost:8080}"
