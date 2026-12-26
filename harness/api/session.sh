@@ -57,7 +57,7 @@ normalise() {
     -e 's#localhost%3A8088#localhost%3A<port>#g' \
     -e 's#localhost%3A8080#localhost%3A<port>#g' \
     -e 's/(etag:[[:space:]]*(w\/)?)"[0-9]+(\.[0-9]+)?-/\1"<mtime>-/' \
-    -e 's/^last-modified:.*/last-modified: <http-date>/'
+    -e 's/^last-modified: [A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$/last-modified: <http-date>/'
 }
 
 normalise_html() {

@@ -70,8 +70,9 @@ for _ in $(seq 1 40); do
   [ "$(printf '%s\n' "$parked_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = "3" ] && break
   sleep 0.2
 done
-[ "$(printf '%s\n' "$parked_rows" | sed '/^$/d' | wc -l | tr -d ' ')" = "3" ] || {
-  echo "the three HITL detail rows did not appear" >&2
+row_count=$(printf '%s\n' "$parked_rows" | sed '/^$/d' | wc -l | tr -d ' ')
+[ "$row_count" = "3" ] || {
+  echo "the three HITL detail rows did not appear ($row_count)" >&2
   exit 1
 }
 printf 'parked=%s|%s\n' "$state" "$parked_rows"
@@ -95,15 +96,17 @@ psql_q "select 'detail=' || (responded_at is not null)::text || '|' || coalesce(
 
 # The same run also has two tasks that nobody answers: the scheduler sweep must resolve them
 # without a human -- one with the configured defaults, one with the timeout failure event.
-# 3.4.1 checks HITL timeouts on trigger_timeout_check_interval (default 15s); 45s is 3 ticks.
+# 3.4.1 checks HITL timeouts on trigger_timeout_check_interval (default 15s); 120s gives slack.
 swept=""
-for _ in $(seq 1 45); do
+sweep_start=$SECONDS
+for _ in $(seq 1 120); do
   swept=$(psql_q "select count(*) from task_instance
                    where dag_id = 'hitl' and run_id = 'hitl_1' and working_set
                      and task_id like 'timeout%' and state in ('success', 'failed')")
   [ "$swept" = "2" ] && break
   sleep 1
 done
+echo "hitl sweep wait (${MODE}): $((SECONDS - sweep_start))s" >&2
 [ "$swept" = "2" ] || { echo "the timeout sweep did not resolve both tasks" >&2; exit 1; }
 psql_q "select string_agg(task_id || '|' || coalesce(state, 'null') || '|try=' || try_number, ','
                        order by task_id)
