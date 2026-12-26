@@ -216,24 +216,47 @@ fn cfg_values() -> &'static HashMap<(String, String), String> {
 }
 
 fn parse_ini(text: &str) -> HashMap<(String, String), String> {
-    let mut values = HashMap::new();
+    let mut values: HashMap<(String, String), String> = HashMap::new();
     let mut section = String::new();
+    let mut current: Option<(String, String)> = None;
+    let mut pending_blank = false;
     for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if current.is_some() {
+                pending_blank = true;
+            }
             continue;
         }
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+        if trimmed.starts_with('#') || trimmed.starts_with(';') {
+            // A comment inside a multiline value is ignored (like configparser's comment_prefixes).
+            continue;
+        }
+        // Continuation line for a multi-line value (indented).
+        if (line.starts_with(' ') || line.starts_with('\t'))
+            && let Some((ref sec, ref key)) = current
+            && let Some(existing) = values.get_mut(&(sec.clone(), key.clone()))
+        {
+            if pending_blank {
+                existing.push('\n');
+                pending_blank = false;
+            }
+            existing.push('\n');
+            existing.push_str(trimmed);
+            continue;
+        }
+        pending_blank = false;
+        if let Some(name) = trimmed.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             section = name.to_string();
+            current = None;
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        values.insert(
-            (section.clone(), key.trim().to_string()),
-            value.trim().to_string(),
-        );
+        if let Some((key, value)) = trimmed.split_once('=') {
+            let key = key.trim().to_string();
+            let value = value.trim().to_string();
+            values.insert((section.clone(), key.clone()), value);
+            current = Some((section.clone(), key));
+        }
     }
     values
 }
@@ -791,5 +814,43 @@ mod tests {
         let prefix = format!("{key} = ");
         text.lines()
             .find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
+    }
+
+    #[test]
+    fn multiline_values_match_python_configparser() {
+        use super::parse_ini;
+        // Cases from Python 3.13 configparser.ConfigParser() (Airflow 3.4.1 default).
+        let ini = "[dag_processor]\ndag_bundle_config_list = [\n        {\n            \"name\": \"dags-folder\",\n            \"classpath\": \"airflow.dag_processing.bundles.local.LocalDagBundle\",\n            \"kwargs\": {}\n        }\n    ]\n\n[s_blank]\nkey = line1\n\n    line2\n\n[s_comment]\nkey = line1\n    # this is a comment\n    line2\n\n[s_eq]\nkey = line1\n    foo = bar\n\n[s_indent]\n    key = value\n";
+        let v = parse_ini(ini);
+        assert_eq!(
+            v.get(&(
+                "dag_processor".to_string(),
+                "dag_bundle_config_list".to_string()
+            ))
+            .map(String::as_str),
+            Some(
+                "[\n{\n\"name\": \"dags-folder\",\n\"classpath\": \"airflow.dag_processing.bundles.local.LocalDagBundle\",\n\"kwargs\": {}\n}\n]"
+            )
+        );
+        assert_eq!(
+            v.get(&("s_blank".to_string(), "key".to_string()))
+                .map(String::as_str),
+            Some("line1\n\nline2")
+        );
+        assert_eq!(
+            v.get(&("s_comment".to_string(), "key".to_string()))
+                .map(String::as_str),
+            Some("line1\nline2")
+        );
+        assert_eq!(
+            v.get(&("s_eq".to_string(), "key".to_string()))
+                .map(String::as_str),
+            Some("line1\nfoo = bar")
+        );
+        assert_eq!(
+            v.get(&("s_indent".to_string(), "key".to_string()))
+                .map(String::as_str),
+            Some("value")
+        );
     }
 }

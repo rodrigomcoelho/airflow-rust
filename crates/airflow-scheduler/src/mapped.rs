@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction};
 
+use crate::port::{SchedulerError, dag_document, latest_dag_version};
 use crate::state::DagFacts;
 
 /// One task's expansion inputs, carried by `DagFacts`: its own serialized expand input
@@ -371,7 +372,8 @@ async fn read_lengths(
         r#"
         select ti.task_id, ti.state,
                case when x.id is not null then ti.region_index end as map_index,
-               x.mapped_length
+               x.mapped_length,
+               ti.region_id::text as region_id
           from task_instance ti
           left join xcom_v2 x
             on x.task_instance_id = ti.id and x.key = 'return_value'
@@ -517,7 +519,7 @@ pub async fn expand_placeholder(
     ti_id: &str,
     facts: &MappedFacts,
     dag: &DagFacts,
-) -> Result<Expanded, sqlx::Error> {
+) -> Result<Expanded, SchedulerError> {
     if facts.in_loop {
         // Loop regions are SC5: keep today's placeholder instead of guessing.
         warn_loop(tx, dag_id).await?;
@@ -525,7 +527,7 @@ pub async fn expand_placeholder(
     }
     let placeholder = sqlx::query(
         r#"
-        select region_id::text as region_id, state, try_number, max_tries
+        select region_id::text as region_id, state, try_number
           from task_instance
          where id = $1::uuid and dag_id = $2 and run_id = $3 and task_id = $4
            and region_index = -1 and working_set
@@ -549,17 +551,17 @@ pub async fn expand_placeholder(
     let unmapped_region_id = region_id.clone();
     let state: Option<String> = placeholder.get("state");
     let try_number: i32 = placeholder.get("try_number");
-    let max_tries: i32 = placeholder.get("max_tries");
-
     // A pre-region placeholder moves, with its identity, into a region of its own.
     if region_id == airflow_dags::task_scope::SENTINEL.to_string() {
         region_id =
             airflow_dags::dags_write::ensure_original_region(tx, dag_id, run_id, task_id).await?;
-        sqlx::query("update task_instance set region_id = $2::uuid where id = $1::uuid")
-            .bind(ti_id)
-            .bind(&region_id)
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query(
+            "update task_instance set region_id = $2::uuid, updated_at = now() where id = $1::uuid",
+        )
+        .bind(ti_id)
+        .bind(&region_id)
+        .execute(&mut **tx)
+        .await?;
     }
 
     let lengths = producer_lengths(tx, dag_id, run_id, facts, dag).await?;
@@ -601,13 +603,15 @@ pub async fn expand_placeholder(
     let last: HashMap<i32, i32> = sqlx::query(
         "select region_index, max(try_number) as last \
            from task_instance \
-          where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+          where dag_id = $1 and run_id = $2 and task_id = $3 \
+            and region_id in ($4::uuid, $5::uuid) \
           group by region_index",
     )
     .bind(dag_id)
     .bind(run_id)
     .bind(task_id)
     .bind(&region_id)
+    .bind(airflow_dags::task_scope::SENTINEL.to_string())
     .fetch_all(&mut **tx)
     .await?
     .iter()
@@ -682,62 +686,25 @@ pub async fn expand_placeholder(
     .fetch_one(&mut **tx)
     .await?;
 
-    let run_carrier: Option<Value> =
-        sqlx::query_scalar("select context_carrier from dag_run where dag_id = $1 and run_id = $2")
-            .bind(dag_id)
-            .bind(run_id)
-            .fetch_one(&mut **tx)
-            .await?;
     let new_indexes: Vec<i32> = (current_max + 1..total as i32).collect();
-    let ids: Vec<String> = new_indexes
-        .iter()
-        .map(|_| uuid::Uuid::now_v7().to_string())
-        .collect();
-    let tries: Vec<i32> = new_indexes
-        .iter()
-        .map(|index| last.get(index).map(|last| last + 1).unwrap_or(0))
-        .collect();
-    let max_tries_each: Vec<i32> = tries
-        .iter()
-        .map(|try_number| max_tries + try_number)
-        .collect();
-    let carriers: Vec<Value> = new_indexes
-        .iter()
-        .map(|_| {
-            // Stored as the ExtendedJSON envelope the column expects.
-            airflow_dags::task_carrier::encode_carrier(
-                &airflow_dags::task_carrier::new_task_run_carrier(run_carrier.as_ref()),
-            )
-        })
-        .collect();
-    sqlx::query(
-        r#"
-        insert into task_instance (
-            id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool, pool_slots,
-            priority_weight, max_tries, executor, executor_config, operator,
-            custom_operator_name, is_stub, region_index, region_id, state, working_set,
-            task_display_name, dag_version_id, context_carrier, updated_at)
-        select slot.id::uuid, old.task_id, old.dag_id, old.run_id, slot.try_number, old.hostname,
-               old.unixname, old.queue, old.pool, old.pool_slots, old.priority_weight,
-               slot.max_tries, old.executor, old.executor_config, old.operator,
-               old.custom_operator_name, old.is_stub, slot.idx, old.region_id, $7, true,
-               -- 3.4.1 creates these instances without a display name: only the creation path sets it.
-               null, old.dag_version_id, slot.carrier, now()
-          from unnest($2::text[], $3::int[], $4::int[], $5::int[], $6::jsonb[])
-               as slot(id, idx, try_number, max_tries, carrier)
-         cross join task_instance old
-         where old.id = $1::uuid
-        "#,
-    )
-    .bind(&template_id)
-    .bind(&ids)
-    .bind(&new_indexes)
-    .bind(&tries)
-    .bind(&max_tries_each)
-    .bind(&carriers)
-    .bind(&state)
-    .execute(&mut **tx)
-    .await?;
+    if !new_indexes.is_empty() {
+        let settings = task_settings_for_run(tx, dag_id, run_id, task_id).await?;
+        let tries: Vec<i32> = new_indexes
+            .iter()
+            .map(|index| last.get(index).map(|last| last + 1).unwrap_or(0))
+            .collect();
+        insert_map_instances(
+            tx,
+            dag_id,
+            run_id,
+            &template_id,
+            &new_indexes,
+            &tries,
+            &state,
+            &settings,
+        )
+        .await?;
+    }
 
     // Indexes past the new length are not applicable, in this region only.
     sqlx::query(
@@ -753,6 +720,238 @@ pub async fn expand_placeholder(
     .execute(&mut **tx)
     .await?;
     Ok(Expanded::Happened)
+}
+
+/// The settings of a task in the Dag version the run resolves to: `created_dag_version_id` only
+/// for a run with a bundle version, the latest otherwise.
+async fn task_settings_for_run(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+) -> Result<airflow_dags::task_settings::TaskInstanceSettings, SchedulerError> {
+    let pinned: Option<String> = sqlx::query_scalar(
+        "select case when bundle_version <> '' then created_dag_version_id::text end \
+           from dag_run where dag_id = $1 and run_id = $2",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let version = match pinned {
+        Some(version) => Some(version),
+        None => latest_dag_version(&mut **tx, dag_id)
+            .await?
+            .map(|(version, _)| version),
+    };
+    let data = match version {
+        Some(version) => dag_document(&mut **tx, dag_id, &version).await?,
+        None => None,
+    };
+    let data =
+        data.ok_or_else(|| sqlx::Error::Protocol(format!("{dag_id} has no Dag document")))?;
+    let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
+    tasks
+        .settings(task_id)
+        .ok_or_else(|| sqlx::Error::Protocol(format!("task {task_id} has no settings")))?
+        .map_err(|err| sqlx::Error::Protocol(format!("task {task_id} settings: {err:?}")).into())
+}
+
+/// The map instances `indexes` of a task, created from the serialized task definition (as
+/// 3.4.1's `refresh_from_task` does) with the reference's per-index try numbers
+/// (`task.retries + try_number`).
+#[allow(clippy::too_many_arguments)]
+async fn insert_map_instances(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    template_id: &str,
+    indexes: &[i32],
+    tries: &[i32],
+    state: &Option<String>,
+    settings: &airflow_dags::task_settings::TaskInstanceSettings,
+) -> Result<Vec<String>, sqlx::Error> {
+    let run_carrier: Option<Value> =
+        sqlx::query_scalar("select context_carrier from dag_run where dag_id = $1 and run_id = $2")
+            .bind(dag_id)
+            .bind(run_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    let unixname = std::env::var("USER").unwrap_or_else(|_| "airflow".to_string());
+    let ids: Vec<String> = indexes
+        .iter()
+        .map(|_| uuid::Uuid::now_v7().to_string())
+        .collect();
+    let max_tries_each: Vec<i32> = tries
+        .iter()
+        .map(|try_number| settings.max_tries as i32 + try_number)
+        .collect();
+    let carriers: Vec<Value> = indexes
+        .iter()
+        .map(|_| {
+            // Stored as the ExtendedJSON envelope the column expects.
+            airflow_dags::task_carrier::encode_carrier(
+                &airflow_dags::task_carrier::new_task_run_carrier(run_carrier.as_ref()),
+            )
+        })
+        .collect();
+    sqlx::query(
+        r#"
+        insert into task_instance (
+            id, task_id, dag_id, run_id, try_number, hostname, unixname, queue, pool, pool_slots,
+            priority_weight, max_tries, executor, executor_config, operator,
+            custom_operator_name, is_stub, region_index, region_id, state, working_set,
+            task_display_name, dag_version_id, context_carrier, updated_at)
+        select slot.id::uuid, old.task_id, old.dag_id, old.run_id, slot.try_number, '',
+               $8, $9, $10, $11, $12, slot.max_tries, $13, $14, $15, $16, $17, slot.idx,
+               old.region_id, $7, true,
+               -- 3.4.1 leaves display name unset on expansion-created mapped instances.
+               null, old.dag_version_id, slot.carrier, now()
+          from unnest($2::text[], $3::int[], $4::int[], $5::int[], $6::jsonb[])
+               as slot(id, idx, try_number, max_tries, carrier)
+         cross join task_instance old
+         where old.id = $1::uuid
+        "#,
+    )
+    .bind(template_id)
+    .bind(&ids)
+    .bind(indexes)
+    .bind(tries)
+    .bind(&max_tries_each)
+    .bind(&carriers)
+    .bind(state)
+    .bind(&unixname)
+    .bind(&settings.queue)
+    .bind(&settings.pool)
+    .bind(settings.pool_slots)
+    .bind(settings.priority_weight)
+    .bind(settings.executor.as_deref())
+    .bind(settings.executor_config.as_deref())
+    .bind(&settings.operator)
+    .bind(settings.custom_operator_name.as_deref())
+    .bind(settings.is_stub)
+    .execute(&mut **tx)
+    .await?;
+    Ok(ids)
+}
+
+/// What [`revise_map_indexes`] did.
+#[derive(Debug, Default)]
+pub struct Revised {
+    /// Indexes past the new length, now removed: the caller must not schedule them.
+    pub removed: Vec<i32>,
+    /// Whether a state changed or an instance was created.
+    pub changed: bool,
+    /// Map indexes of missing instances created by revision (state NULL, schedulable).
+    pub created_indexes: Vec<i32>,
+    /// Ids of missing instances created by revision (state NULL, schedulable).
+    pub created: Vec<String>,
+}
+
+/// `_revise_map_indexes_if_mapped` (`dagrun.py:2575-2652`): the length of an already expanded
+/// task changed (a producer re-ran), so the indexes past it are marked removed and the missing
+/// ones are created. A removed index is never restored here (`DR:2243-2246`); that is
+/// `_check_for_removed_or_restored_tasks`.
+pub async fn revise_map_indexes(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    ti_id: &str,
+    mapped_pass: &MappedPass,
+) -> Result<Revised, SchedulerError> {
+    // NotFullyPopulated or a region-dependent length: the port resolves one length per task
+    // per pass, so a task whose producer runs in a mapped region has no single global length to
+    // revise against. `MappedPass::ti_count` is `None` for both, and we leave it untouched here
+    // (the same as the other region-dependent paths that are still deferred).
+    let Some(total) = mapped_pass.ti_count(task_id) else {
+        return Ok(Revised::default());
+    };
+    let region_id: String =
+        sqlx::query_scalar("select region_id::text from task_instance where id = $1::uuid")
+            .bind(ti_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    let existing: std::collections::HashSet<i32> = sqlx::query_scalar(
+        "select region_index from task_instance \
+          where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+            and working_set",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(&region_id)
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .collect();
+    let mut removed: Vec<i32> = existing
+        .iter()
+        .copied()
+        .filter(|index| *index >= total as i32)
+        .collect();
+    removed.sort_unstable();
+    let updated = if !removed.is_empty() {
+        sqlx::query(
+            "update task_instance set state = 'removed', updated_at = now() \
+             where dag_id = $1 and run_id = $2 and task_id = $3 and region_id = $4::uuid \
+               and region_index = any($5) and working_set \
+               and state is distinct from 'removed'",
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id)
+        .bind(&region_id)
+        .bind(&removed)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected()
+    } else {
+        0
+    };
+    let missing: Vec<i32> = (0..total as i32)
+        .filter(|index| !existing.contains(index))
+        .collect();
+    if !missing.is_empty() {
+        let last: HashMap<i32, i32> = sqlx::query(
+            "select region_index, max(try_number) as last \
+               from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = $3 \
+                and region_id in ($4::uuid, $5::uuid) \
+              group by region_index",
+        )
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(task_id)
+        .bind(&region_id)
+        .bind(airflow_dags::task_scope::SENTINEL.to_string())
+        .fetch_all(&mut **tx)
+        .await?
+        .iter()
+        .map(|row| (row.get("region_index"), row.get("last")))
+        .collect();
+        let settings = task_settings_for_run(tx, dag_id, run_id, task_id).await?;
+        let tries: Vec<i32> = missing
+            .iter()
+            .map(|index| last.get(index).map(|last| last + 1).unwrap_or(0))
+            .collect();
+        let created = insert_map_instances(
+            tx, dag_id, run_id, ti_id, &missing, &tries, &None, &settings,
+        )
+        .await?;
+        return Ok(Revised {
+            changed: true,
+            removed,
+            created_indexes: missing,
+            created,
+        });
+    }
+    Ok(Revised {
+        changed: updated > 0,
+        removed,
+        created_indexes: Vec::new(),
+        created: Vec::new(),
+    })
 }
 
 #[cfg(test)]
@@ -1067,6 +1266,10 @@ mod tests {
                                  conf, created_dag_version_id, bundle_version)
             values (nextval('dag_run_id_seq'), '{DB_DAG}', '{DB_RUN}', 'manual', now(),
                     'running', '2026-12-01T00:00:00Z', '{{}}'::jsonb, '{DB_VERSION}'::uuid, 'v1');
+            insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash, dag_version_id)
+            values ('00000000-0000-0000-0000-0000000000d1'::uuid, '{DB_DAG}',
+                    '{{"dag": {{"dag_id": "{DB_DAG}", "tasks": [{{"__var": {{"task_id": "m", "task_type": "EmptyOperator", "_is_mapped": true, "retries": 2, "downstream_task_ids": [], "pool": "default_pool", "pool_slots": 1, "queue": "default", "priority_weight": 1, "weight_rule": "downstream"}}, "__type": "operator"}}], "task_group": {{"group_id": null, "children": {{"m": ["operator", "m"]}}}}}}}}'::jsonb,
+                    now(), now(), 'h', '{DB_VERSION}'::uuid);
             insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path,
                                         resumes_from_index, slot_key, created_at)
             values ('{DB_REGION}'::uuid, '{DB_DAG}', '{DB_RUN}', 'm', '{DB_REGION}'::uuid,
@@ -1176,6 +1379,9 @@ mod tests {
             on_failure_fail_dagrun: false,
             can_skip_downstream: false,
             start_from_trigger: false,
+            start_trigger_args: None,
+            start_trigger_args_error: None,
+            execution_timeout_secs: None,
             is_empty: false,
             has_execute_callback: false,
             has_success_callback: false,
@@ -1186,6 +1392,8 @@ mod tests {
             ignore_first_depends_on_past: false,
             trigger_rule: airflow_readiness::TriggerRule::AllSuccess,
             retry_delay_secs: 0.0,
+            retry_exponential_backoff: 0.0,
+            max_retry_delay: None,
             max_active_tis_per_dag: None,
             max_active_tis_per_dagrun: None,
             start_date: None,
@@ -1286,6 +1494,16 @@ mod tests {
             }
             dag
         };
+
+        // The expanded tasks must be in the serialized Dag, where their settings are read.
+        sqlx::query(
+            "update serialized_dag set data = jsonb_set(data, '{dag,tasks}', data #> '{dag,tasks}' || \
+             (select jsonb_agg(jsonb_set(data #> '{dag,tasks,0}', '{__var,task_id}', to_jsonb(t))) \
+                from unnest(array['m1', 'm2', 'm3', 'm4']) as t))",
+        )
+        .execute(pool)
+        .await
+        .expect("serialized tasks");
 
         let mut tx = pool.begin().await.expect("transaction");
         for (task, placeholder, producer) in [
@@ -1501,5 +1719,469 @@ mod tests {
         let carrier = carrier.expect("carrier without a run carrier");
         assert_eq!(carrier.get("__type").and_then(Value::as_str), Some("dict"));
         assert_eq!(carrier.get("__var"), Some(&json!({})));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn revise_trims_extends_and_keeps_removed_instances() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // The current instance: revise reads its region and max_tries (2 from the test helper).
+        ti(
+            pool,
+            PLACEHOLDER,
+            DB_REGION,
+            1,
+            Some("up_for_retry"),
+            1,
+            Some(true),
+        )
+        .await;
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000002",
+            DB_REGION,
+            0,
+            Some("success"),
+            0,
+            Some(true),
+        )
+        .await;
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000003",
+            DB_REGION,
+            2,
+            Some("success"),
+            0,
+            Some(true),
+        )
+        .await;
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000004",
+            DB_REGION,
+            3,
+            Some("removed"),
+            0,
+            Some(true),
+        )
+        .await;
+        // An archived attempt past the current length: its try number still counts.
+        ti(
+            pool,
+            "00000000-0000-0000-0000-000000000005",
+            DB_REGION,
+            4,
+            Some("failed"),
+            2,
+            None,
+        )
+        .await;
+
+        let mut tx = pool.begin().await.expect("transaction");
+        let pass = |count: usize| {
+            MappedPass::with_counts(
+                HashMap::new(),
+                HashMap::from([("m".to_string(), Some(count))]),
+            )
+        };
+
+        // Trim: indexes past the length are removed, the others are untouched.
+        let revised = revise_map_indexes(&mut tx, DB_DAG, DB_RUN, "m", PLACEHOLDER, &pass(2))
+            .await
+            .expect("trim");
+        assert_eq!(revised.removed, vec![2, 3]);
+        assert!(revised.changed);
+
+        // Extend back: a removed index stays removed, it is not recreated.
+        let revised = revise_map_indexes(&mut tx, DB_DAG, DB_RUN, "m", PLACEHOLDER, &pass(4))
+            .await
+            .expect("extend back");
+        assert!(revised.removed.is_empty());
+        assert!(!revised.changed);
+
+        // Grow past the existing indexes: the missing ones are created, try numbers continue.
+        let revised = revise_map_indexes(&mut tx, DB_DAG, DB_RUN, "m", PLACEHOLDER, &pass(6))
+            .await
+            .expect("grow");
+        assert!(revised.removed.is_empty());
+        assert!(revised.changed);
+
+        let rows: Vec<(i32, Option<String>, i32, i32)> = sqlx::query_as(
+            "select region_index, state, try_number, max_tries from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' and working_set \
+              order by region_index",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("read back");
+        assert_eq!(
+            rows,
+            vec![
+                (0, Some("success".to_string()), 0, 2),
+                (1, Some("up_for_retry".to_string()), 1, 2),
+                (2, Some("removed".to_string()), 0, 2),
+                (3, Some("removed".to_string()), 0, 2),
+                // try_number is the archived attempt's 2 plus one, max_tries adds it.
+                (4, None, 3, 5),
+                (5, None, 0, 2),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn expand_promotes_placeholder_with_original_max_tries_formula() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // retries=2, placeholder cleared once: try_number=2, max_tries = previous try 1 + retries 2 = 3.
+        sqlx::query(
+            r#"
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, state, working_set, hostname, region_id,
+                                       region_index)
+            values ($1::uuid, 'm', $2, $3, 2, 3, 'default_pool', 1, 'scheduled', true,
+                    'test', $4::uuid, -1)
+            "#,
+        )
+        .bind("00000000-0000-0000-0000-0000000000a1")
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .bind(DB_REGION)
+        .execute(pool)
+        .await
+        .expect("placeholder");
+        let mut dag = empty_dag();
+        dag.tasks.insert("m".to_string(), producer("m", true));
+        let mut tx = pool.begin().await.expect("transaction");
+        let expanded = expand_placeholder(
+            &mut tx,
+            DB_DAG,
+            DB_RUN,
+            "m",
+            "00000000-0000-0000-0000-0000000000a1",
+            &literal_facts(2),
+            &dag,
+        )
+        .await
+        .expect("expand");
+        assert_eq!(expanded, Expanded::Happened);
+        let row: (i32, i32, i32) = sqlx::query_as(
+            "select region_index, try_number, max_tries from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' and region_index = 0",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("promoted");
+        // Promotion keeps the original max_tries (3), not retries + promoted_try (4).
+        assert_eq!(row, (0, 2, 3));
+        let row1: (i32, i32) = sqlx::query_as(
+            "select try_number, max_tries from task_instance               where dag_id = $1 and run_id = $2 and task_id = 'm' and region_index = 1",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("index 1");
+        // New index uses task.retries (2) + try_number (0), not the template's max_tries.
+        assert_eq!(row1, (0, 2));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn read_lengths_resolves_mapped_producer_in_single_non_nil_region() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // Normal mapped producer (no mapped group) with finished rows in a non-nil region.
+        for (i, id) in [
+            (0, "00000000-0000-0000-0000-000000000211"),
+            (1, "00000000-0000-0000-0000-000000000212"),
+        ] {
+            ti_task(pool, "p", id, DB_REGION, i, Some("success"), 0, Some(true)).await;
+            xcom(pool, id, None).await;
+        }
+        let mut dag = empty_dag();
+        dag.tasks.insert("p".to_string(), producer("p", true));
+        dag.mapped.insert("p".to_string(), MappedFacts::default());
+        let mut tx = pool.begin().await.expect("tx");
+        let lengths = read_lengths(&mut tx, DB_DAG, DB_RUN, &["p".to_string()], &dag)
+            .await
+            .expect("lengths");
+        assert_eq!(lengths.get("p"), Some(&Some(2)));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn read_lengths_is_none_for_mapped_producer_in_non_nil_region() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // Mapped producer in a mapped group, rows in a non-nil region (DB_REGION).
+        for (i, id) in [
+            (0, "00000000-0000-0000-0000-000000000201"),
+            (1, "00000000-0000-0000-0000-000000000202"),
+        ] {
+            ti_task(pool, "p", id, DB_REGION, i, Some("success"), 0, Some(true)).await;
+            xcom(pool, id, None).await;
+        }
+        let mut dag = empty_dag();
+        dag.tasks.insert("p".to_string(), producer("p", true));
+        dag.mapped.insert(
+            "p".to_string(),
+            MappedFacts {
+                expand_input: None,
+                groups: vec![airflow_dags::task_settings::MappedGroup {
+                    group_id: "g".to_string(),
+                    input: json!({
+                        "type": "dict-of-lists",
+                        "value": {"__type": "dict", "__var": {"x": {"__type": "list", "__var": [1, 2]}}}
+                    }),
+                }],
+                in_loop: false,
+            },
+        );
+        let mut tx = pool.begin().await.expect("tx");
+        let lengths = read_lengths(&mut tx, DB_DAG, DB_RUN, &["p".to_string()], &dag)
+            .await
+            .expect("lengths");
+        assert_eq!(lengths.get("p"), Some(&None));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn revise_uses_task_retries_not_instance_max_tries() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // retries=2, index 0 was cleared after try 1: max_tries = retries + try_number = 3.
+        sqlx::query(
+            r#"
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, state, working_set, hostname, region_id,
+                                       region_index)
+            values ($1::uuid, 'm', $2, $3, 1, 3, 'default_pool', 1, 'up_for_retry', true,
+                    'test', $4::uuid, 0)
+            "#,
+        )
+        .bind("00000000-0000-0000-0000-000000000010")
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .bind(DB_REGION)
+        .execute(pool)
+        .await
+        .expect("index 0");
+        let mut tx = pool.begin().await.expect("transaction");
+        let pass =
+            MappedPass::with_counts(HashMap::new(), HashMap::from([("m".to_string(), Some(2))]));
+        let revised = revise_map_indexes(
+            &mut tx,
+            DB_DAG,
+            DB_RUN,
+            "m",
+            "00000000-0000-0000-0000-000000000010",
+            &pass,
+        )
+        .await
+        .expect("revise");
+        assert!(revised.changed);
+        let row: (i32, i32) = sqlx::query_as(
+            "select try_number, max_tries from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' and region_index = 1 and working_set",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("new index");
+        // No history for index 1: try_number 0, max_tries = task.retries (2), not 3.
+        assert_eq!(row, (0, 2));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn revise_creates_missing_index_from_task_definition_not_template() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // Template row has stale mutable config (pool differs from serialized task).
+        sqlx::query(
+            r#"
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, state, working_set, hostname, region_id,
+                                       region_index, queue, priority_weight, operator)
+            values ($1::uuid, 'm', $2, $3, 0, 2, 'small_pool', 9, 'success', true,
+                    'test', $4::uuid, 0, 'old_queue', 99, 'OldOperator')
+            "#,
+        )
+        .bind("00000000-0000-0000-0000-0000000000b1")
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .bind(DB_REGION)
+        .execute(pool)
+        .await
+        .expect("index 0");
+        // A run without a bundle version reads the latest Dag version.
+        sqlx::query("update dag_run set bundle_version = null, created_dag_version_id = null")
+            .execute(pool)
+            .await
+            .expect("unpinned run");
+        let mut tx = pool.begin().await.expect("transaction");
+        let pass =
+            MappedPass::with_counts(HashMap::new(), HashMap::from([("m".to_string(), Some(2))]));
+        let revised = revise_map_indexes(
+            &mut tx,
+            DB_DAG,
+            DB_RUN,
+            "m",
+            "00000000-0000-0000-0000-0000000000b1",
+            &pass,
+        )
+        .await
+        .expect("revise");
+        assert!(revised.changed);
+        let row: (String, i32, String, i32, String) = sqlx::query_as(
+            "select pool, pool_slots, queue, priority_weight, operator from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' and region_index = 1 and working_set",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("new index");
+        // Mutable scheduling config comes from the serialized task definition (seed_run), not the template row.
+        assert_eq!(row.0, "default_pool");
+        assert_eq!(row.1, 1);
+        assert_eq!(row.2, "default");
+        assert_eq!(row.3, 1);
+        assert_eq!(row.4, "EmptyOperator");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn revise_leaves_rows_unchanged_when_length_unknown() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        ti(
+            pool,
+            "00000000-0000-0000-0000-0000000000c1",
+            DB_REGION,
+            0,
+            Some("success"),
+            0,
+            Some(true),
+        )
+        .await;
+        let before: Vec<(i32, Option<String>)> = sqlx::query_as(
+            "select region_index, state from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' order by region_index",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_all(pool)
+        .await
+        .expect("before");
+        let mut tx = pool.begin().await.expect("transaction");
+        let pass =
+            MappedPass::with_counts(HashMap::new(), HashMap::from([("m".to_string(), None)]));
+        let revised = revise_map_indexes(
+            &mut tx,
+            DB_DAG,
+            DB_RUN,
+            "m",
+            "00000000-0000-0000-0000-0000000000c1",
+            &pass,
+        )
+        .await
+        .expect("revise");
+        assert!(!revised.changed);
+        assert!(revised.removed.is_empty());
+        assert!(revised.created.is_empty());
+        let after: Vec<(i32, Option<String>)> = sqlx::query_as(
+            "select region_index, state from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' order by region_index",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("after");
+        assert_eq!(before, after);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+    async fn revise_continues_try_number_from_sentinel_archived_attempt() {
+        let scratch = scratch().await;
+        let pool = scratch.pool();
+        seed_run(pool).await;
+        // Current working index 0 in the real region.
+        sqlx::query(
+            r#"
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, state, working_set, hostname, region_id,
+                                       region_index)
+            values ($1::uuid, 'm', $2, $3, 0, 2, 'default_pool', 1, 'success', true,
+                    'test', $4::uuid, 0)
+            "#,
+        )
+        .bind("00000000-0000-0000-0000-0000000000e1")
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .bind(DB_REGION)
+        .execute(pool)
+        .await
+        .expect("index 0");
+        // Archived attempt for index 1 in the sentinel region.
+        sqlx::query(
+            r#"
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, state, working_set, hostname, region_id,
+                                       region_index)
+            values ($1::uuid, 'm', $2, $3, 1, 3, 'default_pool', 1, 'failed', null,
+                    'test', $4::uuid, 1)
+            "#,
+        )
+        .bind("00000000-0000-0000-0000-0000000000e2")
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .bind(airflow_dags::task_scope::SENTINEL.to_string())
+        .execute(pool)
+        .await
+        .expect("sentinel archived");
+
+        let mut tx = pool.begin().await.expect("transaction");
+        let pass =
+            MappedPass::with_counts(HashMap::new(), HashMap::from([("m".to_string(), Some(2))]));
+        let revised = revise_map_indexes(
+            &mut tx,
+            DB_DAG,
+            DB_RUN,
+            "m",
+            "00000000-0000-0000-0000-0000000000e1",
+            &pass,
+        )
+        .await
+        .expect("revise");
+        assert!(revised.changed);
+        let row: (i32, i32) = sqlx::query_as(
+            "select try_number, max_tries from task_instance \
+              where dag_id = $1 and run_id = $2 and task_id = 'm' and region_index = 1 and working_set",
+        )
+        .bind(DB_DAG)
+        .bind(DB_RUN)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("new index");
+        // Sentinel archived try 1 means next try is 2; max_tries = task.retries(2) + try_number(2).
+        assert_eq!(row, (2, 4));
     }
 }

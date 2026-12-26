@@ -1042,6 +1042,25 @@ mod tests {
     }
 
     #[test]
+    fn retry_deadline_exponential_backoff_matches_reference() {
+        let logical = "2026-01-01T00:00:00Z".parse().unwrap();
+        let end = "2026-01-01T00:10:00Z".parse().unwrap();
+        let got = retry_deadline(
+            "retry_dag",
+            "backoff_task",
+            Some(logical),
+            2,
+            Some(end),
+            60.0,
+            2.0,
+            None,
+            None,
+            86_400.0,
+        );
+        assert_eq!(got.to_rfc3339(), "2026-01-01T00:13:30+00:00");
+    }
+
+    #[test]
     fn retry_deadline_matches_reference_vectors() {
         use chrono::TimeZone;
         let base = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();

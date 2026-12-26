@@ -65,6 +65,7 @@ airflow-dags = { path = "crates/airflow-dags" }
 airflow-db = { path = "crates/airflow-db" }
 airflow-execution = { path = "crates/airflow-execution" }
 airflow-executor = { path = "crates/airflow-executor" }
+airflow-worker = { path = "crates/airflow-worker" }
 airflow-fab = { path = "crates/airflow-fab" }
 airflow-fernet = { path = "crates/airflow-fernet" }
 airflow-ops = { path = "crates/airflow-ops" }

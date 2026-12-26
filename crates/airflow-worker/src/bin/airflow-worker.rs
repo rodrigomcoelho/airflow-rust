@@ -388,6 +388,10 @@ fn handle_frame(
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if airflow_worker::local::is_local(&args) {
+        std::process::exit(airflow_worker::local::run_local(&args));
+    }
     if let Err(err) = airflow_executor::RedisTls::install() {
         eprintln!("airflow-worker: {err}");
         std::process::exit(2);

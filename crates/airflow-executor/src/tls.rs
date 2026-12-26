@@ -2,6 +2,8 @@
 //! mutual TLS. 3.4.1 hands `broker_use_ssl` to the redis transport, so `ssl_active = true` also
 //! applies to a plain `redis://` URL; the host name is always checked (redis-py 6.4.0 defaults
 //! `ssl_check_hostname` to true), so a certificate for another name is refused.
+//! Stricter than 3.4.1 in two places (WK-10): `rediss://` without `ssl_active` is verified too,
+//! and `ssl_cacert` replaces the system CAs instead of adding to them.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -45,7 +47,7 @@ impl RedisTls {
             && !cert_reqs.trim().eq_ignore_ascii_case("CERT_REQUIRED")
         {
             eprintln!(
-                "airflow-worker: [celery] ssl_cert_reqs = {cert_reqs:?} is ignored: the Rust broker always \
+                "[celery] ssl_cert_reqs = {cert_reqs:?} is ignored: the Rust broker always \
                  verifies the server certificate and its host name (CERT_REQUIRED)"
             );
         }
@@ -64,9 +66,7 @@ impl RedisTls {
             (Some(read(&cert, "ssl_cert")?), Some(read(&key, "ssl_key")?))
         } else {
             if !cert.is_empty() || !key.is_empty() {
-                eprintln!(
-                    "airflow-worker: [celery] ssl_mutual_tls is false; ssl_cert/ssl_key are not used"
-                );
+                eprintln!("[celery] ssl_mutual_tls is false; ssl_cert/ssl_key are not used");
             }
             (None, None)
         };

@@ -210,7 +210,7 @@ $COMPOSE run -d --no-deps --name "$REF_WORKER" -v "$CERTS:/tls:ro" \
   -e AIRFLOW__CELERY__SSL_ACTIVE=true -e AIRFLOW__CELERY__SSL_CACERT=/tls/ca.crt \
   -e AIRFLOW__CELERY__SSL_CERT=/tls/client.crt -e AIRFLOW__CELERY__SSL_KEY=/tls/client.key \
   -e AIRFLOW__CELERY_BROKER_TRANSPORT_OPTIONS__GLOBAL_KEYPREFIX="$PREFIX" \
-  airflow-worker celery worker -q default -c 1 -n "celery@redis-tls-ref" >/dev/null
+  airflow-worker celery worker -q default -c 1 -H "celery@redis-tls-ref" >/dev/null
 wait_success reference_reads
 docker rm -f "$REF_WORKER" >/dev/null
 echo "the 3.4.1 worker ran our prefixed task"

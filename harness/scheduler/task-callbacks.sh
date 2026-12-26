@@ -47,7 +47,7 @@ if [ "$MODE" = "--rust" ]; then
     sleep 1
   done
   (sh scripts/run-rust-scheduler.sh > /tmp/task-callback-scheduler.log 2>&1 &)
-  (RUST_WORKER_EXECUTION_URL="http://host.docker.internal:18093/execution/" \
+  (RUST_WORKER_EXECUTION_URL="http://localhost:18093/execution/" \
     target/debug/airflow-worker > /tmp/task-callback-worker.log 2>&1 &)
   (sh scripts/run-rust-triggerer.sh > /tmp/task-callback-triggerer.log 2>&1 &)
   sleep 3
@@ -61,6 +61,10 @@ for _ in $(seq 1 60); do
   [ "$(psql_q "select coalesce(state, '-') from task_instance where dag_id = 'task_callback_probe' and run_id = 'task_callback_1' and task_id = 'hang'")" = "running" ] && break
   sleep 2
 done
+[ "$(psql_q "select coalesce(state, '-') from task_instance where dag_id = 'task_callback_probe' and run_id = 'task_callback_1' and task_id = 'hang'")" = "running" ] || {
+  echo "the task did not reach running" >&2
+  exit 1
+}
 
 if [ "$MODE" = "--rust" ]; then
   pkill -f "airflow-worker" 2>/dev/null || true
