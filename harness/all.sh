@@ -282,6 +282,11 @@ reschedule_ab() {
     sh harness/scheduler/reschedule.sh --rust > /tmp/suite-reschedule-rust.txt &&
     diff -q /tmp/suite-reschedule-original.txt /tmp/suite-reschedule-rust.txt
 }
+start_from_trigger_ab() {
+  sh harness/scheduler/start-from-trigger.sh original > /tmp/suite-start-from-trigger-original.txt &&
+    sh harness/scheduler/start-from-trigger.sh --rust > /tmp/suite-start-from-trigger-rust.txt &&
+    diff /tmp/suite-start-from-trigger-original.txt /tmp/suite-start-from-trigger-rust.txt
+}
 heartbeat_ab() {
   sh harness/scheduler/heartbeat.sh original >/dev/null 2>&1 &&
     sh harness/scheduler/heartbeat.sh --rust >/dev/null 2>&1 &&
@@ -479,6 +484,7 @@ step "scheduler/task-limits" sh harness/scheduler/task-limits.sh
 step "scheduler/scheduled-run" scheduled_run
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
+step "scheduler/start-from-trigger" start_from_trigger_ab
 step "scheduler/executors" executors_ab
 step "scheduler/reschedule" reschedule_ab
 step "scheduler/asset-runs" sh harness/scheduler/asset-runs.sh
