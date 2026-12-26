@@ -38,10 +38,19 @@ pub struct ParsedConnection {
 /// `BaseSecretsBackend.deserialize_connection` (`_shared/secrets_backend/base.py:135-150`):
 /// JSON when the value starts with `{`, a URI otherwise.
 pub fn parse_env_connection(conn_id: &str, value: &str) -> Result<ParsedConnection, ParseError> {
+    parse_env_connection_with_origin(conn_id, value).map(|(conn, _)| conn)
+}
+
+/// Like [`parse_env_connection`], but also reports whether the parsed value came from a JSON body
+/// (not a URI, and not a JSON envelope that delegated to its `uri` field).
+pub fn parse_env_connection_with_origin(
+    conn_id: &str,
+    value: &str,
+) -> Result<(ParsedConnection, bool), ParseError> {
     parse_env_connection_inner(conn_id, value).map_err(|_| ParseError)
 }
 
-fn parse_env_connection_inner(conn_id: &str, value: &str) -> Result<ParsedConnection, ()> {
+fn parse_env_connection_inner(conn_id: &str, value: &str) -> Result<(ParsedConnection, bool), ()> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(());
@@ -49,7 +58,7 @@ fn parse_env_connection_inner(conn_id: &str, value: &str) -> Result<ParsedConnec
     if trimmed.starts_with('{') {
         parse_from_json_inner(conn_id, trimmed)
     } else {
-        parse_uri_inner(conn_id, trimmed)
+        parse_uri_inner(conn_id, trimmed).map(|conn| (conn, false))
     }
 }
 
@@ -189,8 +198,10 @@ fn parse_uri_inner(conn_id: &str, uri: &str) -> Result<ParsedConnection, ()> {
             }
             dumps(&Value::Object(object))
         };
-        // Validation mirrors `Connection.set_extra`.
-        validate_extra_json_inner(&extra)?;
+        // Validation mirrors `Connection.set_extra` / `__init__`: falsy extra skips validation.
+        if !extra.is_empty() {
+            validate_extra_json_inner(&extra)?;
+        }
         Some(extra)
     };
     Ok(ParsedConnection {
@@ -210,10 +221,12 @@ fn parse_uri_inner(conn_id: &str, uri: &str) -> Result<ParsedConnection, ()> {
 /// `Connection.from_json` (`models/connection.py:597-623`) followed by `Connection.__init__`:
 /// a JSON object of constructor fields, with URI and individual values mutually exclusive.
 pub fn parse_from_json(conn_id: &str, raw: &str) -> Result<ParsedConnection, ParseError> {
-    parse_from_json_inner(conn_id, raw).map_err(|_| ParseError)
+    parse_from_json_inner(conn_id, raw)
+        .map(|(conn, _)| conn)
+        .map_err(|_| ParseError)
 }
 
-fn parse_from_json_inner(conn_id: &str, raw: &str) -> Result<ParsedConnection, ()> {
+fn parse_from_json_inner(conn_id: &str, raw: &str) -> Result<(ParsedConnection, bool), ()> {
     let parsed: Value = serde_json::from_str(raw).map_err(|_| ())?;
     let Value::Object(mut map) = parsed else {
         return Err(());
@@ -266,6 +279,7 @@ fn parse_from_json_inner(conn_id: &str, raw: &str) -> Result<ParsedConnection, (
             _ => return Err(()),
         }
     }
+    let mut from_json_body = true;
     if let Some(uri) = uri.filter(|uri| !uri.is_empty()) {
         let non_empty = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
         let conflicting = conn.conn_type.is_some()
@@ -284,11 +298,14 @@ fn parse_from_json_inner(conn_id: &str, raw: &str) -> Result<ParsedConnection, (
             team_name: conn.team_name,
             ..parsed
         };
+        from_json_body = false;
     }
-    if let Some(extra) = conn.extra.as_deref() {
+    if let Some(extra) = conn.extra.as_deref()
+        && !extra.is_empty()
+    {
         validate_extra_json_inner(extra)?;
     }
-    Ok(conn)
+    Ok((conn, from_json_body))
 }
 
 /// `Connection._normalize_conn_type` (`models/connection.py:229-234`).
@@ -549,5 +566,18 @@ mod tests {
         assert!(parse_uri("x", "a://b://c://d").is_err());
         assert!(parse_uri("x", "http://host:notaport").is_err());
         assert!(parse_from_json("x", r#"{"unknown": 1}"#).is_err());
+    }
+
+    #[test]
+    fn uri_extra_empty_string_matches_airflow_341() {
+        let conn = parse_uri("x", "http://u:p@h/?__extra__=").unwrap();
+        assert_eq!(conn.extra.as_deref(), Some(""));
+
+        // 3.4.1 rejects non-object / invalid __extra__ values.
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=notjson").is_err());
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=1").is_err());
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=null").is_err());
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=[]").is_err());
+        assert!(parse_uri("x", "http://u:p@h/?__extra__=%22hello%22").is_err());
     }
 }
