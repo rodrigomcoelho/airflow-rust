@@ -84,7 +84,7 @@ services:
     environment:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__SCHEDULER__ORPHANED_TASKS_CHECK_INTERVAL: "5"
-      AIRFLOW__SCHEDULER__SCHEDULER_HEALTH_CHECK_THRESHOLD: "5"
+      AIRFLOW__SCHEDULER__SCHEDULER_HEALTH_CHECK_THRESHOLD: "20"
 YAML
     $COMPOSE -f "$override" up -d --no-deps --force-recreate airflow-scheduler >/dev/null
     rm -f "$override"
@@ -126,7 +126,7 @@ done
 [ "${st:-}" = "running" ] || { echo "long task never reached running (state=${st:-null})" >&2; dump_scheduler_log; exit 1; }
 
 stop_scheduler
-sleep 2
+sleep 15
 start_scheduler
 
 # After restart the orphaned running attempt must be handled (reset/fail path) and run reaches a terminal state.
