@@ -14,7 +14,7 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 | item | reference | status | gate |
 |---|---|---|---|
 | `job` row, heartbeat, `complete_execution` | `jobs/job.py:283-302,411-424` | ported | canary, `harness/scheduler/run.sh` |
-| scheduled-run creation + `calculate_dagrun_date_fields` | `SJR:3264-3452` | ported | `harness/scheduler/scheduled-run.sh` |
+| scheduled-run creation + `calculate_dagrun_date_fields` | `SJR:3264-3452` | ported; a plugin timetable is not: its Dag gets no run (logged), and is left out of the due selection for 60 s so that it cannot fill the batch | `harness/scheduler/scheduled-run.sh`; ignored DB test `due_dags` |
 | `_start_queued_dagruns` (max_active_runs per Dag/backfill) | `SJR:3179-3273` | ported | `harness/scheduler/run.sh` |
 | `dagrun_timeout` | `SJR:3330-3360` | ported (SC1) | `harness/scheduler/core-state.sh` |
 | `get_running_dag_runs_to_examine` (config limit, `run_after`, paused/stale) | `DR:795-838` | ported (SC1) | `airflow-scheduler` unit |
