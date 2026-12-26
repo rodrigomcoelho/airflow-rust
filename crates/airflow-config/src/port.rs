@@ -501,23 +501,15 @@ fn shlex_split(command: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// Whether the Rust services can use this broker URL. `rediss://`, the `ssl_*` options and
-/// `global_keyprefix` are refused at start: connecting without TLS or publishing to unprefixed
-/// keys would leave the tasks queued forever, which is worse than a clear failure.
+/// Whether the Rust services can use this broker URL. `redis://` and `rediss://` (TLS) are
+/// accepted; everything else is refused at start.
 pub fn validate_redis_broker(url: &str) -> Result<(), String> {
     let scheme = url
         .split_once("://")
         .map(|(scheme, _)| scheme.to_ascii_lowercase())
         .unwrap_or_default();
     match scheme.as_str() {
-        "redis" => {}
-        "rediss" => {
-            return Err(
-                "the broker URL uses rediss:// (TLS), which this build does not support for \
-                 Redis; use redis:// or terminate TLS in front of Redis"
-                    .to_string(),
-            );
-        }
+        "redis" | "rediss" => {}
         "" => {
             return Err(format!(
                 "the broker URL is not a Redis URL (no scheme); expected redis://host:port/db ({})",
@@ -531,28 +523,41 @@ pub fn validate_redis_broker(url: &str) -> Result<(), String> {
             ));
         }
     }
-    // `ssl_cert`/`ssl_key`/`ssl_cacert` only matter when `ssl_active` is true
-    // (`default_celery.py:230-275`); a leftover certificate must not stop a plain Redis start.
-    let ssl = get("celery", "ssl_active")
-        .and_then(|value| parse_bool(&value))
-        .unwrap_or(false);
-    if ssl {
-        return Err(
-            "[celery] ssl_active = true requests TLS, which this build does not support for \
-             Redis; use a plain redis:// broker"
-                .to_string(),
-        );
+    refuse_ssl_parameters(url)
+}
+
+/// 3.4.1 applies `ssl_*` query parameters of the broker URL; the Rust client would drop them and
+/// trust the system CAs instead. Only known names are printed: the text after a `?` can be part
+/// of a badly encoded password.
+fn refuse_ssl_parameters(url: &str) -> Result<(), String> {
+    const KNOWN: [&str; 7] = [
+        "ssl_ca_certs",
+        "ssl_ca_data",
+        "ssl_ca_path",
+        "ssl_cert_reqs",
+        "ssl_certfile",
+        "ssl_check_hostname",
+        "ssl_keyfile",
+    ];
+    let query = url.split_once('?').map_or("", |(_, query)| query);
+    let query = query.split_once('#').map_or(query, |(query, _)| query);
+    let mut names: Vec<&str> = form_urlencoded::parse(query.as_bytes())
+        .filter(|(name, _)| name.to_ascii_lowercase().starts_with("ssl_"))
+        .map(|(name, _)| {
+            let known = KNOWN.iter().find(|known| name.eq_ignore_ascii_case(known));
+            known.copied().unwrap_or("ssl_*")
+        })
+        .collect();
+    if names.is_empty() {
+        return Ok(());
     }
-    if get("celery_broker_transport_options", "global_keyprefix")
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        return Err(
-            "[celery_broker_transport_options] global_keyprefix is not supported: the Rust \
-             services would publish to keys no Python worker reads"
-                .to_string(),
-        );
-    }
-    Ok(())
+    names.sort_unstable();
+    names.dedup();
+    Err(format!(
+        "the broker URL sets {}: TLS parameters in the URL are not supported. Remove them and use \
+         the [celery] ssl_active, ssl_cacert, ssl_cert, ssl_key and ssl_mutual_tls options",
+        names.join(", ")
+    ))
 }
 
 /// A broker URL with the password replaced, for messages that must show it at all.

@@ -15,6 +15,7 @@ path = "src/lib.rs"
 [dependencies]
 base64 = { workspace = true }
 chrono = { workspace = true }
+form_urlencoded = { workspace = true }
 getrandom = { workspace = true }
 libc = { workspace = true }
 rustls = { workspace = true }

@@ -58,6 +58,25 @@ with DAG(
 ) as identity:
     EmptyOperator(task_id="identity")
 
+with DAG(
+    dag_id="mutation_hook_retry",
+    schedule=None,
+    start_date=datetime(2024, 1, 1),
+    catchup=False,
+    tags=["harness"],
+) as retry:
+    # Fails its first try; the retry is refreshed from the task at scheduling, where the hook
+    # runs again (Mode Refresh).
+    # The delay leaves time to stop the worker before either retry is due.
+    # `parked`: the hook changes the state of its retry, which wins over the scheduling write.
+    for task_id in ("flaky", "parked"):
+        BashOperator(
+            task_id=task_id,
+            bash_command="exit 1",
+            retries=1,
+            retry_delay=timedelta(seconds=20),
+        )
+
 # Six distinct Dag versions in one child exercise its four-document cache.
 for number in range(1, 6):
     with DAG(
