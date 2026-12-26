@@ -16,9 +16,22 @@ psql_q() {
   $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null
 }
 
+dump_scheduler_log() {
+  echo "===scheduler log (${MODE})===" >&2
+  if [ "$MODE" = "--rust" ]; then
+    tail -200 /tmp/scheduler-local-executor.log >&2 2>&1 || true
+  else
+    $COMPOSE logs --no-color --tail=200 airflow-scheduler >&2 2>&1 || true
+  fi
+}
+
 cleanup() {
-  kill_own "airflow-scheduler"
-  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+  if [ "$MODE" = "--rust" ]; then
+    kill_own "airflow-scheduler"
+  else
+    $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
+    $COMPOSE up -d --no-deps airflow-scheduler >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
@@ -33,6 +46,7 @@ wait_state() {
   echo "timeout waiting for ${dag_id}.${run_id} state=${want} got=${got}" >&2
   psql_q "select dag_id,run_id,state from dag_run where dag_id like 'local_executor_%' order by dag_id,run_id" >&2 || true
   psql_q "select dag_id,run_id,task_id,state,try_number,max_tries from task_instance where dag_id like 'local_executor_%' order by dag_id,run_id,task_id" >&2 || true
+  dump_scheduler_log
   return 1
 }
 
@@ -62,7 +76,24 @@ start_scheduler() {
   if [ "$MODE" = "--rust" ]; then
     (AIRFLOW__CORE__EXECUTOR=LocalExecutor sh scripts/run-rust-scheduler.sh > /tmp/scheduler-local-executor.log 2>&1 &)
   else
-    $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+    local override
+    override="$(mktemp /tmp/local-exec-override.XXXXXX.yaml)"
+    cat > "$override" <<'YAML'
+services:
+  airflow-scheduler:
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+YAML
+    $COMPOSE -f "$override" up -d --no-deps --force-recreate airflow-scheduler >/dev/null
+    rm -f "$override"
+  fi
+}
+
+stop_scheduler() {
+  if [ "$MODE" = "--rust" ]; then
+    kill_own "airflow-scheduler"
+  else
+    $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
   fi
 }
 
@@ -90,13 +121,9 @@ for _ in $(seq 1 60); do
   [ "$st" = "running" ] && break
   sleep 1
 done
-[ "${st:-}" = "running" ] || { echo "long task never reached running (state=${st:-null})" >&2; exit 1; }
+[ "${st:-}" = "running" ] || { echo "long task never reached running (state=${st:-null})" >&2; dump_scheduler_log; exit 1; }
 
-if [ "$MODE" = "--rust" ]; then
-  kill_own "airflow-scheduler"
-else
-  $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
-fi
+stop_scheduler
 sleep 2
 start_scheduler
 
@@ -109,7 +136,8 @@ wait_state local_executor_long long1 failed 180
   if [ "$MODE" = "--rust" ]; then
     ps -o pid,rss,command -p $(pgrep -f "airflow-scheduler|airflow-worker --local-executor" | tr '\n' ',' | sed 's/,$//') 2>/dev/null || true
   else
-    $COMPOSE exec -T airflow-scheduler sh -c 'ps -o pid,rss,args -p 1 $(pgrep -af "airflow scheduler|LocalExecutor" | cut -d" " -f1 | tr "\n" " ") 2>/dev/null || ps -o pid,rss,args' 2>/dev/null || true
+    $COMPOSE exec -T airflow-scheduler sh -c 'ps -o pid,rss,args -p 1 $(pgrep -af "airflow scheduler|LocalExecutor" | cut -d" " -f1 | tr "\\n" " ") 2>/dev/null || ps -o pid,rss,args' 2>/dev/null || true
   fi
 } > "/tmp/local-executor-memory-${MODE#--}.txt" 2>&1 || true
+cat "/tmp/local-executor-memory-${MODE#--}.txt" >&2 || true
 dump
