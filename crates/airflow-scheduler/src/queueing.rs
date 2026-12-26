@@ -1031,8 +1031,7 @@ impl Scheduler {
                 .local_executor
                 .as_ref()
                 .expect("local executor")
-                .send(self.pool, self.job_id, &inbound)
-                .await;
+                .send(&inbound);
             match send_result {
                 Ok(()) => {
                     println!("airflow-scheduler: queued {label}");

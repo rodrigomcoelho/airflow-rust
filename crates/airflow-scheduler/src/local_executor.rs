@@ -31,6 +31,8 @@ struct Inner {
     fatal: bool,
     in_flight: HashMap<String, String>, // external_id -> ti id
     ready: VecDeque<Outbound>,
+    /// Attempts of a dead supervisor that sent no result, kept until their failure is stored.
+    lost: HashMap<String, String>,
 }
 
 struct Running {
@@ -43,8 +45,9 @@ struct Running {
 }
 
 impl LocalExecutorSupervisor {
-    pub fn start(parallelism: i64) -> Result<Self, SchedulerError> {
-        let supervisor = Self {
+    /// A supervisor with no child process.
+    fn without_child(parallelism: i64) -> Self {
+        Self {
             parallelism,
             inner: Arc::new(Mutex::new(Inner {
                 running: None,
@@ -53,8 +56,18 @@ impl LocalExecutorSupervisor {
                 fatal: false,
                 in_flight: HashMap::new(),
                 ready: VecDeque::new(),
+                lost: HashMap::new(),
             })),
-        };
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle() -> Self {
+        Self::without_child(1)
+    }
+
+    pub fn start(parallelism: i64) -> Result<Self, SchedulerError> {
+        let supervisor = Self::without_child(parallelism);
         // spawn synchronously for the first attempt; death handling is not needed yet
         supervisor.spawn_sync()?;
         Ok(supervisor)
@@ -155,7 +168,7 @@ impl LocalExecutorSupervisor {
         Ok(())
     }
 
-    pub async fn ensure_running(&self, pool: &PgPool, job_id: i32) -> Result<(), SchedulerError> {
+    pub fn ensure_running(&self) -> Result<(), SchedulerError> {
         // Handle a dead supervisor before (re)spawning.
         let dead_running = {
             let mut inner = self
@@ -196,74 +209,18 @@ impl LocalExecutorSupervisor {
             }
             // End the process group so no task survives.
             kill_group(running.pgid, "-KILL");
-            // Drain whatever results arrived before death, including any deferred ones.
-            let mut drained: VecDeque<Outbound> = {
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                std::mem::take(&mut inner.ready)
-            };
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             while let Ok(result) = running.result_rx.try_recv() {
-                drained.push_back(result);
+                inner.ready.push_back(result);
             }
-            let mut in_flight = {
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                std::mem::take(&mut inner.in_flight)
-            };
-            while let Some(result) = drained.pop_front() {
-                match crate::local_executor::apply_result(pool, job_id, &result).await {
-                    Ok(()) => {
-                        in_flight.remove(&result.external_id);
-                    }
-                    Err(err) => {
-                        drained.push_front(result);
-                        let mut inner = self
-                            .inner
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        for (external_id, ti_id) in in_flight {
-                            inner.in_flight.insert(external_id, ti_id);
-                        }
-                        while let Some(r) = drained.pop_back() {
-                            inner.ready.push_front(r);
-                        }
-                        return Err(err);
-                    }
-                }
+            let mut lost = std::mem::take(&mut inner.in_flight);
+            for result in &inner.ready {
+                lost.remove(&result.external_id);
             }
-            // Then fail the rest at once.
-            for (external_id, ti_id) in in_flight {
-                let guard = crate::port::FailureGuard {
-                    external_executor_id: &external_id,
-                    queued_by_job_id: job_id,
-                    reject_resumed_success: false,
-                    log_event: None,
-                };
-                match crate::port::handle_attempt_failure(
-                    pool,
-                    &ti_id,
-                    &["queued", "running"],
-                    "local executor supervisor died",
-                    None,
-                    Some(guard),
-                )
-                .await
-                {
-                    Ok(_) => {}
-                    Err(err) => {
-                        let mut inner = self
-                            .inner
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        inner.in_flight.insert(external_id, ti_id);
-                        return Err(SchedulerError::Database(err));
-                    }
-                }
-            }
+            inner.lost.extend(lost);
         }
 
         // Spawn if needed.
@@ -280,13 +237,8 @@ impl LocalExecutorSupervisor {
         Ok(())
     }
 
-    pub async fn send(
-        &self,
-        pool: &PgPool,
-        job_id: i32,
-        inbound: &Inbound,
-    ) -> Result<(), SchedulerError> {
-        self.ensure_running(pool, job_id).await?;
+    pub fn send(&self, inbound: &Inbound) -> Result<(), SchedulerError> {
+        self.ensure_running()?;
         // extract ti id
         let ti_id = inbound
             .workload
@@ -354,42 +306,60 @@ impl LocalExecutorSupervisor {
         }
     }
 
-    pub fn poll_ready(&self) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut drained = Vec::new();
-        if let Some(running) = &inner.running {
-            while let Ok(result) = running.result_rx.try_recv() {
-                drained.push(result);
-            }
+    /// Store what the supervisor reported and fail what a dead one left behind. A result or an
+    /// attempt is forgotten only once stored, so a database error leaves it for the next pass.
+    pub async fn sync(&self, pool: &PgPool, job_id: i32) -> Result<(), SchedulerError> {
+        loop {
+            let next = {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let inner = &mut *inner;
+                if let Some(running) = &inner.running {
+                    inner.ready.extend(running.result_rx.try_iter());
+                }
+                inner.ready.front().cloned()
+            };
+            let Some(result) = next else { break };
+            apply_result(pool, job_id, &result).await?;
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.ready.pop_front();
+            inner.in_flight.remove(&result.external_id);
         }
-        inner.ready.extend(drained);
-    }
-
-    pub fn peek_result(&self) -> Option<Outbound> {
-        let inner = self
+        let lost = self
             .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.ready.front().cloned()
-    }
-
-    pub fn pop_result(&self) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.ready.pop_front();
-    }
-
-    pub fn remove_in_flight(&self, external_id: &str) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.in_flight.remove(external_id);
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .lost
+            .clone();
+        for (external_id, ti_id) in lost {
+            let guard = crate::port::FailureGuard {
+                external_executor_id: &external_id,
+                queued_by_job_id: job_id,
+                reject_resumed_success: false,
+                log_event: None,
+            };
+            crate::port::handle_attempt_failure(
+                pool,
+                &ti_id,
+                &["queued", "running"],
+                "local executor supervisor died",
+                None,
+                Some(guard),
+            )
+            .await
+            .map_err(SchedulerError::Database)?;
+            self.inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .lost
+                .remove(&external_id);
+        }
+        Ok(())
     }
 
     pub fn is_fatal(&self) -> bool {
@@ -399,97 +369,33 @@ impl LocalExecutorSupervisor {
             .fatal
     }
 
+    /// `LocalExecutor.end`: close the input and wait for every running task, however long. An
+    /// outcome that cannot be stored here is left to the next scheduler's orphan reset.
     pub async fn end(&self, pool: &PgPool, job_id: i32) {
-        let running = {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            inner.running.take()
-        };
-        if let Some(running) = running {
-            // close stdin -> EOF after running tasks
-            drop(running.to_child);
-            // read results until disconnected/dead, but do not hang forever on a stuck task
-            let deadline = Instant::now() + Duration::from_secs(30);
-            loop {
-                match running.result_rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(result) => {
-                        if crate::local_executor::apply_result(pool, job_id, &result)
-                            .await
-                            .is_ok()
-                        {
-                            self.remove_in_flight(&result.external_id);
-                        }
+        if let Err(err) = self.sync(pool, job_id).await {
+            eprintln!("airflow-scheduler: local executor shutdown: {err}");
+        }
+        let running = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .running
+            .take();
+        let Some(running) = running else { return };
+        drop(running.to_child);
+        // Only the disconnect (supervisor stdout closed) ends the wait: `dead` is already set
+        // by the writer thread as soon as the input is closed.
+        loop {
+            match running.result_rx.try_recv() {
+                Ok(result) => {
+                    if let Err(err) = apply_result(pool, job_id, &result).await {
+                        eprintln!("airflow-scheduler: local executor shutdown: {err}");
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if running.dead.load(Ordering::SeqCst) || Instant::now() >= deadline {
-                            break;
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-            }
-            while let Ok(result) = running.result_rx.try_recv() {
-                if crate::local_executor::apply_result(pool, job_id, &result)
-                    .await
-                    .is_ok()
-                {
-                    self.remove_in_flight(&result.external_id);
+                Err(mpsc::TryRecvError::Empty) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-            }
-            // Drain any deferred results and fail remaining in-flight attempts.
-            self.poll_ready();
-            while let Some(result) = self.peek_result() {
-                if crate::local_executor::apply_result(pool, job_id, &result)
-                    .await
-                    .is_ok()
-                {
-                    self.pop_result();
-                    self.remove_in_flight(&result.external_id);
-                } else {
-                    break;
-                }
-            }
-            let remaining: Vec<(String, String)> = {
-                let inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                inner
-                    .in_flight
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            };
-            for (external_id, ti_id) in remaining {
-                let guard = crate::port::FailureGuard {
-                    external_executor_id: &external_id,
-                    queued_by_job_id: job_id,
-                    reject_resumed_success: false,
-                    log_event: None,
-                };
-                if crate::port::handle_attempt_failure(
-                    pool,
-                    &ti_id,
-                    &["queued", "running"],
-                    "local executor scheduler shutdown",
-                    None,
-                    Some(guard),
-                )
-                .await
-                .is_ok()
-                {
-                    self.remove_in_flight(&external_id);
-                }
-            }
-            // kill group if still alive
-            if !running.dead.load(Ordering::SeqCst) {
-                kill_group(running.pgid, "-TERM");
-                std::thread::sleep(Duration::from_millis(200));
-                if !running.dead.load(Ordering::SeqCst) {
-                    kill_group(running.pgid, "-KILL");
-                }
+                Err(mpsc::TryRecvError::Disconnected) => break,
             }
         }
     }
@@ -589,5 +495,70 @@ pub async fn apply_result(
             .map_err(SchedulerError::Database)?;
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn supervisor(running: Option<Running>) -> LocalExecutorSupervisor {
+        let executor = LocalExecutorSupervisor::idle();
+        executor.inner.lock().unwrap().running = running;
+        executor
+    }
+
+    fn down_database() -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .expect("lazy pool")
+    }
+
+    fn result(external_id: &str, outcome: Outcome) -> Outbound {
+        Outbound {
+            external_id: external_id.to_string(),
+            outcome,
+            exit_code: None,
+            message: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_database_error_keeps_results_and_lost_attempts() {
+        let executor = supervisor(None);
+        {
+            let mut inner = executor.inner.lock().unwrap();
+            inner.ready.push_back(result("r", Outcome::Failed));
+            inner.lost.insert("a".into(), "ti-a".into());
+            inner.lost.insert("b".into(), "ti-b".into());
+        }
+        let pool = down_database();
+        assert!(executor.sync(&pool, 1).await.is_err());
+        assert_eq!(executor.inner.lock().unwrap().ready.len(), 1);
+        executor.inner.lock().unwrap().ready.clear();
+        assert!(executor.sync(&pool, 1).await.is_err());
+        assert_eq!(executor.inner.lock().unwrap().lost.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn end_waits_for_the_supervisor_to_close_its_output() {
+        let (to_child, _from_scheduler) = mpsc::sync_channel(1);
+        let (results, result_rx) = mpsc::channel();
+        let executor = supervisor(Some(Running {
+            pgid: 0,
+            to_child,
+            result_rx,
+            // The writer thread marks this as soon as the input closes.
+            dead: Arc::new(AtomicBool::new(true)),
+            _threads: Vec::new(),
+            reader_handle: None,
+        }));
+        let task = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            results.send(result("a", Outcome::Ended)).is_ok()
+        });
+        executor.end(&down_database(), 1).await;
+        assert!(task.join().unwrap(), "end() returned before the task did");
     }
 }

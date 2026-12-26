@@ -1265,19 +1265,8 @@ impl Scheduler {
         actions += self.check_trigger_timeouts().await?;
         actions += self.check_awaiting_input_timeouts().await?;
         if let Some(executor) = &self.local_executor {
-            executor.ensure_running(self.pool, self.job_id).await?;
-            executor.poll_ready();
-            while let Some(result) = executor.peek_result() {
-                match crate::local_executor::apply_result(self.pool, self.job_id, &result).await {
-                    Ok(()) => {
-                        executor.pop_result();
-                        executor.remove_in_flight(&result.external_id);
-                    }
-                    Err(err) => {
-                        return Err(err);
-                    }
-                }
-            }
+            executor.ensure_running()?;
+            executor.sync(self.pool, self.job_id).await?;
             if executor.is_fatal() {
                 return Err(SchedulerError::Config(
                     "local executor supervisor is not available".into(),
@@ -1880,7 +1869,7 @@ impl Scheduler {
         let rows = sqlx::query(
             r#"
             select ti.id::text as id, ti.dag_id, ti.run_id,
-                   ti.external_executor_id, ti.executor
+                   ti.external_executor_id
             from task_instance ti
             join job j on j.id = ti.queued_by_job_id
             join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -1897,14 +1886,12 @@ impl Scheduler {
         let mut actions = 0;
         for row in &rows {
             let id: String = row.get("id");
-            let can_adopt = row
-                .try_get::<Option<String>, _>("external_executor_id")?
-                .is_some()
+            // Only Celery can adopt: `LocalExecutor` keeps `try_adopt_task_instances`, which
+            // hands every attempt back to be reset.
+            let can_adopt = self.local_executor.is_none()
                 && row
-                    .try_get::<Option<String>, _>("executor")?
-                    .is_some_and(|executor| {
-                        !executor.to_ascii_lowercase().contains("localexecutor")
-                    });
+                    .try_get::<Option<String>, _>("external_executor_id")?
+                    .is_some();
             if can_adopt {
                 sqlx::query(
                     "update task_instance set queued_by_job_id = $2, last_heartbeat_at = coalesce(last_heartbeat_at, now()), updated_at = now() where id = $1::uuid",
@@ -2524,6 +2511,67 @@ mod tests {
                 .expect("callbacks");
         assert_eq!(callbacks, 1);
         scheduler.complete().await.expect("job complete");
+    }
+
+    /// `try_adopt_task_instances`: Celery keeps its attempt, `LocalExecutor` hands it back.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    #[allow(unsafe_code)]
+    async fn only_celery_adopts_an_orphaned_attempt() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        unsafe {
+            std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn());
+            std::env::set_var("AIRFLOW__CORE__EXECUTOR", "CeleryExecutor");
+        }
+        let mut config = SchedulerConfig::from_config().expect("config");
+        config.redis_url = None;
+        let mut scheduler = Scheduler::start(config).await.expect("scheduler start");
+        let pool = scheduler.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('orphan', false, false, 'dags-folder', '/opt/airflow/dags/orphan.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            values (nextval('dag_run_id_seq'), 'orphan', 'r', 'manual', now(), 'running', now());
+            insert into job (id, job_type, state, latest_heartbeat)
+            values (1000000, 'SchedulerJob', 'failed', now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, state, working_set, queued_by_job_id,
+                                       external_executor_id)
+            values ('00000000-0000-4000-8000-0000000000bb'::uuid, 't', 'orphan', 'r', 1, 0,
+                    'default_pool', 1, 'default', 'queued', true, 1000000, 'ext');
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        let owner = "select queued_by_job_id, state from task_instance where working_set";
+
+        scheduler
+            .adopt_or_reset_orphaned_tasks()
+            .await
+            .expect("adopt");
+        let row: (Option<i32>, Option<String>) =
+            sqlx::query_as(owner).fetch_one(pool).await.expect("row");
+        assert_eq!(row, (Some(scheduler.job_id), Some("queued".to_string())));
+
+        scheduler.local_executor = Some(crate::local_executor::LocalExecutorSupervisor::idle());
+        sqlx::query("update task_instance set queued_by_job_id = 1000000")
+            .execute(pool)
+            .await
+            .expect("orphan again");
+        scheduler
+            .adopt_or_reset_orphaned_tasks()
+            .await
+            .expect("reset");
+        let row: (Option<i32>, Option<String>) =
+            sqlx::query_as(owner).fetch_one(pool).await.expect("row");
+        assert_eq!(row.1, None, "reset to a fresh attempt");
     }
 
     #[test]
