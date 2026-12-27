@@ -1244,6 +1244,9 @@ fn same_origin(current_uri: &str, compare_uri: &str) -> bool {
     current == compare
 }
 
+/// Werkzeug's `MAX_FORM_PARTS`, as Flask sets it.
+const MAX_FORM_PARTS: usize = 1_000;
+
 struct FormData {
     fields: Vec<(String, String)>,
 }
@@ -1328,21 +1331,25 @@ impl FormData {
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())?;
         let boundary = multipart_boundary(content_type)?;
-        let delimiter = format!("--{boundary}");
-        let delimiter_bytes = delimiter.as_bytes();
-        let mut search = 0;
-        let first = loop {
-            let index = find_bytes(body.get(search..)?, delimiter_bytes)? + search;
-            if index == 0 || body[index - 1] == b'\n' {
-                break index;
-            }
-            search = index + 1;
+        // Every needle starts at a line break, which a boundary cannot contain: each search stays
+        // linear and stops at the first hit, so the whole body is scanned once.
+        let marker = format!("\n--{boundary}");
+        let marker = marker.as_bytes();
+        let first = if body.starts_with(&marker[1..]) {
+            0
+        } else {
+            find_bytes(body, marker)? + 1
         };
-        let mut position = first + delimiter_bytes.len();
+        let mut position = first + marker.len() - 1;
         let mut fields = Vec::new();
+        let mut parts = 0;
         loop {
             if body.get(position..position + 2) == Some(b"--") {
                 break;
+            }
+            parts += 1;
+            if parts > MAX_FORM_PARTS {
+                return None;
             }
             if body.get(position..position + 2) == Some(b"\r\n") {
                 position += 2;
@@ -1351,24 +1358,24 @@ impl FormData {
             } else {
                 return None;
             }
-            let (header_end, separator_len) =
-                if let Some(offset) = find_bytes(body.get(position..)?, b"\r\n\r\n") {
-                    (position + offset, 4)
+            let rest = body.get(position..)?;
+            let (offset, separator_len) = (0..rest.len()).find_map(|at| {
+                if rest[at..].starts_with(b"\n\n") {
+                    Some((at, 2))
+                } else if rest[at..].starts_with(b"\r\n\r\n") {
+                    Some((at, 4))
                 } else {
-                    let offset = find_bytes(body.get(position..)?, b"\n\n")?;
-                    (position + offset, 2)
-                };
+                    None
+                }
+            })?;
+            let header_end = position + offset;
             let header_text = String::from_utf8_lossy(&body[position..header_end]);
             let content_start = header_end + separator_len;
-            let crlf_marker = format!("\r\n--{boundary}");
-            let lf_marker = format!("\n--{boundary}");
-            let (next, marker_len) = if let Some(offset) =
-                find_bytes(body.get(content_start..)?, crlf_marker.as_bytes())
-            {
-                (content_start + offset, crlf_marker.len())
+            let found = content_start + find_bytes(body.get(content_start..)?, marker)?;
+            let next = if found > content_start && body[found - 1] == b'\r' {
+                found - 1
             } else {
-                let offset = find_bytes(body.get(content_start..)?, lf_marker.as_bytes())?;
-                (content_start + offset, lf_marker.len())
+                found
             };
             let mut name = None;
             for line in header_text.split('\n') {
@@ -1387,7 +1394,7 @@ impl FormData {
                     String::from_utf8_lossy(&body[content_start..next]).into_owned(),
                 ));
             }
-            position = next + marker_len;
+            position = found + marker.len();
         }
         Some(Self { fields })
     }
@@ -2670,6 +2677,23 @@ mod tests {
         let mut no_boundary = HeaderMap::new();
         no_boundary.insert(header::CONTENT_TYPE, "multipart/form-data".parse().unwrap());
         assert!(FormData::parse_multipart(&no_boundary, body).is_none());
+    }
+
+    #[test]
+    fn multipart_parts_are_limited_and_take_the_first_line_break() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            "multipart/form-data; boundary=b".parse().unwrap(),
+        );
+        let part = "--b\nContent-Disposition: form-data; name=\"a\"\n\n1\n";
+        let parse = |body: String| FormData::parse_multipart(&headers, body.as_bytes());
+        let body = |parts| format!("{}--b--\n", part.repeat(parts));
+        assert_eq!(parse(body(MAX_FORM_PARTS)).unwrap().fields.len(), 1_000);
+        assert!(parse(body(MAX_FORM_PARTS + 1)).is_none());
+        // A later CRLF does not move the end of an earlier LF part.
+        let mixed = format!("preamble\n{part}{}", "--b\r\nX: y\r\n\r\nx\r\n--b--\r\n");
+        assert_eq!(parse(mixed).unwrap().get("a"), Some("1"));
     }
 
     #[test]

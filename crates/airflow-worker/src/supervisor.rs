@@ -357,10 +357,18 @@ impl WorkerRuntime {
         match run_response {
             Ok(response) if response.success() => {
                 on_started(pid);
-                let context = if response.body.is_empty() {
-                    json!({})
-                } else {
-                    serde_json::from_slice::<Value>(&response.body).unwrap_or_else(|_| json!({}))
+                // The task must not start on an empty context; 3.4.1 fails the attempt.
+                let context = match start_context(&response.body) {
+                    Ok(context) => context,
+                    Err(err) => {
+                        monitor.kill(SIGKILL, false, Duration::from_secs(5), Some(SIGKILL));
+                        if monitor.exit_code.is_some() {
+                            guard.disarm();
+                        }
+                        return Err(TaskRunError::ack(format!(
+                            "invalid task start response: {err}"
+                        )));
+                    }
                 };
                 let should_retry = context
                     .get("should_retry")
@@ -543,6 +551,11 @@ pub struct TaskShared {
     pub config: Arc<SupervisorConfig>,
     pub lifecycle: Mutex<Lifecycle>,
     exit_code: std::sync::atomic::AtomicI32,
+}
+
+/// The `TIRunContext` of an accepted task start.
+fn start_context(body: &[u8]) -> Result<Value, serde_json::Error> {
+    serde_json::from_slice(body)
 }
 
 const STATES_SENT_DIRECTLY: [&str; 5] = [
@@ -1647,5 +1660,36 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], expected);
         assert_eq!(lines[1], "second");
+    }
+
+    #[test]
+    fn a_task_start_response_that_is_not_a_context_is_an_error() {
+        assert!(start_context(br#"{"should_retry": true}"#).is_ok());
+        assert!(start_context(b"").is_err());
+        assert!(start_context(br#"{"should_re"#).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_xcom_count_is_an_error_not_zero() {
+        let response = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 0\r\n\
+                        content-range: map_indexes many\r\n\r\n";
+        let shared = Arc::new(TaskShared {
+            ti_id: "ti".into(),
+            api: Arc::new(crate::api::fake_api(vec![response.into()])),
+            masker: Arc::new(Mutex::new(Masker::default())),
+            log: Arc::new(
+                TaskLog::open("ti".into(), None, Arc::new(Mutex::new(Masker::default())))
+                    .expect("log"),
+            ),
+            hostname: "h".into(),
+            unixname: "u".into(),
+            pid: 1,
+            config: Arc::new(SupervisorConfig::new(true)),
+            lifecycle: Mutex::new(Lifecycle::default()),
+            exit_code: std::sync::atomic::AtomicI32::new(0),
+        });
+        let message = json!({"type": "GetXComCount", "dag_id": "d", "run_id": "r",
+                             "task_id": "t", "key": "k"});
+        assert!(protocol::handle_request(&shared, &message).is_err());
     }
 }

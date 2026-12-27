@@ -652,7 +652,10 @@ class Runner:
                     await log.awarning("on_kill() raised an exception", name=name, exc_info=True)
             raise
         except Exception:
-            emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
+            if self.stopping:
+                traceback.print_exc()
+            else:
+                emit({"type": "failed", "id": trigger_id, "traceback": traceback.format_exc()})
         finally:
             # cleanup() may still make SDK calls: keep the trigger id until it ends.
             try:
@@ -708,7 +711,10 @@ class Runner:
         if self.triggers.get(trigger_id) is task:
             del self.triggers[trigger_id]
         self.legacy.pop(trigger_id, None)
-        self.finish(trigger_id)
+        # A stopping runner reports nothing: the parent fails the task of a trigger that
+        # finished without an event, and these wait for the next triggerer (3.4.1).
+        if not self.stopping:
+            self.finish(trigger_id)
 
     async def create(self, command):
         trigger_id = command["id"]

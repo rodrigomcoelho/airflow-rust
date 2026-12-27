@@ -294,7 +294,7 @@ use airflow_dags::bulk::{ActionKind, BulkActionError, BulkEnvelope};
 
 const BODY_LIMIT: usize = 1 << 20;
 
-fn is_json_content_type(headers: &axum::http::HeaderMap) -> bool {
+pub(super) fn is_json_content_type(headers: &axum::http::HeaderMap) -> bool {
     match headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())

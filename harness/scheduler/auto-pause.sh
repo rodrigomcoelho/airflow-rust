@@ -7,6 +7,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
 COMPOSE="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml"

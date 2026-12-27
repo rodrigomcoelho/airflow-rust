@@ -167,7 +167,11 @@ pub fn handle_request(shared: &TaskShared, msg: &Value) -> HandlerResult {
                     "Unable to parse Content-Range header from HEAD xcoms",
                 ));
             };
-            let len: i64 = rest.trim().parse().unwrap_or(0);
+            let Ok(len) = rest.trim().parse::<i64>() else {
+                return Err(transport_error_body(
+                    "Unable to parse Content-Range header from HEAD xcoms",
+                ));
+            };
             Ok(Reply::Body(
                 json!({"len": len, "type": "XComCountResponse"}),
             ))

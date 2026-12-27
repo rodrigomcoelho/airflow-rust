@@ -72,6 +72,27 @@ async fn snapshot() -> Result<Arc<Value>, String> {
     Ok(value)
 }
 
+/// Whether a plugin registers code the reference api-server runs inside some writes (listeners,
+/// partition mappers). `true` when that cannot be known.
+pub async fn api_write_hooks() -> bool {
+    snapshot()
+        .await
+        .map_or(true, |snapshot| registers_write_hooks(&snapshot))
+}
+
+fn registers_write_hooks(snapshot: &Value) -> bool {
+    let empty = |value: &Value| value.as_array().is_some_and(Vec::is_empty);
+    !snapshot.get("partition_mappers").is_some_and(empty)
+        || !snapshot
+            .get("plugins")
+            .and_then(Value::as_array)
+            .is_some_and(|plugins| {
+                plugins
+                    .iter()
+                    .all(|p| p.get("listeners").is_some_and(empty))
+            })
+}
+
 async fn request_legacy(request: Value) -> Result<String, String> {
     Ok(run_child(&request).await?.to_string())
 }
@@ -880,6 +901,15 @@ fn validate_menu_item(value: &Value) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn write_hooks_are_listeners_or_partition_mappers() {
+        let snapshot = |listeners: Value, mappers: Value| json!({"plugins": [{"listeners": listeners}], "partition_mappers": mappers});
+        assert!(!registers_write_hooks(&snapshot(json!([]), json!([]))));
+        assert!(registers_write_hooks(&snapshot(json!(["l"]), json!([]))));
+        assert!(registers_write_hooks(&snapshot(json!([]), json!(["m"]))));
+        assert!(registers_write_hooks(&json!({})));
+    }
+
     use super::*;
 
     #[test]

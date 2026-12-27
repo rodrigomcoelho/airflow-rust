@@ -186,6 +186,7 @@ mod tests {
             last_orphanage: Mutex::new(None),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
+            not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: Mutex::new(HashSet::new()),
             partition_unreachable_seen: Mutex::new(HashSet::new()),
