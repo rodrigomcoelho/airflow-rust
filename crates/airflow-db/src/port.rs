@@ -148,16 +148,116 @@ pub fn database_url() -> String {
     normalize_dsn(&configured_dsn())
 }
 
-/// SQLAlchemy drivers carry a `+driver` suffix that libpq does not understand.
+/// SQLAlchemy drivers carry a `+driver` suffix that libpq does not understand. Also applies
+/// libpq's `sslmode` rules, which under `prefer` opens one connection to the server.
 pub fn normalize_dsn(dsn: &str) -> String {
     match dsn.split_once("://") {
         Some((scheme, rest))
             if scheme.starts_with("postgresql") || scheme.starts_with("postgres") =>
         {
-            format!("postgres://{rest}")
+            let env = |name: &str| std::env::var(name).ok();
+            clear_after_failed_handshake(libpq_sslmode(format!("postgres://{rest}"), env))
         }
         _ => dsn.to_string(),
     }
+}
+
+/// Spell out in the DSN what libpq does with `sslmode` and sqlx does not.
+fn libpq_sslmode(mut dsn: String, env: impl Fn(&str) -> Option<String>) -> String {
+    const ROOT_KEYS: [&str; 3] = ["sslrootcert", "ssl-root-cert", "ssl-ca"];
+    let Ok(url) = url::Url::parse(&dsn) else {
+        return dsn;
+    };
+    let param = |keys: &[&str]| {
+        url.query_pairs()
+            .filter(|(key, _)| keys.contains(&key.as_ref()))
+            .last()
+            .map(|(_, value)| value.into_owned())
+    };
+    let mode = param(&["sslmode", "ssl-mode"])
+        .or_else(|| env("PGSSLMODE"))
+        .map_or_else(|| "prefer".to_string(), |mode| mode.to_ascii_lowercase());
+    let root = param(&ROOT_KEYS).or_else(|| env("PGSSLROOTCERT"));
+    let default_root = env("HOME").map(|home| format!("{home}/.postgresql/root.crt"));
+    let exists = |path: &String| std::path::Path::new(path).exists();
+    let socket = url
+        .host_str()
+        .is_some_and(|host| host.to_ascii_lowercase().starts_with("%2f"))
+        || param(&["host"]).is_some_and(|host| host.starts_with('/'));
+    let (new_mode, new_root) = if socket {
+        // libpq ignores `sslmode` on a Unix socket.
+        (Some("disable"), None)
+    } else if root.as_deref() == Some("system") {
+        // libpq: the system roots, always with full verification.
+        if let Some((base, query)) = dsn.split_once('?') {
+            let kept: Vec<&str> = query
+                .split('&')
+                .filter(|pair| !ROOT_KEYS.contains(&pair.split('=').next().unwrap_or(pair)))
+                .collect();
+            dsn = format!("{base}?{}", kept.join("&"));
+        }
+        (Some("verify-full"), None)
+    } else {
+        match mode.as_str() {
+            // sqlx never tries TLS for `allow`, so a server that demands it refuses the client.
+            "allow" => (Some("prefer"), None),
+            // With a root certificate file, libpq's `require` verifies the chain.
+            "require" => match root.or(default_root).filter(exists) {
+                Some(path) => (Some("verify-ca"), Some(path)),
+                None => (None, None),
+            },
+            // Without a named file libpq reads the default one. `verify-ca` must not fall back
+            // to the system roots: any public certificate, for any host, would pass.
+            "verify-ca" if root.is_none() => (None, default_root),
+            "verify-full" if root.is_none() => (None, default_root.filter(exists)),
+            _ => (None, None),
+        }
+    };
+    let added = [("sslmode", new_mode), ("sslrootcert", new_root.as_deref())];
+    for (key, value) in added {
+        if let Some(value) = value {
+            let separator = if dsn.contains('?') { '&' } else { '?' };
+            let value: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+            dsn = format!("{dsn}{separator}{key}={value}");
+        }
+    }
+    dsn
+}
+
+/// libpq's `prefer` retries in clear text when the TLS handshake fails (rustls rejects X.509 v1
+/// certificates, for one); sqlx stops with an error. Try one connection and follow libpq.
+fn clear_after_failed_handshake(dsn: String) -> String {
+    use sqlx::postgres::{PgConnectOptions, PgSslMode};
+    let Ok(options) = dsn.parse::<PgConnectOptions>() else {
+        return dsn;
+    };
+    if !matches!(options.get_ssl_mode(), PgSslMode::Prefer) {
+        return dsn;
+    }
+    // A thread of its own: the caller may or may not be inside a runtime.
+    let failed = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime.is_ok_and(|runtime| {
+            runtime.block_on(async {
+                let connect = PgConnection::connect_with(&options);
+                match tokio::time::timeout(std::time::Duration::from_secs(10), connect).await {
+                    Ok(Err(sqlx::Error::Tls(_))) => true,
+                    Ok(Err(sqlx::Error::Io(e))) => e.kind() == std::io::ErrorKind::InvalidData,
+                    _ => false,
+                }
+            })
+        })
+    })
+    .join()
+    .unwrap_or(false);
+    if !failed {
+        return dsn;
+    }
+    eprintln!("database: TLS handshake failed with sslmode=prefer, connecting in clear text");
+    let separator = if dsn.contains('?') { '&' } else { '?' };
+    format!("{dsn}{separator}sslmode=disable")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1053,6 +1153,60 @@ pub async fn health(pool: Option<&PgPool>) -> HealthResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sslmode_follows_libpq() {
+        let home = std::env::temp_dir().join(format!("airflow-db-ssl-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".postgresql")).unwrap();
+        let home_str = home.to_str().unwrap().to_string();
+        let run = |query: &str| {
+            let env = |name: &str| (name == "HOME").then(|| home_str.clone());
+            libpq_sslmode(format!("postgres://u@h/db{query}"), env).replace("postgres://u@h/db", "")
+        };
+        assert_eq!(run(""), "");
+        assert_eq!(run("?sslmode=allow"), "?sslmode=allow&sslmode=prefer");
+        assert_eq!(run("?sslmode=require"), "?sslmode=require");
+        assert_eq!(run("?sslmode=verify-full"), "?sslmode=verify-full");
+        assert!(run("?sslmode=verify-ca").ends_with("root.crt"));
+        assert_eq!(
+            run("?sslrootcert=system&sslmode=require"),
+            "?sslmode=require&sslmode=verify-full"
+        );
+        assert_eq!(
+            run("?host=/run/pg&sslmode=require"),
+            "?host=/run/pg&sslmode=require&sslmode=disable"
+        );
+        std::fs::write(home.join(".postgresql/root.crt"), "x").unwrap();
+        for query in [
+            "?sslmode=require",
+            "?sslmode=require&sslrootcert=/etc/hosts",
+        ] {
+            assert!(run(query).contains("&sslmode=verify-ca&sslrootcert=%2F"));
+        }
+        assert!(run("?sslmode=verify-full").ends_with("root.crt"));
+        assert_eq!(run("?sslmode=disable"), "?sslmode=disable");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn prefer_goes_clear_after_a_failed_handshake() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.read_exact(&mut [0u8; 8]).unwrap();
+            socket.write_all(b"S").unwrap();
+            let _ = socket.read(&mut [0u8; 512]);
+            socket.write_all(b"not a TLS record").unwrap();
+            let _ = socket.read(&mut [0u8; 512]);
+        });
+        let dsn = format!("postgres://u@127.0.0.1:{port}/db?sslmode=prefer");
+        assert_eq!(
+            clear_after_failed_handshake(dsn.clone()),
+            format!("{dsn}&sslmode=disable")
+        );
+    }
 
     #[test]
     fn dsn_masks_the_password_and_query_secrets() {
