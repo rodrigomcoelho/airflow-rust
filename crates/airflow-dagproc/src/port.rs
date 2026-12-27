@@ -1783,7 +1783,13 @@ impl DagProcessor {
     }
 
     async fn pass(&mut self) -> Result<PassOutcome, Error> {
-        self.heartbeat().await?;
+        // `Job.heartbeat` logs a database error and lets the loop go on (`jobs/job.py`).
+        if let Err(err) = self.heartbeat().await {
+            if !err.is_retryable() {
+                return Err(err);
+            }
+            println!("airflow-dagproc: heartbeat failed: {err}");
+        }
         ensure_private_dir(Path::new(&self.config.workdir))
             .map_err(|err| Error::Child(format!("{}: {err}", self.config.workdir)))?;
 
@@ -1845,9 +1851,20 @@ impl DagProcessor {
             .collect();
         // `fetch_callbacks` (`manager.py:708-761`): the requests the scheduler/worker left in the
         // `callback` table run before the file scan, grouped by the file the reference queues.
-        let callbacks =
-            store::claim_callbacks(self.pool, &bundle_names, self.config.max_callbacks_per_loop)
-                .await?;
+        // `@retry_db_transaction` on `_fetch_callbacks_from_db`.
+        let mut attempt = 1;
+        let callbacks = loop {
+            let limit = self.config.max_callbacks_per_loop;
+            match store::claim_callbacks(self.pool, &bundle_names, limit).await {
+                Ok(rows) => break rows,
+                Err(err) if attempt < max_db_retries() && retryable_sqlx(&err) => {
+                    println!("airflow-dagproc: callback fetch failed, retrying: {err}");
+                    tokio::time::sleep(retry_wait(attempt, 5.0)).await;
+                    attempt += 1;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        };
         if !callbacks.is_empty() {
             let mut groups: HashMap<(String, String), Vec<Value>> = HashMap::new();
             for row in callbacks {
@@ -1892,10 +1909,13 @@ impl DagProcessor {
                     .manifest_round("callbacks", "callbacks", &manifest)
                     .await?;
                 for (_, path) in results {
-                    let text = std::fs::read_to_string(&path)
-                        .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
-                    let result: Value =
-                        serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
+                    let result = match child_output(&path) {
+                        Ok(result) => result,
+                        Err(err) => {
+                            println!("airflow-dagproc: callback group failed: {err}");
+                            continue;
+                        }
+                    };
                     if let Some(error) = result.get("error").and_then(Value::as_str) {
                         println!("airflow-dagproc: callback group failed: {error}");
                     }
@@ -2741,10 +2761,13 @@ impl DagProcessor {
             .await?;
         let mut rows: Vec<(String, airflow_dagrow::NextRun)> = Vec::new();
         for (_, path) in out {
-            let text = std::fs::read_to_string(&path)
-                .map_err(|err| Error::Child(format!("{}: {err}", path.display())))?;
-            let payload: Value =
-                serde_json::from_str(&text).map_err(|err| Error::Json(err.to_string()))?;
+            let payload = match child_output(&path) {
+                Ok(payload) => payload,
+                Err(err) => {
+                    println!("airflow-dagproc: next run failed: {err}");
+                    continue;
+                }
+            };
             let dag_id = payload
                 .get("dag_id")
                 .and_then(Value::as_str)
@@ -3256,38 +3279,33 @@ impl DagProcessor {
             self.workers.ensure(plan.slot).await?;
         }
         let started = std::time::Instant::now();
+        // A child that user code killed or hung fails its own files only: the callbacks are
+        // already claimed, so the round goes on and keeps what the other children wrote.
+        let mut sent = Vec::with_capacity(plans.len());
         for plan in &plans {
-            let sent = {
-                let worker = self.workers.slots[plan.slot]
-                    .as_mut()
-                    .expect("worker ensured");
-                worker.send(&plan.request).await
-            };
-            if let Err(message) = sent {
-                for other in &plans {
-                    self.workers.reset(other.slot).await;
+            let worker = self.workers.slots[plan.slot]
+                .as_mut()
+                .expect("worker ensured");
+            match worker.send(&plan.request).await {
+                Ok(()) => sent.push(plan),
+                Err(message) => {
+                    println!("airflow-dagproc: {mode}: {message}");
+                    self.workers.reset(plan.slot).await;
                 }
-                return Err(Error::Child(format!("{mode}: {message}")));
             }
         }
-        let mut first_error: Option<Error> = None;
-        for plan in &plans {
-            if let Err(err) = self
+        for plan in sent {
+            match self
                 .workers
                 .receive_until(plan.slot, mode, started, plan.guard)
                 .await
             {
-                self.workers.reset(plan.slot).await;
-                if first_error.is_none() {
-                    first_error = Some(err);
+                Ok(_) => self.workers.after_request(plan.slot).await,
+                Err(err) => {
+                    println!("airflow-dagproc: {err}");
+                    self.workers.reset(plan.slot).await;
                 }
             }
-        }
-        if let Some(err) = first_error {
-            return Err(err);
-        }
-        for plan in &plans {
-            self.workers.after_request(plan.slot).await;
         }
         let mut outputs: Vec<(usize, PathBuf)> = Vec::new();
         for plan in &plans {
@@ -3350,6 +3368,11 @@ impl DagProcessor {
         }
         self.complete().await
     }
+}
+
+fn child_output(path: &Path) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))
 }
 
 fn next_run_from_child(next: Option<&Value>) -> Result<Option<airflow_dagrow::NextRun>, Error> {
@@ -5311,5 +5334,114 @@ done
             .await
             .expect("dags");
         assert_eq!(dags, 1, "the other bundle's Dag stays");
+    }
+
+    /// A processor over one local bundle whose child answers `callbacks` with `reply`.
+    fn callback_processor(name: &str, pool: PgPool, reply: &str) -> DagProcessor {
+        let root = scratch(name);
+        std::fs::create_dir_all(root.join("b1")).expect("bundle root");
+        let worker = root.join("worker.sh");
+        std::fs::write(
+            &worker,
+            format!(
+                r#"#!/bin/sh
+printf '{{"ok":true,"ready":true}}\n'
+while IFS= read -r line; do
+  case "$line" in
+    *'"mode":"shutdown"'*) exit 0 ;;
+    *'"mode":"bundles"'*)
+      printf '{{"ok":true,"result":[{{"name":"b1","classpath":"airflow.dag_processing.bundles.local.LocalDagBundle","kwargs":{{}},"path":"{root}/b1"}}]}}\n' ;;
+    *'"mode":"callbacks"'*) {reply} ;;
+  esac
+done
+"#,
+                root = root.display()
+            ),
+        )
+        .expect("worker");
+        let mut settings = config(
+            vec!["sh".to_string(), worker.to_string_lossy().to_string()],
+            5.0,
+        );
+        settings.workdir = root.to_string_lossy().to_string();
+        settings.child_work = settings.workdir.clone();
+        parse_processor_with_pool(settings, pool)
+    }
+
+    async fn seed_callback(pool: &PgPool) {
+        sqlx::query(
+            "insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at) \
+             values (gen_random_uuid(), 'dag_processor', 'import_path', \
+             '{\"__var\": {\"req_class\": \"DagCallbackRequest\", \"req_data\": \"{\\\"filepath\\\": \\\"a.py\\\"}\"}, \"__type\": \"dict\"}', \
+             'b1', 1, now())",
+        )
+        .execute(pool)
+        .await
+        .expect("callback");
+    }
+
+    async fn callbacks_left(pool: &PgPool) -> i64 {
+        sqlx::query_scalar("select count(*) from callback")
+            .fetch_one(pool)
+            .await
+            .expect("callbacks")
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_callback_that_kills_its_child_does_not_end_the_pass() {
+        // A fork that exits non-zero, a dead worker and a half-written result.
+        for (name, reply) in [
+            ("fork", r#"printf '{"ok":true,"failures":1}\n'"#),
+            ("worker", "exit 7"),
+            (
+                "output",
+                r#"out=$(printf '%s' "$line" | sed -n 's/.*"out_dir":"\([^"]*\)".*/\1/p'); printf '{' > "$out/0.json"; printf '{"ok":true,"failures":1}\n'"#,
+            ),
+        ] {
+            let scratch = scratch_database().await;
+            let pool = scratch.pool().clone();
+            seed_callback(&pool).await;
+            let mut processor =
+                callback_processor(&format!("callback-{name}"), pool.clone(), reply);
+            processor.pass().await.expect(name);
+            assert_eq!(callbacks_left(&pool).await, 0);
+            processor.workers.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_transient_database_error_does_not_end_the_pass() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_callback(&pool).await;
+        // Every heartbeat fails; the first callback claim fails (a sequence survives rollback).
+        install_trigger(
+            &pool,
+            r#"
+            create sequence claims;
+            create function dpe_fail_job() returns trigger language plpgsql as $$
+            begin raise exception 'fixture' using errcode = '40001'; end $$;
+            create trigger dpe_fail_job before update on job
+                for each statement execute function dpe_fail_job();
+            create function dpe_fail_claim() returns trigger language plpgsql as $$
+            begin
+                if nextval('claims') = 1 then raise exception 'fixture' using errcode = '40P01'; end if;
+                return null;
+            end $$;
+            create trigger dpe_fail_claim before delete on callback
+                for each statement execute function dpe_fail_claim();
+            "#,
+        )
+        .await;
+        let mut processor = callback_processor(
+            "transient",
+            pool.clone(),
+            r#"printf '{"ok":true,"failures":0}\n'"#,
+        );
+        processor.pass().await.expect("pass");
+        assert_eq!(callbacks_left(&pool).await, 0);
+        processor.workers.shutdown().await;
     }
 }
