@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "airflow"
-path = "src/bin/airflow.rs"
+path = "src/bin/airflow/main.rs"
 
 [dependencies]
 axum = { workspace = true }
