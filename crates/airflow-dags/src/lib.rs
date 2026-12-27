@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 
 pub mod api_error;
+pub mod batch;
 pub mod bulk;
 pub mod calendar_planned;
 pub mod clear;

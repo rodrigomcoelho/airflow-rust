@@ -180,6 +180,21 @@ pub struct TaskInstanceListParams {
 }
 
 impl TaskInstanceListParams {
+    /// The parameters `POST taskInstances/list` builds from its body.
+    pub(crate) fn batch(list: ListParams, clauses: Vec<Clause>, order: Option<String>) -> Self {
+        Self {
+            list,
+            clauses,
+            task_group_id: None,
+            region_id: None,
+            region_index: None,
+            loop_id: None,
+            iteration: None,
+            order_values: order.clone().into_iter().collect(),
+            order_error: order,
+        }
+    }
+
     pub fn check_order(&self) -> Result<(), ListError> {
         check_order(self.order_error.clone(), &self.order_values)
     }
