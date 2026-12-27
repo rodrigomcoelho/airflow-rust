@@ -532,8 +532,13 @@ fn apply_text(field: &mut FormFieldState, text: &str, labels: &FormLabels) {
                 field.raw = Some(text.to_string());
                 match text.parse::<f64>() {
                     Ok(number) => {
-                        field.value =
-                            serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number);
+                        // `JSON.stringify` writes a whole number without a fraction: 5, not 5.0.
+                        // 2^53 is where f64 stops holding every integer.
+                        field.value = if number.fract() == 0.0 && number.abs() < 2f64.powi(53) {
+                            Value::from(number as i64)
+                        } else {
+                            serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number)
+                        };
                         field.error = None;
                     }
                     Err(_) => field.error = Some(labels.validation_error_number.clone()),
@@ -716,6 +721,20 @@ mod tests {
 
     fn state(schema: Value, value: Value) -> FormState {
         FormState::new([("p".to_string(), param(schema, value))])
+    }
+
+    #[test]
+    fn typed_integers_are_not_sent_as_floats() {
+        let mut form = state(json!({"type": "integer"}), json!(3));
+        for (text, expected) in [
+            ("5", json!(5)),
+            ("5.0", json!(5)),
+            ("-2", json!(-2)),
+            ("1.5", json!(1.5)),
+        ] {
+            form.apply("p", FieldInput::Text(text.into()));
+            assert_eq!(form.values()["p"], expected, "{text}");
+        }
     }
 
     #[test]
