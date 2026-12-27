@@ -1070,6 +1070,64 @@ pub async fn insert_connection(
         .ok_or_else(|| "the connection disappeared after the insert".to_string())
 }
 
+/// `create_default_connections` (`utils/db.py`): adds the missing ones, keeps the rest untouched.
+/// The data is `get_default_connections()` of 3.4.1 as the model stores it without a Fernet key.
+pub async fn create_default_connections() -> Result<(), String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    for mut row in default_connections()? {
+        // `os.path.join(gettempdir(), ...)`
+        if row.conn_id == "sqlite_default" {
+            let path = std::env::temp_dir().join("sqlite_default.db");
+            row.host = Some(path.to_string_lossy().into_owned());
+        }
+        let (password, is_encrypted) = match row.password.as_deref() {
+            Some(value) => encrypt_stored(value)?,
+            None => (None, false),
+        };
+        let (extra, is_extra_encrypted) = match row.extra.as_deref() {
+            Some(value) => encrypt_stored(value)?,
+            None => (None, false),
+        };
+        sqlx::query(
+            "insert into connection (conn_id, conn_type, host, login, schema, port, password, \
+             is_encrypted, extra, is_extra_encrypted) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (conn_id) do nothing",
+        )
+        .bind(&row.conn_id)
+        .bind(&row.conn_type)
+        .bind(&row.host)
+        .bind(&row.login)
+        .bind(&row.schema)
+        .bind(row.port)
+        .bind(&password)
+        .bind(is_encrypted)
+        .bind(&extra)
+        .bind(is_extra_encrypted)
+        .execute(pool)
+        .await
+        .map_err(database_error)?;
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct DefaultConnection {
+    conn_id: String,
+    conn_type: String,
+    host: Option<String>,
+    login: Option<String>,
+    password: Option<String>,
+    schema: Option<String>,
+    port: Option<i32>,
+    extra: Option<String>,
+}
+
+fn default_connections() -> Result<Vec<DefaultConnection>, String> {
+    serde_json::from_str(include_str!("default_connections.json")).map_err(|err| err.to_string())
+}
+
 pub(crate) fn encrypt_stored(value: &str) -> Result<(Option<String>, bool), String> {
     match airflow_config::get("core", "fernet_key").filter(|key| !key.trim().is_empty()) {
         Some(keys) => airflow_fernet::encrypt_new(value.as_bytes(), &keys)
@@ -2172,6 +2230,14 @@ fn push_unicode_escape(out: &mut String, c: char) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_connections_parse_with_distinct_ids() {
+        let rows = super::default_connections().expect("valid data");
+        let ids: std::collections::HashSet<&str> =
+            rows.iter().map(|row| row.conn_id.as_str()).collect();
+        assert_eq!((rows.len(), ids.len()), (62, 62));
+    }
+
     #[test]
     fn percent_before_a_multibyte_character_stays_literal() {
         assert_eq!(super::percent_decode("%aé"), "%aé");

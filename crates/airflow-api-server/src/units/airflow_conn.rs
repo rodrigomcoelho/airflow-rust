@@ -184,6 +184,33 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
     }
 }
 
+/// `POST /api/v2/connections/defaults` (`connections.py`, `create_default_connections`).
+pub async fn handle_default_connections(req: Request) -> Response {
+    let claims = match crate::auth::claims(crate::auth::token(&req)).await {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let resource = super::simple_auth::TeamResource::Connection;
+    if let Err(error) = authorize_single(Some(&claims), "POST", resource, None, &[]).await {
+        return auth_error_response(error);
+    }
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let body = crate::action_log::json_body(req).await;
+    crate::action_log::record_parts(
+        "create_default_connections",
+        "POST",
+        &query,
+        &HashMap::new(),
+        &body,
+        claims.sub.as_deref(),
+    )
+    .await;
+    match airflow_conn::create_default_connections().await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => server_error(err),
+    }
+}
+
 /// `POST /api/v2/connections/test` (`routes/public/connections.py:324-390`).
 ///
 /// Validation and provider hooks live in the Python metadata child; this handler owns the route
