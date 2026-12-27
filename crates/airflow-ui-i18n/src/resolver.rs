@@ -573,6 +573,12 @@ mod tests {
     }
 
     #[test]
+    fn does_not_nest_translations_from_variable_values() {
+        let args = TranslateArgs::new().var("name", "$t(plain)");
+        assert_eq!(t("en", "greeting", &args), "Hello $t(plain)");
+    }
+
+    #[test]
     fn passes_count_through_nested_translations() {
         assert_eq!(
             t("en", "nested_count", &TranslateArgs::new().count(2.0)),
