@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 /// The `ExtendedJSON` encoding of a plain mapping: every mapping becomes a dict envelope.
 fn encode_data(value: &Value) -> Value {
@@ -85,7 +85,7 @@ fn unwrap_data(value: &Value) -> Value {
 
 /// `handle_miss` on one expired deadline. `data` is the stored ExtendedJSON envelope.
 async fn handle_miss(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     deadline_id: &str,
     deadline_time: DateTime<Utc>,
     run_pk: i32,
@@ -95,11 +95,11 @@ async fn handle_miss(
 ) -> Result<(), sqlx::Error> {
     let run = sqlx::query("select dag_id, run_id from dag_run where id = $1")
         .bind(run_pk)
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await?;
     let dag_id: String = run.try_get("dag_id")?;
     let run_id: String = run.try_get("run_id")?;
-    let run_json = match airflow_dags::dag_runs::run(pool, &dag_id, &run_id).await? {
+    let run_json = match airflow_dags::dag_runs::run_in_tx(tx, &dag_id, &run_id).await? {
         Some(run) => serde_json::to_value(&run).unwrap_or(Value::Null),
         None => return Ok(()),
     };
@@ -159,7 +159,7 @@ async fn handle_miss(
         )
         .bind(&stored)
         .bind(queue.as_str())
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await?;
         sqlx::query(
             "update callback set state = 'queued', data = $2, trigger_id = $3 where id = $1::uuid",
@@ -167,7 +167,7 @@ async fn handle_miss(
         .bind(callback_id)
         .bind(sqlx::types::Json(&data))
         .bind(trigger_id)
-        .execute(pool)
+        .execute(&mut **tx)
         .await?;
     } else if callback_type == "executor" {
         inner.insert("deadline_id".to_string(), json!(deadline_id));
@@ -176,20 +176,22 @@ async fn handle_miss(
         sqlx::query("update callback set state = 'pending', data = $2 where id = $1::uuid")
             .bind(callback_id)
             .bind(sqlx::types::Json(&data))
-            .execute(pool)
+            .execute(&mut **tx)
             .await?;
     } else {
         return Ok(());
     }
     sqlx::query("update deadline set missed = true, last_updated_at = now() where id = $1::uuid")
         .bind(deadline_id)
-        .execute(pool)
+        .execute(&mut **tx)
         .await?;
     Ok(())
 }
 
-/// Mark every expired deadline missed and queue its callback (`SJR:2099-2119`).
+/// Mark every expired deadline missed and queue its callback (`SJR:2099-2119`). One transaction,
+/// as in 3.4.1: the row locks keep another scheduler away and an error undoes every write.
 pub async fn process(pool: &PgPool) -> Result<usize, sqlx::Error> {
+    let mut tx = pool.begin().await?;
     let rows = sqlx::query(
         r#"
         select d.id::text as id, d.deadline_time, d.dagrun_id, c.id::text as callback_id,
@@ -202,7 +204,7 @@ pub async fn process(pool: &PgPool) -> Result<usize, sqlx::Error> {
          for update of d skip locked
         "#,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
     let mut processed = 0;
     for row in &rows {
@@ -216,7 +218,7 @@ pub async fn process(pool: &PgPool) -> Result<usize, sqlx::Error> {
             .map(|value| value.0)
             .unwrap_or(Value::Null);
         handle_miss(
-            pool,
+            &mut tx,
             &id,
             deadline_time,
             run_pk,
@@ -227,6 +229,7 @@ pub async fn process(pool: &PgPool) -> Result<usize, sqlx::Error> {
         .await?;
         processed += 1;
     }
+    tx.commit().await?;
     Ok(processed)
 }
 
