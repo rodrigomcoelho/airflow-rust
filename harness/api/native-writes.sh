@@ -198,7 +198,7 @@ HITL="$C/dagRuns/n3/taskInstances"
                            ('body.step', '00000000-0000-4000-8000-0000000000b2', 1)) t(task, region, n)" >/dev/null
   LOOP=/api/v2/dags/bulk_regions/dagRuns/r1/taskInstances
   for action in delete update; do
-    for entities in '"body.step"' '{"task_id":"body.step","map_index":-1}' '"m",{"task_id":"body.step","dag_run_id":"r2"}'; do
+    for entities in '{"task_id":"body.step"}' '{"task_id":"body.step","map_index":-1}' '{"task_id":"m"},{"task_id":"body.step","dag_run_id":"r2"}'; do
       hit admin PATCH "$LOOP" "{\"actions\":[{\"action\":\"$action\",\"entities\":[$entities]}]}"
     done
   done
