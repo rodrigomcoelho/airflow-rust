@@ -104,6 +104,7 @@ The shared pool reads `[database] sql_alchemy_pool_enabled`, `sql_alchemy_pool_s
 | CFG-11 | `[dag_processor] file_parsing_sort_mode`, `print_stats_interval`, `parsing_pre_import_modules`, `stale_bundle_cleanup_*`, `dag_version_inflation_check_level` | ignored |
 | CFG-13 | `[logging] dag_processor_log_target`, `dag_processor_log_format`, `dag_processor_child_process_log_directory` | logs go to stdout/stderr only |
 | CFG-15 | `[api] workers`, `worker_timeout`, `worker_refresh_*` (one Rust process) | ignored |
+| CFG-16 | `airflow.cfg` reader: `$VAR` and `~` in values are not expanded; a repeated section or option, or a line outside a section, is accepted (the reference refuses to start); a value with a bad `%` or `%(name)s` stops the reading thread instead of answering 500 (`config get-value` exits 1) | differs |
 | EX-C1 | `[execution_api] otel_trace_propagation` | ignored |
 | EX-C3 | `[secrets] use_cache`, `cache_ttl_seconds` | ignored |
 | EX-C4 | `[state_store] backend`, `state_cleanup_batch_size` | custom store not used |

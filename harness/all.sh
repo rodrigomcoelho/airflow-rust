@@ -166,6 +166,13 @@ cli_admin_ab() {
     sh harness/cli/admin.sh --rust > /tmp/suite-cli-admin-rust.txt &&
     diff -q /tmp/suite-cli-admin-original.txt /tmp/suite-cli-admin-rust.txt
 }
+cli_config_interpolation_ab() {
+  sh harness/cli/config-interpolation.sh original > /tmp/suite-cli-config-interpolation-original.txt &&
+    sh harness/cli/config-interpolation.sh --rust > /tmp/suite-cli-config-interpolation-rust.txt &&
+    diff /tmp/suite-cli-config-interpolation-original.txt /tmp/suite-cli-config-interpolation-rust.txt &&
+    # Both sides failing every read would compare equal too.
+    grep -qx '### interp ten0 exit=0' /tmp/suite-cli-config-interpolation-rust.txt
+}
 cli_db_shell_ab() {
   sh harness/cli/db-shell.sh original > /tmp/suite-cli-db-shell-original.txt &&
     sh harness/cli/db-shell.sh --rust > /tmp/suite-cli-db-shell-rust.txt &&
@@ -475,6 +482,7 @@ step "api/users" users_ab
 step "cli/fallback" cli_fallback_ab
 step "cli/admin" cli_admin_ab
 step "cli/db-shell" cli_db_shell_ab
+step "cli/config-interpolation" cli_config_interpolation_ab
 step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab

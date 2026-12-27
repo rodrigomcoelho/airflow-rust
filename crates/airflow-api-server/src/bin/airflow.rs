@@ -270,10 +270,15 @@ async fn main() {
             }
         }
         [group, command, section, key] if group == "config" && command == "get-value" => {
-            match airflow_config::get(section, key) {
-                Some(value) => println!("{value}"),
+            match airflow_config::try_get(section, key) {
+                Ok(Some(value)) => println!("{value}"),
                 // The original logs the miss to stdout and still exits 0.
-                None => print!("{}", airflow_config::missing_line(section, key)),
+                Ok(None) => print!("{}", airflow_config::missing_line(section, key)),
+                // The original ends with the parser's traceback and exit 1.
+                Err(err) => {
+                    eprintln!("airflow: {err}");
+                    exit(1);
+                }
             }
             return;
         }
