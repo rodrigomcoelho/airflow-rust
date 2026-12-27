@@ -228,22 +228,9 @@ struct Dsn {
 }
 
 fn unquote(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut raw = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let Ok(byte) = u8::from_str_radix(&value[index + 1..index + 3], 16)
-        {
-            raw.push(byte);
-            index += 3;
-            continue;
-        }
-        raw.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&raw).into_owned()
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 fn parse_dsn(raw: &str) -> Option<Dsn> {
