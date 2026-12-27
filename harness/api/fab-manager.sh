@@ -19,6 +19,9 @@ trap 'kill_own target/debug/run-original-stack; docker rm -f reference-child >/d
 # The original behind the front door is a second api-server started by it, as in the image, so it
 # gets the environment the front door gives its child.
 export RUST_ORIGINAL_COMMAND="sh harness/lib/reference-child.sh {port}"
+# A configured cache lifetime, shown by the configuration API of the original: turning its cache off
+# must not change what it says.
+export AIRFLOW__FAB__CACHE_TTL=45 AIRFLOW__API__EXPOSE_CONFIG=True
 (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/fab-manager-front.log 2>&1 &)
 for _ in $(seq 1 90); do
   code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
@@ -49,6 +52,19 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 [ "$code" = "401" ] || { echo "the original behind the front door did not answer" >&2; exit 1; }
+rm -f "$FALLBACK_LOG"
+
+for path in "config?section=fab" "config/section/fab/option/cache_ttl"; do
+  curl -sSf -H "Authorization: Bearer $(curl -sSf -H 'Content-Type: application/json' \
+    -d '{"username":"airflow","password":"airflow"}' http://localhost:18080/auth/token |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')" \
+    "http://localhost:18080/api/v2/$path" | python3 -c '
+import json, sys
+options = json.load(sys.stdin)["sections"][0]["options"]
+assert [o["value"] for o in options if o["key"] == "cache_ttl"] == ["45"], options'
+  echo "$path: cache_ttl 45"
+done
+grep -q '/api/v2/config?section=fab' "$FALLBACK_LOG"
 rm -f "$FALLBACK_LOG"
 
 run() {

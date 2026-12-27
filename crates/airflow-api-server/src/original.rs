@@ -34,6 +34,22 @@ fn child_command(port: u16) -> (Vec<OsString>, Option<&'static str>) {
 }
 const FALLBACK_LOG: &str = "RUST_FALLBACK_LOG";
 
+/// The child's `PYTHONPATH`: first the directory of the `sitecustomize.py` that turns off FAB's
+/// user cache (`RUST_ORIGINAL_SITE` in the image), then what was there.
+fn python_path() -> OsString {
+    let site = std::env::var_os("RUST_ORIGINAL_SITE")
+        .unwrap_or_else(|| Path::new(ROOT).join("scripts/original_site").into());
+    match std::env::var_os("PYTHONPATH").filter(|rest| !rest.is_empty()) {
+        Some(rest) => {
+            let mut joined = site;
+            joined.push(":");
+            joined.push(rest);
+            joined
+        }
+        None => site,
+    }
+}
+
 fn resolve(word: &str, port: u16) -> OsString {
     let word = word.replace("{port}", &port.to_string());
     if word.starts_with('-') {
@@ -87,9 +103,7 @@ impl Original {
             .args(std::env::args_os().skip(1))
             .env("PORT", port.to_string())
             .env_remove(FALLBACK_LOG)
-            // FAB caches users in the api-server's memory and evicts them only on its own writes,
-            // which the native routes now make: without the cache, none is stale.
-            .env("AIRFLOW__FAB__CACHE_TTL", "0")
+            .env("PYTHONPATH", python_path())
             .stdin(Stdio::null());
         if crate::proxy::proxy_headers() {
             // The child only talks to the front door over loopback. When uvicorn's
