@@ -67,7 +67,8 @@ done
 }
 
 if [ "$MODE" = "--rust" ]; then
-  pkill -f "airflow-worker" 2>/dev/null || true
+  # The worker must vanish: a warm shutdown waits for the task and reports its exit itself.
+  pkill -KILL -f "airflow-worker" 2>/dev/null || true
   docker ps -q --filter "name=airflow-original-airflow-worker-run" | xargs -r docker stop >/dev/null 2>&1 || true
 else
   $COMPOSE stop airflow-worker >/dev/null

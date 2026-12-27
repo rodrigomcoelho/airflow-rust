@@ -11,9 +11,11 @@ cd "$(dirname "$0")/.."
 
 WITH_REPLAY=0
 ONLY=""
+LIST_GROUPS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --replay) WITH_REPLAY=1; shift ;;
+    --groups) LIST_GROUPS=1; shift ;;
     --only)
       ONLY="${2:?--only needs a step pattern}"
       shift 2
@@ -22,10 +24,22 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# The nightly workflow runs these groups as parallel jobs; it reads the grouping from
+# --groups, so a new step below joins one without editing the workflow.
+NIGHTLY_GROUPS="${NIGHTLY_GROUPS:-12}"
+
 failures=()
 ran=0
+names=()
 step() {
   local name="$1"
+  if [ "$LIST_GROUPS" = "1" ]; then
+    # --groups --only narrows the printed groups like a run would.
+    if [ -z "$ONLY" ] || printf '%s\n' "$name" | grep -Eq -- "$ONLY"; then
+      names+=("$name")
+    fi
+    return 0
+  fi
   if [ -n "$ONLY" ] && ! printf '%s\n' "$name" | grep -Eq -- "$ONLY"; then
     return 0
   fi
@@ -513,6 +527,32 @@ step "schema-parity" bash scripts/check-schema-parity.sh
 if [ "$WITH_REPLAY" = "1" ]; then
   step "http-replay" http_replay
   step "cli-replay" cli_replay
+fi
+
+if [ "$LIST_GROUPS" = "1" ]; then
+  # One line per group: the steps it runs, in declaration order. Round-robin, so the groups
+  # stay balanced in count whatever the step list is.
+  grouped=()
+  for group in $(seq 0 $((NIGHTLY_GROUPS - 1))); do
+    line=""
+    for index in "${!names[@]}"; do
+      [ $((index % NIGHTLY_GROUPS)) -eq "$group" ] || continue
+      line+="${line:+ }${names[$index]}"
+    done
+    grouped+=("$line")
+  done
+  # Every step exactly once: together the groups are the whole list, none twice.
+  for line in "${grouped[@]}"; do
+    printf '%s\n' "$line" | tr ' ' '\n' | grep -v '^$'
+  done | sort > /tmp/harness-groups.txt
+  printf '%s\n' ${names[@]+"${names[@]}"} | sort > /tmp/harness-steps.txt
+  if ! cmp -s /tmp/harness-groups.txt /tmp/harness-steps.txt; then
+    echo "the groups do not cover the step list exactly once" >&2
+    diff /tmp/harness-steps.txt /tmp/harness-groups.txt >&2 || true
+    exit 1
+  fi
+  printf '%s\n' "${grouped[@]}"
+  exit 0
 fi
 
 echo
