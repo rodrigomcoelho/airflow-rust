@@ -326,7 +326,6 @@ pub fn read_body(bytes: &[u8], json_content: bool) -> Result<Value, ApiError> {
         return Ok(Value::String(String::from_utf8_lossy(bytes).into_owned()));
     }
     match serde_json::from_slice::<Value>(bytes) {
-        Ok(Value::Null) => Err(missing()),
         Ok(value) => Ok(value),
         Err(_) => Err(crate::api_error::parse_body(bytes).expect_err("invalid JSON")),
     }
