@@ -30,7 +30,8 @@ check() {
       -e "AIRFLOW__DATABASE__SQL_ALCHEMY_POOL_ENABLED=$pooled" \
       airflow-apiserver airflow db check > "$TMP/out" 2>&1 || status=1
   fi
-  grep -qi 'select 1 as is_alive' "$TMP/out" && echoed=yes
+  # Only of a run that worked: the reference's traceback quotes the statement too.
+  [ "$status" = 0 ] && grep -qi 'select 1 as is_alive' "$TMP/out" && echoed=yes
   sleep 2
   [ "$(serializable_lines)" -gt "$before" ] && serializable=yes
   echo "$label failed=$status echoed=$echoed serializable=$serializable"
