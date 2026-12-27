@@ -720,6 +720,43 @@ pub fn pool_options() -> Result<PgPoolOptions, String> {
     pool_options_from(|key| airflow_config::get("database", key))
 }
 
+/// What the pool takes from `sql_alchemy_engine_args`: `pool_timeout`, and one line per key it
+/// does not apply. The value is sensitive, so messages name keys only.
+fn engine_args(raw: &str, pooled: bool) -> Result<(Option<Duration>, Vec<String>), String> {
+    const NAME: &str = "[database] sql_alchemy_engine_args";
+    let (mut timeout, mut ignored) = (None, Vec::new());
+    if raw.is_empty() {
+        return Ok((timeout, ignored));
+    }
+    let args: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(raw).map_err(|_| format!("{NAME}: not a JSON object"))?;
+    for (key, value) in &args {
+        let reason = match key.as_str() {
+            // Airflow passes `connect_args` itself, so `create_engine` gets it twice.
+            "connect_args" => return Err(format!("{NAME}: {key} is not allowed here")),
+            // `NullPool` rejects the options of a queue.
+            "pool_timeout" | "pool_size" | "max_overflow" if !pooled => {
+                return Err(format!("{NAME}: {key} needs sql_alchemy_pool_enabled"));
+            }
+            "pool_timeout" => {
+                let seconds = value
+                    .as_f64()
+                    .ok_or_else(|| format!("{NAME}: {key} is not a number"))?;
+                // sqlx counts opening a connection in this time, so keep at least one second.
+                timeout = Some(Duration::from_secs_f64(seconds.clamp(1.0, 1e9)));
+                continue;
+            }
+            "pool_size" => "sql_alchemy_pool_size wins, as in Airflow",
+            "max_overflow" => "sql_alchemy_max_overflow wins, as in Airflow",
+            "pool_recycle" if pooled => "sql_alchemy_pool_recycle wins, as in Airflow",
+            "pool_pre_ping" if pooled => "sql_alchemy_pool_pre_ping wins, as in Airflow",
+            _ => "not supported by the Rust pool",
+        };
+        ignored.push(format!("{key:?} ({reason})"));
+    }
+    Ok((timeout, ignored))
+}
+
 fn pool_options_from(get: impl Fn(&str) -> Option<String>) -> Result<PgPoolOptions, String> {
     let boolean = |key: &str| match get(key) {
         None => Ok(true),
@@ -733,7 +770,16 @@ fn pool_options_from(get: impl Fn(&str) -> Option<String>) -> Result<PgPoolOptio
             .parse::<i64>()
             .map_err(|_| format!("[database] {key}: not an integer: {value:?}")),
     };
-    if !boolean("sql_alchemy_pool_enabled")? {
+    let pooled = boolean("sql_alchemy_pool_enabled")?;
+    let args = get("sql_alchemy_engine_args").unwrap_or_default();
+    let (timeout, ignored) = engine_args(&args, pooled)?;
+    if !ignored.is_empty() {
+        eprintln!(
+            "airflow: [database] sql_alchemy_engine_args, ignored: {}",
+            ignored.join(", ")
+        );
+    }
+    if !pooled {
         // `NullPool`: no limit, and every connection is closed when it is returned.
         return Ok(PgPoolOptions::new()
             .max_connections(UNLIMITED_CONNECTIONS as u32)
@@ -753,7 +799,11 @@ fn pool_options_from(get: impl Fn(&str) -> Option<String>) -> Result<PgPoolOptio
     let lifetime = u64::try_from(recycle)
         .ok()
         .map(|s| Duration::from_secs(s.max(1)));
-    Ok(PgPoolOptions::new()
+    let options = match timeout {
+        Some(timeout) => PgPoolOptions::new().acquire_timeout(timeout),
+        None => PgPoolOptions::new(),
+    };
+    Ok(options
         .max_connections(max as u32)
         .max_lifetime(lifetime)
         .test_before_acquire(boolean("sql_alchemy_pool_pre_ping")?))
@@ -1590,6 +1640,16 @@ mod tests {
             options(&[args]).unwrap().get_acquire_timeout(),
             Duration::from_secs(7)
         );
+
+        let (timeout, ignored) = engine_args(r#"{"echo": true, "pool_size": 2}"#, true).unwrap();
+        assert_eq!(timeout, None);
+        assert_eq!(ignored.len(), 2);
+        assert!(engine_args("", true).unwrap().1.is_empty());
+        for bad in ["[1]", "not json", r#"{"connect_args": {}}"#] {
+            assert!(engine_args(bad, true).is_err());
+        }
+        assert!(engine_args(r#"{"pool_timeout": "7"}"#, true).is_err());
+        assert!(engine_args(r#"{"pool_size": 2}"#, false).is_err());
 
         assert!(options(&[("sql_alchemy_pool_size", "many")]).is_err());
         assert!(options(&[("sql_alchemy_pool_enabled", "maybe")]).is_err());
