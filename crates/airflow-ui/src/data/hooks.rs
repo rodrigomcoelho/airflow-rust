@@ -251,12 +251,16 @@ where
     ))
 }
 
-/// One `refetchInterval` beat.
+/// One `refetchInterval` beat. TanStack's interval fetch reuses the request in flight
+/// (`queryObserver.ts` passes no `cancelRefetch`), and a new tick would drop it here.
 #[cfg(any(
     all(test, feature = "server"),
     all(feature = "web", target_arch = "wasm32")
 ))]
-fn poll_beat<T>(_live: Resource<T>, mut tick: Signal<u64>) {
+fn poll_beat<T>(live: Resource<T>, mut tick: Signal<u64>) {
+    if live.pending() {
+        return;
+    }
     let next = *tick.peek() + 1;
     tick.set(next);
 }
