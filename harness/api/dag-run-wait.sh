@@ -31,6 +31,8 @@ cleanup() {
 trap cleanup EXIT
 
 sh scripts/db-reset.sh >/dev/null
+# A seed made on a clean stack has every Dag paused, and a paused Dag's run never starts.
+psql_q "update dag set is_paused = false where dag_id = 'canary'" >/dev/null
 $COMPOSE stop airflow-scheduler >/dev/null
 REST="$(cat .dev-token)"
 curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
@@ -101,6 +103,10 @@ stream() {
   done
   printf '### finished-state\n'
   psql_q "select state from dag_run where dag_id='canary' and run_id='wait_queued'"
+  [ "$(psql_q "select state from dag_run where dag_id='canary' and run_id='wait_queued'")" = "success" ] || {
+    echo "the queued run did not finish" >&2
+    exit 1
+  }
 
   stream finished "/api/v2/dags/canary/dagRuns/wait_queued/wait?interval=0.5" 5
   stream result "/api/v2/dags/canary/dagRuns/wait_queued/wait?interval=0.5&result=produce" 5
@@ -111,7 +117,7 @@ stream() {
   stream finished-viewer "/api/v2/dags/canary/dagRuns/wait_queued/wait?interval=0.5&result=produce" 5 "$VIEWER"
 
   printf '### headers\n'
-  curl -sS -D - -o /dev/null -H "Authorization: Bearer $REST" \
+  curl -sS -m 10 -D - -o /dev/null -H "Authorization: Bearer $REST" \
     "$BASE/api/v2/dags/canary/dagRuns/wait_queued/wait?interval=0.5" |
     grep -iE '^(content-type|vary):' | tr -d '\r'
   printf '### audit\n'

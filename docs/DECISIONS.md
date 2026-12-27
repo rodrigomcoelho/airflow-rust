@@ -2369,8 +2369,9 @@ periódico dos outros arquivos; se nem o import error pôde ser escrito, vale o 
 Consequences: `harness/dagproc/write-errors.sh` compara, contra o dag-processor de referência, o
 arquivo com um Dag bom e um Dag não serializável (`dag`, `serialized_dag`, `import_error` com o
 motivo final): 1 Dag bom gravado e 1 import error dos dois lados. Diferenças conhecidas,
-documentadas no harness: um valor jsonb com NUL - a 3.4.1 aborta a transação do arquivo e nenhuma
-linha de `dag`/`serialized_dag` aparece; numa tentativa seguinte ela pode gravar um `import_error`
+documentadas no harness: um valor jsonb com NUL - se o Dag ruim vem primeiro (a ordem é a de um `set`), a 3.4.1 aborta a
+transação do arquivo e nenhuma linha de `dag`/`serialized_dag` aparece (se o bom vem primeiro, o sync
+de permissões do FAB já fez commit das duas linhas de `dag` e do `serialized_dag` bom); numa tentativa seguinte ela pode gravar um `import_error`
 enganoso (`ForeignKeyViolation` da sessão abortada, verificado na imagem 3.4.1), enquanto o nativo
 desfaz só o Dag ruim, mantém o bom e grava o import error real. `has_import_errors`/`is_stale`: a 3.4.1
 marca `true`/stale na linha do Dag que falhou (o bulk já a tinha gravado); no nativo o savepoint
