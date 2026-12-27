@@ -2,8 +2,11 @@
 # comparisons do not wait for each other. Start it for any branch:
 #
 #   gh workflow run parity-harness.yml --ref <branch> -f steps='^scheduler/ ^worker/queues$'
+#   gh workflow run parity-harness.yml --ref <branch> -f all=true
 #
-# Every word of `steps` is one job and one `harness/all.sh --only` pattern.
+# Every word of `steps` is one job and one `harness/all.sh --only` pattern. `all=true` (and the
+# nightly schedule) instead runs the whole of `harness/all.sh`, split into the groups that
+# `harness/all.sh --groups` prints, so a new step joins without editing this file.
 name: Parity harness
 
 on:
@@ -11,8 +14,15 @@ on:
     inputs:
       steps:
         description: Step patterns of harness/all.sh, separated by spaces (one job each)
-        required: true
-        default: ^scheduler/canary$
+        required: false
+        default: ""
+      all:
+        description: Run every step of harness/all.sh, grouped
+        type: boolean
+        default: false
+  schedule:
+    # Nightly on main, off the full hour: the comparisons nobody starts otherwise.
+    - cron: "17 6 * * *"
   # Only a change of the workflow itself, as its own test.
   pull_request:
     paths:
@@ -21,6 +31,8 @@ on:
 
 permissions:
   contents: read
+  # The nightly plan reads the last successful scheduled run.
+  actions: read
 
 concurrency:
   group: parity-harness-${{ github.event.pull_request.number || github.run_id }}
@@ -32,23 +44,78 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    name: Plan the jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      groups: ${{ steps.groups.outputs.json }}
+      skip: ${{ steps.skip.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The night is skipped only when main is exactly the commit of the last successful
+      # scheduled run, so a green night after a merge always exists before it is skipped.
+      - name: Skip an unchanged night
+        id: skip
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/parity-harness.yml/runs?event=schedule&branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty' || true)
+          if [ "$last" = "$GITHUB_SHA" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Split the steps
+        id: groups
+        env:
+          ALL: ${{ inputs.all }}
+          STEPS: ${{ inputs.steps }}
+        run: |
+          if [ "$ALL" = "true" ] || [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            json=$(bash harness/all.sh --groups | jq -R -s '
+              split("\n") | map(select(. != "")) | to_entries | map({
+                label: "Nightly group \(.key + 1)",
+                pattern: (.value | split(" ") | map("^" + . + "$") | join("|")),
+              })')
+          else
+            steps="${STEPS:-^scheduler/canary$ ^triggerer/run$ ^worker/queues$ ^dagproc/errors$}"
+            # A word that matches no step would only fail after the build and the stack start.
+            names=$(bash harness/all.sh --groups | tr ' ' '\n')
+            for pattern in $steps; do
+              grep -Eq -- "$pattern" <<< "$names" || {
+                echo "no step of harness/all.sh matches '$pattern'" >&2
+                exit 1
+              }
+            done
+            json=$(jq -cn --arg s "$steps" '
+              $s | split(" ") | map(select(. != "")) | map({
+                label: "A/B " + .,
+                pattern: .,
+              })')
+          fi
+          {
+            echo "json<<EOF"
+            echo "$json"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
   build:
     name: Build the debug binaries
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    outputs:
-      steps: ${{ steps.steps.outputs.json }}
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Split the step patterns
-        id: steps
-        env:
-          STEPS: ${{ inputs.steps || '^scheduler/canary$ ^triggerer/run$ ^worker/queues$ ^dagproc/errors$' }}
-        run: echo "json=$(jq -cn --arg s "$STEPS" '$s | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
 
       - name: Install the Rust toolchain
         run: |
@@ -60,7 +127,8 @@ jobs:
       - name: Build
         run: |
           cargo build --locked --bin run-original-stack --bin airflow --bin airflow-scheduler \
-            --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc --bin airflow-execution
+            --bin airflow-worker --bin airflow-triggerer --bin airflow-dagproc --bin airflow-execution \
+            --bin airflow-serialize-ir
           mkdir out
           find target/debug -maxdepth 1 -type f -executable -exec cp {} out/ \;
           # An archive keeps the executable bit, which the artifact upload drops.
@@ -74,12 +142,16 @@ jobs:
           retention-days: 1
 
   harness:
-    name: A/B ${{ matrix.step }}
-    needs: build
+    name: ${{ matrix.entry.label }}
+    needs: [plan, build]
+    if: needs.plan.outputs.skip != 'true'
     strategy:
+      # One failing step or group must not stop the others; the runners are shared with the
+      # pull request CI, so at most half of the nightly groups run at once.
       fail-fast: false
+      max-parallel: 6
       matrix:
-        step: ${{ fromJSON(needs.build.outputs.steps) }}
+        entry: ${{ fromJSON(needs.plan.outputs.groups) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -102,15 +174,22 @@ jobs:
       - name: Make sh be bash
         run: sudo ln -sf bash /bin/sh
 
+      # Docker Desktop resolves this name on the host too; the native worker runs on the host.
+      - name: Resolve host.docker.internal on the runner
+        run: echo "127.0.0.1 host.docker.internal" | sudo tee -a /etc/hosts
+
       - name: Start the reference stack
         run: bash harness/ci/setup.sh
 
       - name: Compare
+        # Shorter than the job, so a hung step still leaves its logs behind.
+        timeout-minutes: 75
         env:
-          STEP: ${{ matrix.step }}
+          PATTERN: ${{ matrix.entry.pattern }}
         run: |
           echo "tested commit: $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
-          bash harness/all.sh --only "$STEP" | tee -a "$GITHUB_STEP_SUMMARY"
+          # The summary is a different file in every step, so keep the output for the next one.
+          bash harness/all.sh --only "$PATTERN" | tee -a "$GITHUB_STEP_SUMMARY" /tmp/compare.log
 
       - name: Collect the logs
         if: always()
@@ -131,3 +210,70 @@ jobs:
           name: harness-logs-${{ strategy.job-index }}
           path: harness-logs
           retention-days: 7
+
+      # The report job aggregates these; a step that fails before the comparison uploads
+      # nothing and the report names the group instead.
+      - name: Record the failed steps
+        if: failure()
+        run: |
+          grep -E '^FAILED: ' /tmp/compare.log > "failures-${{ strategy.job-index }}.txt" || true
+          [ -s "failures-${{ strategy.job-index }}.txt" ] ||
+            echo "FAILED group ${{ matrix.entry.label }}" > "failures-${{ strategy.job-index }}.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: failed-steps-${{ strategy.job-index }}
+          path: failures-${{ strategy.job-index }}.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    name: Nightly report
+    needs: [plan, harness]
+    if: always() && needs.plan.outputs.skip != 'true' && needs.harness.result != 'skipped'
+      && (github.event_name == 'schedule' || inputs.all)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: failed-steps-*
+          merge-multiple: true
+          path: failures
+
+      - name: Summarize the night
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HARNESS_RESULT: ${{ needs.harness.result }}
+        run: |
+          # A night without failures has no file to read: never let that end the step.
+          failed_steps=$(cat failures/*.txt 2>/dev/null | sed -n 's/^FAILED: //p' | tr ' ' '\n' | grep -v '^$' | sort -u || true)
+          failed_groups=$(cat failures/*.txt 2>/dev/null | sed -n 's/^FAILED group //p' | sort -u || true)
+          # A timed out or cancelled group never reaches its failure step; the run's jobs know.
+          not_succeeded=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | "\(.name): \(.conclusion)"' || true)
+          {
+            echo "## Nightly parity harness"
+            echo
+            echo "tested commit: $GITHUB_SHA"
+            echo
+            if [ -n "$failed_steps" ]; then
+              echo "Failed steps:"
+              printf '%s\n' "$failed_steps" | sed 's/^/- /'
+            fi
+            if [ -n "$failed_groups" ]; then
+              echo "Failed groups:"
+              printf '%s\n' "$failed_groups" | sed 's/^/- /'
+            fi
+            if [ -n "$not_succeeded" ]; then
+              echo "Jobs that did not succeed:"
+              printf '%s\n' "$not_succeeded" | sed 's/^/- /'
+            fi
+            if [ -z "$failed_steps$failed_groups$not_succeeded" ]; then
+              echo "No failed steps recorded (harness result: $HARNESS_RESULT)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # The run is red whenever a group or step failed; this job only reports.
+          [ "$HARNESS_RESULT" = "success" ]
