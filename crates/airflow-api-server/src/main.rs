@@ -37,6 +37,7 @@ async fn main() {
         units::app_with_execution(original.clone(), execution),
         &base_path::root_path(),
     );
+    let app = airflow_execution::answer_500_on_panic(app);
     let port = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse().ok())

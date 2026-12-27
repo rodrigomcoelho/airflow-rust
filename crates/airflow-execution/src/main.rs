@@ -14,6 +14,7 @@ async fn main() {
         }
     };
     let app = airflow_execution::router(pool, airflow_execution::refresh_from_config());
+    let app = airflow_execution::answer_500_on_panic(app);
     let port = std::env::var("EXECUTION_PORT").unwrap_or_else(|_| "18093".to_string());
     let listener = match tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await {
         Ok(listener) => listener,
