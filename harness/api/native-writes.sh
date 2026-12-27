@@ -158,6 +158,13 @@ HITL="$C/dagRuns/n3/taskInstances"
   hit admin PATCH "$TI" '{"actions":[{"action":"update","entities":[{"task_id":"missing","new_state":"failed"}]}]}'
   hit admin PATCH "$TI" '{"actions":[{"action":"delete","entities":[{"task_id":"flaky","map_index":-1}]}]}'
   hit admin PATCH "$TI" '{"actions":[{"action":"create","entities":[{"task_id":"x"}]}]}'
+  # A mapped task's rows sit in the task's own expansion region.
+  psql_q "insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path, resumes_from_index, slot_key, created_at)
+          values ('00000000-0000-4000-8000-0000000000a1', 'canary', 'n2', 'flaky',
+                  '00000000-0000-4000-8000-0000000000a1', ''::bytea, 0, '\\xa1', now());
+          update task_instance set region_id = '00000000-0000-4000-8000-0000000000a1', region_index = 0
+           where dag_id = 'canary' and run_id = 'n2' and task_id = 'flaky'" >/dev/null
+  hit admin PATCH "$C/dagRuns/n2/taskInstances" '{"actions":[{"action":"delete","entities":[{"task_id":"flaky","map_index":0}]}]}'
   rows 'bulk task instances'
 
   echo '# delete task instance'

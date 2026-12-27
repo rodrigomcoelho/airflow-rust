@@ -1806,6 +1806,67 @@ fn ti_identifiers(
 
 const SENTINEL_REGION: &str = "00000000-0000-0000-0000-000000000000";
 
+/// The indexes of the live rows the public `map_index` names (`None`: all rows of the task), as
+/// `_categorize_task_instances` reads them. The inner error is the 409 of `_reject_unscoped_loop_tasks`.
+async fn live_rows(
+    pool: &PgPool,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    map_index: Option<i32>,
+) -> Result<Result<Vec<i32>, BulkActionError>, ApiError> {
+    let internal = |error: sqlx::Error| ApiError::Internal(error.to_string());
+    let public = crate::hitl::PUBLIC_MAP_INDEX;
+    let rows: Vec<(i32, bool, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select ti.region_index, ti.region_id <> $5::uuid, \
+             coalesce(ti.dag_version_id, dr.created_dag_version_id)::text \
+         from task_instance ti join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
+         where ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3 and ti.working_set \
+           and ($4::int is null or {public} = $4) \
+         order by ti.region_index, ti.id"
+    )))
+    .bind(dag_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(map_index)
+    .bind(SENTINEL_REGION)
+    .fetch_all(pool)
+    .await
+    .map_err(internal)?;
+    let refusal = || {
+        Ok(Err(BulkActionError::new(
+            "Select region coordinates for loop task instances",
+            409,
+        )))
+    };
+    if map_index.is_some() && rows.len() > 1 {
+        return refusal();
+    }
+    let versions: BTreeSet<&Option<String>> = rows
+        .iter()
+        .filter(|(_, regional, _)| *regional)
+        .map(|(_, _, version)| version)
+        .collect();
+    for version in versions {
+        let dag = match version {
+            Some(id) => crate::dependencies::serialized_by_version(pool, id)
+                .await
+                .map_err(ApiError::Internal)?,
+            None => None,
+        };
+        // Without the Dag a loop cannot be ruled out, so nothing is written.
+        let Some(dag) = dag else {
+            return Err(ApiError::Internal(format!(
+                "Serialized Dag data for '{dag_id}' is unavailable"
+            )));
+        };
+        if crate::task_coordinates::in_loop(&dag, task_id) {
+            return refusal();
+        }
+    }
+    Ok(Ok(rows.into_iter().map(|(index, ..)| index).collect()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum TiKey {
     All(String, String, String),
@@ -1913,28 +1974,27 @@ pub async fn execute_bulk_task_instances(
             if !specific_keys.is_empty() {
                 let mut matched: BTreeSet<TiKey> = BTreeSet::new();
                 let mut missing: Vec<(String, String, String, i32)> = Vec::new();
+                let mut refused = None;
                 for key in &specific_keys {
                     let TiKey::Specific(dag_id, run_id, task_id, index) = key else {
                         continue;
                     };
-                    let exists: bool = sqlx::query_scalar(
-                        "select exists(select 1 from task_instance \
-                         where dag_id = $1 and run_id = $2 and task_id = $3 \
-                           and region_id = $4::uuid and region_index = $5)",
-                    )
-                    .bind(dag_id)
-                    .bind(run_id)
-                    .bind(task_id)
-                    .bind(SENTINEL_REGION)
-                    .bind(index)
-                    .fetch_one(pool)
-                    .await
-                    .map_err(|err| ApiError::Internal(err.to_string()))?;
-                    if exists {
-                        matched.insert(key.clone());
-                    } else {
+                    let rows = match live_rows(pool, dag_id, run_id, task_id, Some(*index)).await? {
+                        Ok(rows) => rows,
+                        Err(error) => {
+                            refused = Some(error);
+                            break;
+                        }
+                    };
+                    if rows.is_empty() {
                         missing.push((dag_id.clone(), run_id.clone(), task_id.clone(), *index));
+                    } else {
+                        matched.insert(key.clone());
                     }
+                }
+                if let Some(error) = refused {
+                    action.action.result_mut(&mut envelope).errors.push(error);
+                    continue;
                 }
                 if action.action_on_non_existence == OnNonExistence::Fail && !missing.is_empty() {
                     missing.sort();
@@ -2009,17 +2069,15 @@ pub async fn execute_bulk_task_instances(
                     let TiKey::All(dag_id, run_id, task_id) = key else {
                         continue;
                     };
-                    let rows = sqlx::query(
-                        "select region_index from task_instance \
-                         where dag_id = $1 and run_id = $2 and task_id = $3 \
-                         order by region_index, id",
-                    )
-                    .bind(dag_id)
-                    .bind(run_id)
-                    .bind(task_id)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|err| ApiError::Internal(err.to_string()))?;
+                    // A loop row is left to the patch, which refuses regions.
+                    let rows = match live_rows(pool, dag_id, run_id, task_id, None).await? {
+                        Ok(rows) => rows,
+                        Err(error) => {
+                            action.action.result_mut(&mut envelope).errors.push(error);
+                            failures.push(());
+                            break;
+                        }
+                    };
                     if rows.is_empty() && action.action_on_non_existence == OnNonExistence::Fail {
                         action
                             .action
@@ -2038,10 +2096,7 @@ pub async fn execute_bulk_task_instances(
                         continue;
                     };
                     let mut abort = false;
-                    for row in &rows {
-                        let index: i32 = row
-                            .try_get("region_index")
-                            .map_err(|err| ApiError::Internal(err.to_string()))?;
+                    for &index in &rows {
                         if let Err(error) = perform_ti_update(
                             pool,
                             dag_id,
@@ -2083,28 +2138,27 @@ pub async fn execute_bulk_task_instances(
             if !specific_keys.is_empty() {
                 let mut matched: BTreeSet<TiKey> = BTreeSet::new();
                 let mut missing: Vec<(String, String, String, i32)> = Vec::new();
+                let mut refused = None;
                 for key in &specific_keys {
                     let TiKey::Specific(dag_id, run_id, task_id, index) = key else {
                         continue;
                     };
-                    let exists: bool = sqlx::query_scalar(
-                        "select exists(select 1 from task_instance \
-                         where dag_id = $1 and run_id = $2 and task_id = $3 \
-                           and region_id = $4::uuid and region_index = $5)",
-                    )
-                    .bind(dag_id)
-                    .bind(run_id)
-                    .bind(task_id)
-                    .bind(SENTINEL_REGION)
-                    .bind(index)
-                    .fetch_one(pool)
-                    .await
-                    .map_err(|err| ApiError::Internal(err.to_string()))?;
-                    if exists {
-                        matched.insert(key.clone());
-                    } else {
+                    let rows = match live_rows(pool, dag_id, run_id, task_id, Some(*index)).await? {
+                        Ok(rows) => rows,
+                        Err(error) => {
+                            refused = Some(error);
+                            break;
+                        }
+                    };
+                    if rows.is_empty() {
                         missing.push((dag_id.clone(), run_id.clone(), task_id.clone(), *index));
+                    } else {
+                        matched.insert(key.clone());
                     }
+                }
+                if let Some(error) = refused {
+                    action.action.result_mut(&mut envelope).errors.push(error);
+                    continue;
                 }
                 if action.action_on_non_existence == OnNonExistence::Fail && !missing.is_empty() {
                     missing.sort();
@@ -2161,17 +2215,13 @@ pub async fn execute_bulk_task_instances(
                     let TiKey::All(dag_id, run_id, task_id) = key else {
                         continue;
                     };
-                    let rows = sqlx::query(
-                        "select region_index from task_instance \
-                         where dag_id = $1 and run_id = $2 and task_id = $3 \
-                         order by region_index, id",
-                    )
-                    .bind(dag_id)
-                    .bind(run_id)
-                    .bind(task_id)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|err| ApiError::Internal(err.to_string()))?;
+                    let rows = match live_rows(pool, dag_id, run_id, task_id, None).await? {
+                        Ok(rows) => rows,
+                        Err(error) => {
+                            action.action.result_mut(&mut envelope).errors.push(error);
+                            break;
+                        }
+                    };
                     if rows.is_empty() && action.action_on_non_existence == OnNonExistence::Fail {
                         action
                             .action
@@ -2196,10 +2246,7 @@ pub async fn execute_bulk_task_instances(
                         .await
                         .map_err(|err| ApiError::Internal(err.to_string()))?;
                     }
-                    for row in &rows {
-                        let index: i32 = row
-                            .try_get("region_index")
-                            .map_err(|err| ApiError::Internal(err.to_string()))?;
+                    for &index in &rows {
                         action
                             .action
                             .result_mut(&mut envelope)

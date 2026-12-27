@@ -111,6 +111,12 @@ fn enclosing_loop(dag: &Value, task_id: &str) -> Option<String> {
     find_loop(dag.get("task_group")?, None, None, task_id)
 }
 
+/// Whether a serialized Dag holds the task inside a loop group (`enclosing_loop`).
+pub(crate) fn in_loop(data: &Value, task_id: &str) -> bool {
+    data.get("dag")
+        .is_some_and(|dag| enclosing_loop(dag, task_id).is_some())
+}
+
 type TaskRow = (Option<Uuid>, Uuid, i32);
 type Region = (String, Option<Uuid>);
 type Class = (bool, Option<String>);
