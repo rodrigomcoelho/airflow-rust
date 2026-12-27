@@ -13,7 +13,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use airflow_timetable::manual_data_interval;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -24,6 +23,7 @@ use crate::api_error::{
 };
 use crate::executor_config::UnsupportedExecutorConfig;
 use crate::task_settings::{DagTasks, TaskInstanceSettings};
+use crate::timetable_child::manual_interval;
 
 pub(crate) const PATCH_FIELDS: [&str; 2] = ["is_paused", "scheduling_state"];
 const TRIGGER_FIELDS: [&str; 10] = [
@@ -931,25 +931,12 @@ async fn insert_task_instances(
 }
 
 /// Whether the latest Dag version has a task whose `executor_config` encoding the native trigger
-/// cannot pickle; the API front door proxies that write before it starts.
+/// cannot pickle; the API front door proxies that trigger before any write.
 pub async fn dag_has_unsupported_executor_config(dag_id: &str) -> bool {
-    latest_serialized(dag_id)
-        .await
-        .is_some_and(|data| crate::task_settings::unsupported_executor_config(&data).is_some())
-}
-
-/// Whether only the reference server can create a run of the Dag: an unsupported
-/// `executor_config`, or a plugin timetable to infer the data interval from.
-pub async fn dag_trigger_needs_reference(dag_id: &str) -> bool {
-    latest_serialized(dag_id).await.is_some_and(|data| {
-        crate::task_settings::unsupported_executor_config(&data).is_some()
-            || manual_data_interval(&data["dag"]["timetable"], Utc::now()).is_none()
-    })
-}
-
-async fn latest_serialized(dag_id: &str) -> Option<Value> {
-    let pool = airflow_db::pool().await?;
-    sqlx::query_scalar::<_, Value>(
+    let Some(pool) = airflow_db::pool().await else {
+        return false;
+    };
+    let data = sqlx::query_scalar::<_, Value>(
         r#"
         select s.data
         from dag_version v
@@ -963,7 +950,8 @@ async fn latest_serialized(dag_id: &str) -> Option<Value> {
     .fetch_optional(pool)
     .await
     .ok()
-    .flatten()
+    .flatten();
+    data.is_some_and(|data| crate::task_settings::unsupported_executor_config(&data).is_some())
 }
 
 fn internal(err: impl std::fmt::Display) -> ApiError {
@@ -1184,7 +1172,9 @@ pub async fn create_run(
         (Some(start), Some(end)) => (Some(start), Some(end)),
         _ => match body.logical_date {
             Some(logical_date) => {
-                let (start, end) = manual_data_interval(&serialized["timetable"], logical_date)
+                let (start, end) = manual_interval(&serialized["timetable"], logical_date)
+                    .await
+                    .map_err(ApiError::Internal)?
                     .ok_or_else(|| {
                         ApiError::NotPorted(format!(
                             "Dag '{dag_id}' uses a timetable this server does not implement; \

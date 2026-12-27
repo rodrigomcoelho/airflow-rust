@@ -19,7 +19,7 @@ still to be ported. Missing behaviour is in [FUNCTIONAL_GAPS.md](FUNCTIONAL_GAPS
 | `secrets_child.py` | execution routes | only with a `[secrets] backend` | the request protocol |
 | `metadata_child.py` | api-server (`RUST_API_METADATA_CHILD`) | a snapshot at start; a child per connection test | config values, and FAB login settings read from the Flask app |
 | `extra_links_child.py` | api-server (`RUST_API_CHILD`) | plugin links, or a custom `xcom_backend` | the framing around `get_links` |
-| `backfill_timetable_child.py` | api-server (`RUST_API_BACKFILL_CHILD`) | backfill of a plugin timetable | nothing beyond decoding the timetable |
+| `backfill_timetable_child.py` | api-server, execution server (`RUST_API_BACKFILL_CHILD`) | backfill, or a manual run with a `logical_date`, of a plugin timetable | nothing beyond decoding the timetable |
 
 `metadata_reference_child.py` is also copied into the image, only for A/B comparison. The optional
 `flower` compose profile is a Python process. Compose healthchecks and `airflow-init` use the
@@ -46,7 +46,6 @@ The router is `crates/airflow-api-server/src/units/mod.rs`. A request reaches Py
   catch-all;
 - a list request carries a query parameter the native answer does not apply;
 - a handler meets a shape it does not support and defers;
-- a manual run or asset materialization targets a Dag with a plugin timetable;
 - `AIRFLOW__RUST_UI__MODE=react` (the React UI and its `/ui` data routes);
 - a `RUST_ORIGINAL_UNIT_*=original` switch is set.
 

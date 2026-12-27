@@ -1345,7 +1345,7 @@ async fn route_16(State(original): State<Original>, req: Request) -> Response {
     };
     if admitted
         && let Some(dag_id) = params.get("dag_id")
-        && ::airflow_dags::dag_trigger_needs_reference(dag_id).await
+        && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
     {
         return original::proxy(State(original), req).await;
     }
@@ -2567,7 +2567,7 @@ async fn route_86(State(original): State<Original>, req: Request) -> Response {
         && let Some(asset_id) = params.get("asset_id").and_then(|id| id.parse::<i32>().ok())
         && let Ok(dags) = ::airflow_dags::dags_write::materializing_dags(asset_id).await
         && let [dag_id] = dags.as_slice()
-        && ::airflow_dags::dag_trigger_needs_reference(dag_id).await
+        && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
     {
         return original::proxy(State(original), req).await;
     }

@@ -20,7 +20,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | EX-27 | A custom `PartitionMapper` class, or a `strftime`/`strptime` directive the port lacks, records the asset event but does not queue that consumer | missing |
 | EX-28 | `deferred` without `classpath` answers 400, the reference 422 | cosmetic |
 | EX-29 | Loop and nested regions in XCom reads, and regional restarting attempts, answer 501 | missing |
-| EX-30 | Triggering a run with a `logical_date` for a Dag with a plugin timetable (`TriggerDagRunOperator`) answers 501 | missing |
+| EX-30 | A manual run with a `logical_date` for a Dag with a plugin timetable answers 501 when `RUST_API_BACKFILL_CHILD` is not set (the shipped compose sets it) | missing |
 
 ## Worker and executors (`crates/airflow-worker`, `airflow-executor`)
 

@@ -45,6 +45,7 @@ pub mod task_settings;
 pub mod task_state_store;
 pub mod tasks;
 pub mod ti_mutation;
+pub mod timetable_child;
 pub mod verify_integrity;
 pub mod xcom_write;
 pub mod xcoms;
@@ -83,7 +84,6 @@ pub use dag_warnings::{
 };
 pub use dags_write::{
     CreateTaskInstancesError, create_task_instances, dag_has_unsupported_executor_config,
-    dag_trigger_needs_reference,
 };
 pub use dags_write::{RunKind, TriggeredBy, create_dag_run, patch_dag};
 pub use deadlines::create_for_run as create_run_deadlines;
