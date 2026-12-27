@@ -177,6 +177,20 @@ mod tests {
     }
 
     #[test]
+    fn masking_covers_provider_sensitive_options() {
+        for (section, key) in [
+            ("celery", "broker_url"),
+            ("celery", "result_backend"),
+            ("celery", "flower_basic_auth"),
+            ("celery_broker_transport_options", "sentinel_kwargs"),
+            ("celery_result_backend_transport_options", "sentinel_kwargs"),
+            ("opensearch", "username"),
+        ] {
+            assert!(sensitive(section, key), "[{section}] {key}");
+        }
+    }
+
+    #[test]
     fn the_switch_accepts_the_reference_boolean_spellings() {
         assert!(truthy("True"));
         assert!(truthy("1"));
