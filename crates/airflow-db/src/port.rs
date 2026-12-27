@@ -1585,6 +1585,12 @@ mod tests {
         let zero = options(&[("sql_alchemy_pool_recycle", "0")]).unwrap();
         assert_eq!(zero.get_max_lifetime(), secs(1));
 
+        let args = ("sql_alchemy_engine_args", r#"{"pool_timeout": 7}"#);
+        assert_eq!(
+            options(&[args]).unwrap().get_acquire_timeout(),
+            Duration::from_secs(7)
+        );
+
         assert!(options(&[("sql_alchemy_pool_size", "many")]).is_err());
         assert!(options(&[("sql_alchemy_pool_enabled", "maybe")]).is_err());
     }
