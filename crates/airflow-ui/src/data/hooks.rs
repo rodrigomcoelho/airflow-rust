@@ -221,15 +221,13 @@ where
                 let Some(interval) = interval else {
                     return;
                 };
-                let mut tick = tick;
                 loop {
                     sleep(interval).await;
                     // `refetchIntervalInBackground: false`: skip a beat while the tab is hidden.
                     if document_hidden() {
                         continue;
                     }
-                    let next = *tick.peek() + 1;
-                    tick.set(next);
+                    poll_beat(live, tick);
                 }
             }
             #[cfg(not(all(feature = "web", target_arch = "wasm32")))]
@@ -251,6 +249,20 @@ where
         enabled,
         live_pending,
     ))
+}
+
+/// One `refetchInterval` beat. TanStack's interval fetch reuses the request in flight
+/// (`queryObserver.ts` passes no `cancelRefetch`), and a new tick would drop it here.
+#[cfg(any(
+    all(test, feature = "server"),
+    all(feature = "web", target_arch = "wasm32")
+))]
+fn poll_beat<T>(live: Resource<T>, mut tick: Signal<u64>) {
+    if live.pending() {
+        return;
+    }
+    let next = *tick.peek() + 1;
+    tick.set(next);
 }
 
 /// Chooses what the component renders. The order mirrors TanStack: the query's own result, then
@@ -706,6 +718,41 @@ mod tests {
         let body = render_probe(BlockedProbe).await;
         assert!(body.contains("blocked"), "{body}");
         assert_eq!(BLOCKED_CALLS.load(Ordering::SeqCst), before);
+    }
+
+    thread_local! {
+        static POLLED: Cell<Option<(Resource<()>, Signal<u64>)>> = const { Cell::new(None) };
+    }
+
+    #[component]
+    fn PollProbe(answered: bool) -> Element {
+        let tick = use_signal(|| 0u64);
+        let live = use_resource(move || async move {
+            if !answered {
+                std::future::pending::<()>().await;
+            }
+        });
+        POLLED.set(Some((live, tick)));
+        rsx! {}
+    }
+
+    /// Runs one poll beat against a request that has or has not been answered and returns the tick.
+    fn tick_after_a_beat(answered: bool) -> u64 {
+        let mut dom = VirtualDom::new_with_props(PollProbe, PollProbeProps { answered });
+        dom.rebuild_in_place();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let (live, tick) = POLLED.get().expect("the probe ran");
+        dom.in_scope(ScopeId::APP, || {
+            poll_beat(live, tick);
+            *tick.peek()
+        })
+    }
+
+    #[test]
+    fn a_poll_beat_leaves_the_request_in_flight_alone() {
+        // A new tick restarts the resource, which drops the request it is still waiting for.
+        assert_eq!(tick_after_a_beat(false), 0);
+        assert_eq!(tick_after_a_beat(true), 1);
     }
 
     #[test]
