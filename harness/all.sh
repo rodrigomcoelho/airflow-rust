@@ -166,6 +166,11 @@ cli_admin_ab() {
     sh harness/cli/admin.sh --rust > /tmp/suite-cli-admin-rust.txt &&
     diff -q /tmp/suite-cli-admin-original.txt /tmp/suite-cli-admin-rust.txt
 }
+engine_args_ab() {
+  sh harness/db/engine-args.sh original > /tmp/suite-engine-args-original.txt &&
+    sh harness/db/engine-args.sh --rust > /tmp/suite-engine-args-rust.txt &&
+    diff /tmp/suite-engine-args-original.txt /tmp/suite-engine-args-rust.txt
+}
 cli_db_shell_ab() {
   sh harness/cli/db-shell.sh original > /tmp/suite-cli-db-shell-original.txt &&
     sh harness/cli/db-shell.sh --rust > /tmp/suite-cli-db-shell-rust.txt &&
@@ -475,6 +480,7 @@ step "api/users" users_ab
 step "cli/fallback" cli_fallback_ab
 step "cli/admin" cli_admin_ab
 step "cli/db-shell" cli_db_shell_ab
+step "db/engine-args" engine_args_ab
 step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab
@@ -494,6 +500,7 @@ step "api/compressed-dags" compressed_dags_ab
 step "api/compressed-dags-scale" sh harness/api/compressed-dags.sh --scale
 step "worker/redis-tls" sh harness/worker/redis-tls.sh
 step "worker/pidbox" sh harness/worker/pidbox.sh
+step "worker/preimport" sh harness/worker/preimport.sh
 step "worker/canary" worker_canary
 step "worker/local" sh harness/worker/local.sh
 step "worker/concurrency" sh harness/worker/concurrency.sh

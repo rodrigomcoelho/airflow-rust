@@ -720,6 +720,168 @@ pub fn pool_options() -> Result<PgPoolOptions, String> {
     pool_options_from(|key| airflow_config::get("database", key))
 }
 
+/// Keys of `create_engine` that only change what Python does with the connection.
+const PYTHON_ONLY: &[&str] = &[
+    "_coerce_config",
+    "_initialize",
+    "_is_async",
+    "compiler_linting",
+    "dbapi",
+    "echo_pool",
+    "empty_in_strategy",
+    "enable_from_linting",
+    "hide_parameters",
+    "implicit_returning",
+    "insertmanyvalues_page_size",
+    "json_deserializer",
+    "json_serializer",
+    "label_length",
+    "logging_name",
+    "max_identifier_length",
+    "native_inet_types",
+    "paramstyle",
+    "plugins",
+    "pool_logging_name",
+    "query_cache_size",
+    "server_side_cursors",
+    "skip_autocommit_rollback",
+    "supports_native_boolean",
+    "use_insertmanyvalues",
+    "use_native_hstore",
+];
+
+/// What the Rust pool takes from `sql_alchemy_engine_args`.
+#[derive(Debug, Default, PartialEq)]
+struct EngineArgs {
+    timeout: Option<Duration>,
+    isolation: Option<&'static str>,
+    echo: bool,
+    /// One line per key that is accepted and not applied.
+    ignored: Vec<String>,
+}
+
+/// Sorts every key as `create_engine` of SQLAlchemy 2.0 does for PostgreSQL: a key it rejects is
+/// an error. The value is sensitive, so messages name keys only.
+fn engine_args(raw: &str, pooled: bool, psycopg2: bool) -> Result<EngineArgs, String> {
+    const NAME: &str = "[database] sql_alchemy_engine_args";
+    let mut out = EngineArgs::default();
+    if raw.is_empty() {
+        return Ok(out);
+    }
+    let args: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(raw).map_err(|_| format!("{NAME}: not a JSON object"))?;
+    let (mut level, mut execution_level) = (None, None);
+    for (key, value) in &args {
+        let invalid = || format!("{NAME}: invalid value for {key:?}");
+        let rejected = || format!("{NAME}: {key:?} is not accepted by create_engine");
+        let reason = match key.as_str() {
+            // `NullPool` rejects the options of a queue.
+            "pool_timeout" | "pool_size" | "max_overflow" | "pool_use_lifo" if !pooled => {
+                return Err(format!("{NAME}: {key} needs sql_alchemy_pool_enabled"));
+            }
+            "pool_timeout" => {
+                // `null` waits for ever. sqlx counts opening a connection in this time, so keep
+                // at least one second.
+                let seconds = match value {
+                    serde_json::Value::Null => 1e9,
+                    value => value.as_f64().ok_or_else(invalid)?,
+                };
+                out.timeout = Some(Duration::from_secs_f64(seconds.clamp(1.0, 1e9)));
+                continue;
+            }
+            "isolation_level" => {
+                level = Some(value);
+                continue;
+            }
+            "execution_options" => match value {
+                serde_json::Value::Null => continue,
+                serde_json::Value::Object(options) => {
+                    execution_level = options.get("isolation_level");
+                    if options.keys().all(|name| name == "isolation_level") {
+                        continue;
+                    }
+                    "only its isolation_level is applied"
+                }
+                _ => return Err(invalid()),
+            },
+            "echo" => {
+                out.echo = match value {
+                    serde_json::Value::Null | serde_json::Value::Bool(false) => false,
+                    serde_json::Value::Bool(true) => true,
+                    serde_json::Value::String(text) if text == "debug" => true,
+                    _ => return Err(invalid()),
+                };
+                continue;
+            }
+            "pool_reset_on_return" => match value {
+                serde_json::Value::Null | serde_json::Value::Bool(_) => {
+                    "no effect: every transaction is ended by the code that opened it"
+                }
+                serde_json::Value::String(text)
+                    if ["rollback", "commit", "none"].contains(&text.as_str()) =>
+                {
+                    "no effect: every transaction is ended by the code that opened it"
+                }
+                _ => return Err(invalid()),
+            },
+            "pool_size" => "sql_alchemy_pool_size wins, as in Airflow",
+            "max_overflow" => "sql_alchemy_max_overflow wins, as in Airflow",
+            "pool_recycle" if pooled => "sql_alchemy_pool_recycle wins, as in Airflow",
+            "pool_pre_ping" if pooled => "sql_alchemy_pool_pre_ping wins, as in Airflow",
+            "pool_recycle" | "pool_pre_ping" => "no effect without pooling",
+            "pool_use_lifo" | "client_encoding" => "not supported by the Rust pool",
+            // Airflow sets `poolclass` itself when pooling is disabled.
+            "poolclass" if !pooled || value.is_null() => "no effect",
+            "module" | "pool" | "dialect" | "_dispatch" if value.is_null() => "no effect",
+            "pool_events" if value.is_null() || value.as_array().is_some_and(Vec::is_empty) => {
+                "no effect"
+            }
+            "executemany_mode" | "executemany_batch_page_size" if psycopg2 => "Python only",
+            name if PYTHON_ONLY.contains(&name) => "Python only",
+            // Everything else: unknown names, the arguments Airflow passes itself
+            // (`connect_args`, `future`, `url`) and values no JSON can express.
+            _ => return Err(rejected()),
+        };
+        out.ignored.push(format!("{key:?} ({reason})"));
+    }
+    // `execution_options` wins over the engine argument, as in SQLAlchemy.
+    if let Some(value) = execution_level.or(level).filter(|value| !value.is_null()) {
+        let name = value.as_str().map(|v| v.replace('_', " ").to_uppercase());
+        out.isolation = match name.as_deref() {
+            Some("SERIALIZABLE") => Some("serializable"),
+            Some("REPEATABLE READ") => Some("repeatable read"),
+            Some("READ COMMITTED") => Some("read committed"),
+            Some("READ UNCOMMITTED") => Some("read uncommitted"),
+            // It would turn every transaction into single statements.
+            Some("AUTOCOMMIT") => {
+                out.ignored.push(
+                    "\"isolation_level\" (AUTOCOMMIT is not supported by the Rust pool)".into(),
+                );
+                None
+            }
+            _ => return Err(format!("{NAME}: invalid isolation_level")),
+        };
+    }
+    Ok(out)
+}
+
+/// `echo`: sqlx reports each statement through `log`, and nothing else installs a logger.
+struct Echo;
+
+impl log::Log for Echo {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target() == "sqlx::query"
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            eprintln!("sqlalchemy.engine: {}", record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 fn pool_options_from(get: impl Fn(&str) -> Option<String>) -> Result<PgPoolOptions, String> {
     let boolean = |key: &str| match get(key) {
         None => Ok(true),
@@ -733,9 +895,40 @@ fn pool_options_from(get: impl Fn(&str) -> Option<String>) -> Result<PgPoolOptio
             .parse::<i64>()
             .map_err(|_| format!("[database] {key}: not an integer: {value:?}")),
     };
-    if !boolean("sql_alchemy_pool_enabled")? {
+    let pooled = boolean("sql_alchemy_pool_enabled")?;
+    // SQLAlchemy 2.0 loads psycopg2 for a URL without a driver.
+    let psycopg2 = get("sql_alchemy_conn").is_some_and(|dsn| {
+        dsn.starts_with("postgresql://") || dsn.starts_with("postgresql+psycopg2:")
+    });
+    let args = engine_args(
+        &get("sql_alchemy_engine_args").unwrap_or_default(),
+        pooled,
+        psycopg2,
+    )?;
+    if !args.ignored.is_empty() {
+        eprintln!(
+            "airflow: [database] sql_alchemy_engine_args, not applied: {}",
+            args.ignored.join(", ")
+        );
+    }
+    if args.echo && log::set_logger(&Echo).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
+    let mut options = PgPoolOptions::new();
+    if let Some(level) = args.isolation {
+        options = options.after_connect(move |conn, _| {
+            Box::pin(async move {
+                sqlx::query("select set_config('default_transaction_isolation', $1, false)")
+                    .bind(level)
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        });
+    }
+    if !pooled {
         // `NullPool`: no limit, and every connection is closed when it is returned.
-        return Ok(PgPoolOptions::new()
+        return Ok(options
             .max_connections(UNLIMITED_CONNECTIONS as u32)
             .after_release(|_, _| Box::pin(async { Ok(false) })));
     }
@@ -753,7 +946,10 @@ fn pool_options_from(get: impl Fn(&str) -> Option<String>) -> Result<PgPoolOptio
     let lifetime = u64::try_from(recycle)
         .ok()
         .map(|s| Duration::from_secs(s.max(1)));
-    Ok(PgPoolOptions::new()
+    if let Some(timeout) = args.timeout {
+        options = options.acquire_timeout(timeout);
+    }
+    Ok(options
         .max_connections(max as u32)
         .max_lifetime(lifetime)
         .test_before_acquire(boolean("sql_alchemy_pool_pre_ping")?))
@@ -769,7 +965,11 @@ pub fn lazy_pool() -> Result<&'static PgPool, String> {
     if let Some(pool) = LAZY.get() {
         return Ok(pool);
     }
-    let pool = pool_options()?
+    let options = pool_options().unwrap_or_else(|err| {
+        eprintln!("airflow: invalid database settings: {err}");
+        std::process::exit(1)
+    });
+    let pool = options
         .connect_lazy(&database_url())
         .map_err(|err| err.to_string())?;
     Ok(LAZY.get_or_init(|| pool))
@@ -780,8 +980,8 @@ pub fn lazy_pool() -> Result<&'static PgPool, String> {
 /// Before the pool is published, rewrite any `serialized_dag` rows Airflow stored compressed so
 /// every caller reads the uncompressed `data` column. With no compressed rows this is one cheap
 /// existence query. An unmigrated database (no `serialized_dag` table) stays silent; a connection
-/// or pool configuration error is logged and leaves the pool uncached so the next call tries
-/// again.
+/// error is logged and leaves the pool uncached so the next call tries again. A configuration
+/// error ends the process: the reference cannot start with it.
 pub async fn pool() -> Option<&'static PgPool> {
     POOL.get_or_try_init(|| async {
         let failed = |err: String| {
@@ -1597,7 +1797,108 @@ mod tests {
         let zero = options(&[("sql_alchemy_pool_recycle", "0")]).unwrap();
         assert_eq!(zero.get_max_lifetime(), secs(1));
 
+        let args = ("sql_alchemy_engine_args", r#"{"pool_timeout": 7}"#);
+        assert_eq!(
+            options(&[args]).unwrap().get_acquire_timeout(),
+            Duration::from_secs(7)
+        );
+
         assert!(options(&[("sql_alchemy_pool_size", "many")]).is_err());
         assert!(options(&[("sql_alchemy_pool_enabled", "maybe")]).is_err());
+    }
+
+    #[test]
+    fn engine_args_sorts_every_key_like_create_engine() {
+        let one = |key: &str, value: &str, pooled: bool| {
+            engine_args(&format!("{{\"{key}\": {value}}}"), pooled, false)
+        };
+        let applied = |key: &str, value: &str| one(key, value, true).unwrap();
+
+        assert_eq!(engine_args("", true, false).unwrap(), EngineArgs::default());
+        assert!(engine_args("[1]", true, false).is_err());
+        assert!(engine_args("not json", true, false).is_err());
+
+        let secs = Some(Duration::from_secs(7));
+        assert_eq!(applied("pool_timeout", "7").timeout, secs);
+        assert!(applied("pool_timeout", "null").timeout.is_some());
+        assert!(one("pool_timeout", "\"7\"", true).is_err());
+
+        for (value, level) in [
+            ("\"SERIALIZABLE\"", Some("serializable")),
+            ("\"repeatable_read\"", Some("repeatable read")),
+            ("\"READ COMMITTED\"", Some("read committed")),
+            ("\"read uncommitted\"", Some("read uncommitted")),
+            ("\"AUTOCOMMIT\"", None),
+            ("null", None),
+        ] {
+            assert_eq!(applied("isolation_level", value).isolation, level);
+        }
+        assert!(one("isolation_level", "\"SNAPSHOT\"", true).is_err());
+        assert!(one("isolation_level", "1", true).is_err());
+
+        let both = r#"{"execution_options": {"isolation_level": "SERIALIZABLE"},
+            "isolation_level": "REPEATABLE READ"}"#;
+        let both = engine_args(both, true, false).unwrap();
+        assert_eq!(both.isolation, Some("serializable"));
+        assert!(one("execution_options", "1", true).is_err());
+
+        assert!(applied("echo", "true").echo);
+        assert!(applied("echo", "\"debug\"").echo);
+        assert!(!applied("echo", "false").echo);
+        assert!(one("echo", "\"yes\"", true).is_err());
+
+        for value in ["\"rollback\"", "\"commit\"", "\"none\"", "null", "true"] {
+            assert_eq!(applied("pool_reset_on_return", value).ignored.len(), 1);
+        }
+        assert!(one("pool_reset_on_return", "\"never\"", true).is_err());
+
+        let accepted = [
+            "pool_size",
+            "max_overflow",
+            "pool_recycle",
+            "pool_pre_ping",
+            "pool_use_lifo",
+            "client_encoding",
+        ];
+        for key in accepted.iter().chain(PYTHON_ONLY) {
+            assert_eq!(applied(key, "1").ignored.len(), 1, "{key}");
+        }
+
+        for key in ["pool_timeout", "pool_size", "max_overflow", "pool_use_lifo"] {
+            assert!(one(key, "1", false).is_err(), "{key}");
+        }
+        for key in ["pool_recycle", "pool_pre_ping", "poolclass"] {
+            assert!(one(key, "1", false).is_ok(), "{key}");
+        }
+
+        for key in [
+            "poolclass",
+            "module",
+            "pool",
+            "dialect",
+            "_dispatch",
+            "pool_events",
+        ] {
+            assert!(one(key, "null", true).is_ok(), "{key}");
+            assert!(one(key, "\"x\"", true).is_err(), "{key}");
+        }
+        for key in [
+            "connect_args",
+            "future",
+            "url",
+            "creator",
+            "strategy",
+            "timeout",
+            "use_lifo",
+            "nope",
+        ] {
+            assert!(one(key, "null", true).is_err(), "{key}");
+        }
+
+        for key in ["executemany_mode", "executemany_batch_page_size"] {
+            let args = format!("{{\"{key}\": 1}}");
+            assert!(engine_args(&args, true, true).is_ok());
+            assert!(engine_args(&args, true, false).is_err());
+        }
     }
 }
