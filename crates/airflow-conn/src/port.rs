@@ -2198,6 +2198,14 @@ fn push_unicode_escape(out: &mut String, c: char) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn percent_before_a_multibyte_character_stays_literal() {
+        assert_eq!(super::percent_decode("%aé"), "%aé");
+        assert_eq!(super::percent_decode("%é1"), "%é1");
+        assert_eq!(super::percent_decode("%+f"), "% f");
+        assert_eq!(super::percent_decode("%C3%A9%4"), "é%4");
+    }
+
     use super::*;
 
     fn json(value: &str) -> Value {

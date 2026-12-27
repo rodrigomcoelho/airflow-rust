@@ -448,6 +448,14 @@ async fn shell(args: &[String]) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn percent_before_a_multibyte_character_stays_literal() {
+        assert_eq!(super::unquote("%aé"), "%aé");
+        assert_eq!(super::unquote("%é1"), "%é1");
+        assert_eq!(super::unquote("%+f"), "%+f");
+        assert_eq!(super::unquote("%C3%A9%4"), "é%4");
+    }
+
     use super::*;
 
     #[test]
