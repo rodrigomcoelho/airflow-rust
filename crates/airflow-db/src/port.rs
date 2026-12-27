@@ -759,6 +759,14 @@ fn pool_options_from(get: impl Fn(&str) -> Option<String>) -> Result<PgPoolOptio
         .test_before_acquire(boolean("sql_alchemy_pool_pre_ping")?))
 }
 
+/// A pool that connects when it is first used.
+pub fn lazy_pool() -> Result<&'static PgPool, String> {
+    let pool = pool_options()?
+        .connect_lazy(&database_url())
+        .map_err(|err| err.to_string())?;
+    Ok(Box::leak(Box::new(pool)))
+}
+
 static POOL: tokio::sync::OnceCell<PgPool> = tokio::sync::OnceCell::const_new();
 
 /// The shared pool, created on first use. `None` when the database cannot be reached.
