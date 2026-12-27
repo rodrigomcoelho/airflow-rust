@@ -23,6 +23,7 @@ use crate::api_error::{
 };
 use crate::executor_config::UnsupportedExecutorConfig;
 use crate::task_settings::{DagTasks, TaskInstanceSettings};
+use crate::timetable_child::manual_interval;
 
 pub(crate) const PATCH_FIELDS: [&str; 2] = ["is_paused", "scheduling_state"];
 const TRIGGER_FIELDS: [&str; 10] = [
@@ -1171,9 +1172,15 @@ pub async fn create_run(
         (Some(start), Some(end)) => (Some(start), Some(end)),
         _ => match body.logical_date {
             Some(logical_date) => {
-                let (start, end) = airflow_timetable::from_serialized(&serialized["timetable"])
-                    .map(|timetable| timetable.infer_manual_data_interval(logical_date))
-                    .unwrap_or((logical_date, logical_date));
+                let (start, end) = manual_interval(&serialized["timetable"], logical_date)
+                    .await
+                    .map_err(ApiError::Internal)?
+                    .ok_or_else(|| {
+                        ApiError::NotPorted(format!(
+                            "Dag '{dag_id}' uses a timetable this server does not implement; \
+                             its data interval cannot be inferred"
+                        ))
+                    })?;
                 (Some(start), Some(end))
             }
             None => (None, None),

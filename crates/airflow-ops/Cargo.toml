@@ -26,4 +26,3 @@ hmac = { workspace = true }
 sha1 = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v7"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
-tokio = { workspace = true, features = ["process", "io-util", "time"] }

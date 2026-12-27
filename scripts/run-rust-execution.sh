@@ -11,4 +11,8 @@ export AIRFLOW__API_AUTH__JWT_SECRET="${AIRFLOW__API_AUTH__JWT_SECRET:-rust-airf
 export AIRFLOW__API_AUTH__JWT_ISSUER="${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}"
 export AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="${AIRFLOW__DATABASE__SQL_ALCHEMY_CONN:-postgresql+psycopg://airflow:airflow@localhost:15432/airflow}"
 export EXECUTION_PORT="${EXECUTION_PORT:-18093}"
+if [ -z "${RUST_API_BACKFILL_CHILD:-}" ]; then
+  backfill_b64=$(base64 < scripts/backfill_timetable_child.py | tr -d '\n')
+  export RUST_API_BACKFILL_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml exec -T airflow-apiserver python3 -c \"import base64;exec(base64.b64decode('$backfill_b64'))\""
+fi
 exec target/debug/airflow-execution

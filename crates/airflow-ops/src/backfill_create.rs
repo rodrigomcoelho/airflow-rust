@@ -6,14 +6,10 @@
 //! scheduled natively; a custom/plugin timetable runs only its user methods in the bounded
 //! `scripts/backfill_timetable_child.py` child.
 
-use std::process::Stdio;
-use std::time::Duration;
-
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::backfills::backfill_row;
@@ -726,38 +722,10 @@ fn timetable_child_command(value: Option<String>) -> Result<String, BackfillErro
 }
 
 async fn run_timetable_child(request: &Value) -> Result<Value, BackfillError> {
-    let command = timetable_child_command(std::env::var("RUST_API_BACKFILL_CHILD").ok())?;
-    let mut child = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&command)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| BackfillError::Internal(format!("backfill timetable child: {err}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(request.to_string().as_bytes())
-            .await
-            .map_err(|err| BackfillError::Internal(format!("backfill timetable child: {err}")))?;
-    }
-    let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
+    let command = timetable_child_command(airflow_dags::timetable_child::command())?;
+    let answer = airflow_dags::timetable_child::run(&command, request)
         .await
-        .map_err(|_| BackfillError::Internal("backfill timetable child timed out".into()))?
-        .map_err(|err| BackfillError::Internal(format!("backfill timetable child: {err}")))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let line = stdout
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
-    let answer: Value = serde_json::from_str(line).map_err(|_| {
-        BackfillError::Internal(format!(
-            "backfill timetable child: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    })?;
+        .map_err(BackfillError::Internal)?;
     if let Some(status) = answer.get("status").and_then(Value::as_u64) {
         let detail = answer
             .get("detail")
