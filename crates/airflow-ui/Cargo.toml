@@ -73,6 +73,7 @@ server = [
 ]
 
 [dev-dependencies]
+airflow-db = { workspace = true, features = ["test-support"] }
 jsonwebtoken = { workspace = true }
 dioxus-ssr = "=0.7.10"
 tokio = { workspace = true, features = ["macros", "rt"] }

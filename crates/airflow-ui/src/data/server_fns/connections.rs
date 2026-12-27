@@ -278,20 +278,20 @@ fn normalized_extra(extra: Option<String>) -> Result<Option<String>, ServerFnErr
     }
 }
 
-/// A masked `extra` that is empty or omitted (the form omits `{}`) is cleared, as in 3.4.1.
+/// For a masked `extra`, as in 3.4.1: an emptied textarea is stored as `{}`, and an omitted value
+/// (the form omits a typed `{}`) as NULL.
 #[cfg(feature = "server")]
 fn update_extra(value: Option<String>) -> Result<Option<Option<String>>, ServerFnError> {
     match value {
-        Some(text) if !text.trim().is_empty() => {
-            match serde_json::from_str::<serde_json::Value>(&text) {
-                Ok(serde_json::Value::Object(_)) => Ok(Some(Some(text))),
-                _ => Err(server_error(
-                    422,
-                    "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})",
-                )),
-            }
-        }
-        _ => Ok(Some(None)),
+        None => Ok(Some(None)),
+        Some(text) if text.is_empty() => Ok(Some(Some("{}".to_string()))),
+        Some(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::Object(_)) => Ok(Some(Some(text))),
+            _ => Err(server_error(
+                422,
+                "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})",
+            )),
+        },
     }
 }
 
@@ -379,7 +379,11 @@ mod tests {
         assert!(normalized_extra(Some("[]".into())).is_err());
         assert!(normalized_extra(Some("nope".into())).is_err());
 
-        assert_eq!(update_extra(Some("  ".into())).unwrap(), Some(None));
+        assert_eq!(
+            update_extra(Some(String::new())).unwrap(),
+            Some(Some("{}".to_string()))
+        );
+        assert!(update_extra(Some("  ".into())).is_err());
         // The form omits `{}`: with `extra` in the mask that clears it, as in 3.4.1.
         assert_eq!(update_extra(None).unwrap(), Some(None));
         assert!(update_extra(Some("nope".into())).is_err());
@@ -387,6 +391,56 @@ mod tests {
             update_extra(Some(r#"{"a": 1}"#.into())).unwrap(),
             Some(Some(r#"{"a": 1}"#.to_string()))
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_UI_DSN"]
+    async fn a_cleared_extra_is_stored_like_the_reference() {
+        let dsn = std::env::var("AIRFLOW_UI_DSN").expect("AIRFLOW_UI_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&dsn).await;
+        // Run alone: the pool reads the process environment once.
+        unsafe { std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn()) };
+        unsafe { std::env::set_var("AIRFLOW__CORE__FERNET_KEY", "") };
+        for (name, extra) in [("c", Some(r#"{"a":1}"#)), ("n", None)] {
+            airflow_api_core::admin::create_connection(&airflow_api_core::admin::ConnectionWrite {
+                connection_id: name.into(),
+                conn_type: "http".into(),
+                description: None,
+                host: None,
+                login: None,
+                password: None,
+                schema: None,
+                port: None,
+                extra: extra.map(str::to_string),
+            })
+            .await
+            .expect("seed");
+        }
+
+        // Emptied textarea (with and without a stored value), then a typed `{}` (omitted).
+        for (name, sent, stored) in [
+            ("c", Some(""), Some("{}")),
+            ("n", Some(""), Some("{}")),
+            ("c", None, None),
+        ] {
+            let body = ConnectionBody {
+                connection_id: name.into(),
+                conn_type: "http".into(),
+                description: None,
+                host: None,
+                login: None,
+                password: None,
+                schema: None,
+                port: None,
+                extra: sent.map(str::to_string),
+                team_name: None,
+            };
+            let update = connection_update(&body, &["extra".to_string()]).expect("valid");
+            let row = airflow_api_core::admin::update_connection(name, &update)
+                .await
+                .expect("update");
+            assert_eq!(row.extra.as_deref(), stored, "{name} {sent:?}");
+        }
     }
 
     #[test]
