@@ -10,7 +10,7 @@ fn serve(listener: TcpListener) {
     for stream in listener.incoming() {
         let stream = stream.expect("accept");
         std::thread::spawn(move || -> Option<()> {
-            let mut read = |head: usize| {
+            let read = |head: usize| {
                 let mut header = vec![0; head];
                 let mut reader = &stream;
                 reader.read_exact(&mut header).ok()?;
