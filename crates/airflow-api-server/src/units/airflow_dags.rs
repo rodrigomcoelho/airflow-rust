@@ -1802,7 +1802,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
                 let mut response = (
                     StatusCode::OK,
                     [(header::CONTENT_TYPE, answer.content_type)],
-                    answer.body,
+                    axum::body::Body::from_stream(LogChunks(answer.body)),
                 )
                     .into_response();
                 if let Some(token) = answer.header_token {
@@ -3074,6 +3074,20 @@ impl futures_core::Stream for WaitStream {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         self.get_mut().0.poll_recv(cx).map(|line| line.map(Ok))
+    }
+}
+
+/// A task log body; an error cuts the response short instead of ending it cleanly.
+struct LogChunks(airflow_dags::logs::Body);
+
+impl futures_core::Stream for LogChunks {
+    type Item = std::io::Result<String>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.get_mut().0.poll_recv(cx)
     }
 }
 
