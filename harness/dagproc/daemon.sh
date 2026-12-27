@@ -17,17 +17,21 @@ dispatch=$(AIRFLOW_DAGPROC_BIN=/bin/echo target/debug/airflow dag-processor --nu
 [ "$dispatch" = "--num-runs 1" ] || { echo "airflow dag-processor dispatch: $dispatch" >&2; exit 1; }
 echo "cli=--num-runs 1"
 
+# The seed rows are recent enough to look parsed, but the seed has no `dag_warning` or
+# `deadline_alert` rows: wait until the reference has parsed every Dag again after the reset.
+reset_at=$(psql_q "select now()")
 sh scripts/db-reset.sh >/dev/null
 fresh=0
 previous=-1
 total=0
 for _ in $(seq 1 120); do
   total=$(psql_q "select count(*) from dag where is_stale = false")
-  fresh=$(psql_q "select count(*) from dag where is_stale = false and last_parsed_time > now() - interval '2 minutes'")
+  fresh=$(psql_q "select count(*) from dag where is_stale = false and last_parsed_time > '$reset_at'")
   if [ "${fresh:-0}" = "${total:-0}" ] && [ "${fresh:-0}" -ge 122 ] && [ "$fresh" = "$previous" ]; then break; fi
   previous=$fresh
   sleep 2
 done
+[ "$fresh" = "$total" ] || { echo "the reference reparsed $fresh of $total Dags" >&2; exit 1; }
 
 dump() {
   local prefix="$1"
