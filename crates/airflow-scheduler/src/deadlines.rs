@@ -4,6 +4,7 @@
 //! `models/deadline.py:160-330` (`handle_miss`, the context and the callback queues) and
 //! `models/callback.py:241-296` (the triggerer/executor split).
 
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -423,6 +424,8 @@ async fn run_executor_callback(pool: PgPool, callback_id: String, raw: Value, da
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true)
+        // A Ctrl-C to the terminal's group must not interrupt a callback the stop waits for.
+        .process_group(0)
         .spawn();
     let Ok(mut child) = child else {
         record_callback_failure(&pool, &callback_id, SPAWN_FAILED).await;
@@ -451,12 +454,27 @@ async fn record_callback_failure(pool: &PgPool, callback_id: &str, output: &str)
 
 const EXECUTOR_CALLBACK_CHILD: &str = include_str!("../../../scripts/executor_callback_child.py");
 
-/// Queue the pending executor callbacks (`_enqueue_executor_callbacks`).
-pub async fn process_executor_callbacks(pool: &PgPool) -> Result<usize, sqlx::Error> {
+/// The executor callbacks running in this scheduler. Dropping the set kills their children.
+pub type RunningCallbacks = std::sync::Mutex<tokio::task::JoinSet<()>>;
+
+/// How many callbacks still run; each holds one `[core] parallelism` slot.
+pub fn running(callbacks: &RunningCallbacks) -> i64 {
+    let mut tasks = callbacks.lock().unwrap_or_else(PoisonError::into_inner);
+    while tasks.try_join_next().is_some() {}
+    i64::try_from(tasks.len()).unwrap_or(i64::MAX)
+}
+
+/// Queue the pending executor callbacks that fit in `free_slots` (`_enqueue_executor_callbacks`).
+pub async fn process_executor_callbacks(
+    pool: &PgPool,
+    callbacks: &RunningCallbacks,
+    free_slots: i64,
+) -> Result<usize, sqlx::Error> {
     let rows = sqlx::query(
         "select id::text as id, data as data, coalesce(data->'__var'->>'dag_id', data->>'dag_id') as dag_id \
-          from callback where type = 'executor' and state = 'pending' order by priority_weight desc limit 10",
+          from callback where type = 'executor' and state = 'pending' order by priority_weight desc limit $1",
     )
+    .bind(free_slots.max(0))
     .fetch_all(pool)
     .await?;
     let mut queued = 0;
@@ -471,12 +489,15 @@ pub async fn process_executor_callbacks(pool: &PgPool) -> Result<usize, sqlx::Er
             .bind(&id)
             .execute(pool)
             .await?;
-        tokio::spawn(run_executor_callback(
-            pool.clone(),
-            id,
-            data,
-            dag_id.unwrap_or_default(),
-        ));
+        callbacks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .spawn(run_executor_callback(
+                pool.clone(),
+                id,
+                data,
+                dag_id.unwrap_or_default(),
+            ));
         queued += 1;
     }
     Ok(queued)
