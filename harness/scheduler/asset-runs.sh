@@ -55,7 +55,9 @@ install_corpus() { cp harness/scheduler/fixtures/asset_runs.py dags/asset_runs.p
 wait_parsed() {
   local seen=""
   for _ in $(seq 1 150); do
-    seen=$(psql_q "select count(*) from dag where dag_id like 'sc4\_%'")
+    # The serialized Dags, not the `dag` rows: 3.4.1 commits those first, and stopping the
+    # processor in between leaves a Dag that an asset event cannot load (HTTP 500).
+    seen=$(psql_q "select count(distinct dag_id) from serialized_dag where dag_id like 'sc4\_%'")
     [ "$seen" = "$CORPUS_DAGS" ] && return 0
     sleep 2
   done

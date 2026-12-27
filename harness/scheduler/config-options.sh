@@ -26,18 +26,27 @@ cleanup() {
   if [ "$rc" -ne 0 ]; then
     echo "--- scheduler log ---" >&2
     tail -40 /tmp/config-options-scheduler.log >&2 || true
+    # The one-off is removed below: without its log, a failure on the original side says nothing.
+    echo "--- original scheduler log ---" >&2
+    docker logs "$ONE_OFF" 2>&1 | tail -80 >&2 || true
+    echo "--- task instances and broker keys ---" >&2
+    psql_q "select run_id, state, queue, executor, try_number from task_instance where dag_id = 'config_options'" >&2 || true
+    redis_cli KEYS '*' >&2 || true
   fi
   [ -f "$WORK/airflow.cfg" ] && cp "$WORK/airflow.cfg" config/airflow.cfg
   for pid in ${RUST_PIDS[@]+"${RUST_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   kill_own "target/debug/airflow-scheduler"
   docker rm -f "$ONE_OFF" >/dev/null 2>&1 || true
-  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
   rm -f dags/config_options.py
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
 cp harness/scheduler/fixtures/config_options.py dags/config_options.py
+# Nothing may consume the probe queue. An earlier step's cleanup returns before the worker it
+# restarted has read airflow.cfg: it would then listen on the changed default queue.
+$COMPOSE stop airflow-worker >/dev/null
 # The run's pinned log_template is seeded from airflow.cfg, and the reader uses the pinned
 # row: change the file so the seed and both schedulers see one template.
 cp config/airflow.cfg "$WORK/airflow.cfg"
@@ -95,10 +104,11 @@ capture() {
   wait_queued "$run" "$log"
   for _ in $(seq 1 60); do
     redis_cli LINDEX "$QUEUE" 0 > "$message"
-    [ -s "$message" ] && break
+    # A missing element prints an empty line, and the task is `queued` before it is published.
+    grep -q . "$message" && break
     sleep 1
   done
-  [ -s "$message" ] || { echo "no workload was published to $QUEUE" >&2; return 1; }
+  grep -q . "$message" || { echo "no workload was published to $QUEUE" >&2; return 1; }
   redis_cli DEL "$QUEUE" >/dev/null
   .venv/bin/python - "$message" <<'PY'
 import base64, json, sys
