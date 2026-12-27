@@ -7,10 +7,12 @@
 //! `[webserver] log_request_clock_grace` seconds, under `[api] log_fetch_timeout_sec`. Connection
 //! errors are spelled the way requests/urllib3 2.8 spell them on Linux, whatever host this runs on.
 
+use std::fs::File;
 use std::time::Duration;
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::json;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 const AUDIENCE: &str = "task-instance-logs";
 const SECRET_KEY_HELP: &str = "!!!! Please make sure that all your Airflow components (e.g. \
@@ -20,11 +22,11 @@ ntpd)\nSee more at https://airflow.apache.org/docs/apache-airflow/stable/configu
 /// urllib3 prints the connection object's address; it changes every run, so this is fixed.
 const CONNECTION_ADDRESS: &str = "0x7f0000000000";
 
-/// What the log server added: source lines and the log bodies to interleave.
-#[derive(Debug, Default, PartialEq)]
+/// What the log server added: source lines and the log files to interleave.
+#[derive(Debug, Default)]
 pub struct Served {
     pub sources: Vec<String>,
-    pub contents: Vec<String>,
+    pub contents: Vec<File>,
 }
 
 /// Which server 3.4.0 reads a try's served logs from: the worker at `ti.hostname`, or the
@@ -247,7 +249,7 @@ pub async fn read(
     server: Server<'_>,
     worker_hostname: Option<&str>,
     relative: &str,
-    local: impl FnOnce() -> Served,
+    local: impl Future<Output = Served>,
 ) -> Served {
     let (hostname, kind, port, path) = match server {
         Server::Worker { hostname } => (hostname, "worker", worker_port(), relative.to_string()),
@@ -270,7 +272,7 @@ pub async fn read(
             Served::source(SECRET_KEY_HELP.into())
         }
         Ok((status, _)) if status == reqwest::StatusCode::NOT_FOUND => {
-            let fallback = local();
+            let fallback = local.await;
             if fallback.sources.is_empty() {
                 Served::source(worker_not_found(worker_hostname))
             } else {
@@ -303,13 +305,46 @@ fn worker_not_found(hostname: Option<&str>) -> String {
     )
 }
 
+/// An unnamed temporary file, gone when closed.
+fn spool_file() -> std::io::Result<File> {
+    let path = std::env::temp_dir().join(format!("airflow-log-{}", uuid::Uuid::new_v4().simple()));
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
+/// The body on disk instead of in memory, rewound.
+async fn spool(mut response: reqwest::Response) -> std::io::Result<File> {
+    let mut file = tokio::fs::File::from_std(tokio::task::spawn_blocking(spool_file).await??);
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => file.write_all(&chunk).await?,
+            Ok(None) => break,
+            // shortcut: a body that times out mid-stream is dropped; 3.4.0 raises while
+            // interleaving.
+            Err(_) => {
+                file.flush().await?;
+                file.set_len(0).await?;
+                break;
+            }
+        }
+    }
+    file.flush().await?;
+    file.rewind().await?;
+    Ok(file.into_std().await)
+}
+
 /// `(status, body)`; the body only when `Content-Length` is positive, as 3.4.0 reads it.
 async fn fetch(
     hostname: &str,
     port: &str,
     url: &str,
     relative: &str,
-) -> Result<(reqwest::StatusCode, Option<String>), String> {
+) -> Result<(reqwest::StatusCode, Option<File>), String> {
     let timeout = config_int("api", "log_fetch_timeout_sec").or(Some(5));
     let requoted = requote(url);
     let path = requoted
@@ -361,9 +396,8 @@ async fn fetch(
     if length <= 0 {
         return Ok((status, None));
     }
-    // shortcut: a body that times out mid-stream is dropped; 3.4.0 raises while interleaving.
-    let body = response.bytes().await.unwrap_or_default();
-    Ok((status, Some(String::from_utf8_lossy(&body).into_owned())))
+    let body = spool(response).await.map_err(|err| err.to_string())?;
+    Ok((status, Some(body)))
 }
 
 #[cfg(test)]
@@ -452,12 +486,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_served_body_comes_back_as_a_file_from_the_start() {
+        use std::io::Read;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port().to_string();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let _ = socket.read(&mut [0; 4096]).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\none\ntwo\n")
+                .await
+                .expect("write");
+        });
+        let url = format!("http://127.0.0.1:{port}/log/a.log");
+        let (status, body) = fetch("127.0.0.1", &port, &url, "a.log")
+            .await
+            .expect("fetch");
+        assert_eq!(status, reqwest::StatusCode::OK);
+        let mut text = String::new();
+        body.expect("body").read_to_string(&mut text).expect("read");
+        assert_eq!(text, "one\ntwo\n");
+    }
+
+    #[tokio::test]
     async fn an_empty_hostname_is_reported_without_a_request() {
         let served = read(
             Server::Worker { hostname: Some("") },
             Some("w"),
             "a.log",
-            Served::default,
+            std::future::ready(Served::default()),
         )
         .await;
         assert_eq!(
@@ -474,7 +535,7 @@ mod tests {
             },
             Some("w"),
             "a.log",
-            Served::default,
+            std::future::ready(Served::default()),
         )
         .await;
         assert_eq!(

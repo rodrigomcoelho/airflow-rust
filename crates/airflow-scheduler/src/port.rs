@@ -474,6 +474,8 @@ pub struct Scheduler {
     executors: Vec<ExecutorName>,
     /// LocalExecutor supervisor process, when configured.
     local_executor: Option<crate::local_executor::LocalExecutorSupervisor>,
+    /// The executor callbacks this scheduler runs.
+    pub(crate) callbacks: crate::deadlines::RunningCallbacks,
     /// Pool warnings already printed, so a pool that can never run is reported when its line
     /// changes instead of once per pass.
     pub(crate) warned_pool_lines: std::sync::Mutex<HashSet<String>>,
@@ -1127,6 +1129,7 @@ impl Scheduler {
             run_failures: std::sync::Mutex::new(HashMap::new()),
             effective: std::sync::Mutex::new(HashMap::new()),
             local_executor: None,
+            callbacks: Default::default(),
             executors: Vec::new(),
             warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
             last_pool_warning: std::sync::Mutex::new(None),
@@ -1213,6 +1216,7 @@ impl Scheduler {
             effective: std::sync::Mutex::new(HashMap::new()),
             executors,
             local_executor,
+            callbacks: Default::default(),
             warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
             last_pool_warning: std::sync::Mutex::new(None),
         };
@@ -1225,6 +1229,15 @@ impl Scheduler {
         if let Some(executor) = &self.local_executor {
             executor.end(self.pool, self.job_id).await;
         }
+        // As `LocalExecutor.end`: the running callbacks finish. A second signal drops this
+        // future, and the set with them.
+        let mut callbacks = std::mem::take(
+            &mut *self
+                .callbacks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        while callbacks.join_next().await.is_some() {}
         self.finish_job().await
     }
 
@@ -1234,6 +1247,19 @@ impl Scheduler {
             executor.kill();
         }
         self.finish_job().await
+    }
+
+    /// `parallelism` minus the slots tasks and callbacks already hold.
+    async fn enqueue_executor_callbacks(&self) -> Result<usize, SchedulerError> {
+        let mut conn = self.pool.acquire().await?;
+        let occupied = queueing::occupied_slots(&mut conn, self.job_id).await?;
+        drop(conn);
+        let free_slots =
+            self.config.parallel_slots - occupied - crate::deadlines::running(&self.callbacks);
+        Ok(
+            crate::deadlines::process_executor_callbacks(self.pool, &self.callbacks, free_slots)
+                .await?,
+        )
     }
 
     async fn finish_job(&self) -> Result<(), SchedulerError> {
@@ -1319,17 +1345,20 @@ impl Scheduler {
         actions += self.create_scheduled_runs(&mut skipped).await?;
         actions += self.check_trigger_timeouts().await?;
         actions += self.check_awaiting_input_timeouts().await?;
-        if let Some(executor) = &self.local_executor {
+        let (finished_events, handed_back) = if let Some(executor) = &self.local_executor {
             executor.ensure_running()?;
-            executor.sync(self.pool, self.job_id).await?;
+            let results = executor.sync(self.pool, self.job_id).await?;
             if executor.is_fatal() {
                 return Err(SchedulerError::Config(
                     "local executor supervisor is not available".into(),
                 ));
             }
+            results
         } else {
-            actions += self.process_executor_events().await?;
-        }
+            let events = self.process_executor_events().await?;
+            actions += events;
+            (events, 0)
+        };
         actions += self.check_stuck_queued().await?;
         actions += self.start_queued_runs().await?;
 
@@ -1368,13 +1397,15 @@ impl Scheduler {
             }
         }
         actions += crate::deadlines::process(self.pool).await?;
-        actions += crate::deadlines::process_executor_callbacks(self.pool).await?;
+        actions += self.enqueue_executor_callbacks().await?;
         actions += self.mark_backfills_complete().await?;
-        let queued_tis = self.queue_scheduled().await?;
+        let (queued_tis, unsent) = self.queue_scheduled().await?;
         actions += queued_tis;
         Ok(RunActions {
             actions,
             queued_tis,
+            finished_events,
+            handed_back: handed_back + unsent,
         })
     }
 
@@ -2391,13 +2422,21 @@ fn publish_max_retries() -> u32 {
         .unwrap_or(3)
 }
 
-/// One loop pass: total row writes and the task instances queued by the critical section.
-/// The loop processes no executor finished events (workers write TI state through the Execution
-/// API), so `queued_tis` alone decides whether the pass was idle.
+/// One loop pass: total row writes, the task instances queued by the critical section, the
+/// executor events processed, and the queued ones the executor gave back to `scheduled`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunActions {
     pub actions: usize,
     pub queued_tis: usize,
+    pub finished_events: usize,
+    pub handed_back: usize,
+}
+
+impl RunActions {
+    /// `_run_scheduler_loop`: nothing queued and no executor event.
+    fn idle(&self) -> bool {
+        self.queued_tis == 0 && self.finished_events == 0
+    }
 }
 
 /// `_run_scheduler_loop` run-limit accounting: an active pass resets the idle streak.
@@ -2430,17 +2469,28 @@ pub async fn run_loop(
     num_runs: i64,
     only_idle: bool,
 ) -> Result<(), SchedulerError> {
+    let idle_sleep = std::time::Duration::from_secs_f64(scheduler.idle_sleep_secs());
+    drive(num_runs, only_idle, idle_sleep, || scheduler.run_once()).await
+}
+
+/// As 3.4.1, sleep only after an idle pass. A pass with handed-back tasks sleeps too: the next
+/// one would queue them again at once, and spin for as long as the executor refuses them.
+async fn drive(
+    num_runs: i64,
+    only_idle: bool,
+    idle_sleep: std::time::Duration,
+    mut pass: impl AsyncFnMut() -> Result<RunActions, SchedulerError>,
+) -> Result<(), SchedulerError> {
     let mut counter = RunCounter::default();
     loop {
-        let pass = scheduler.run_once().await?;
-        counter.record(pass.queued_tis == 0);
+        let done = pass().await?;
+        counter.record(done.idle());
         if counter.should_stop(num_runs, only_idle) {
             return Ok(());
         }
-        tokio::time::sleep(std::time::Duration::from_secs_f64(
-            scheduler.idle_sleep_secs(),
-        ))
-        .await;
+        if done.idle() || done.handed_back > 0 {
+            tokio::time::sleep(idle_sleep).await;
+        }
     }
 }
 
@@ -2775,6 +2825,30 @@ mod tests {
         assert!(!counter.should_stop(-1, true));
     }
 
+    #[tokio::test]
+    async fn only_a_pass_without_progress_sleeps() {
+        let pass = |queued_tis, finished_events, handed_back| RunActions {
+            actions: 1,
+            queued_tis,
+            finished_events,
+            handed_back,
+        };
+        for (result, sleeps) in [
+            (pass(1, 0, 0), false),
+            (pass(0, 1, 0), false),
+            // Only other row writes: a full pool or a `max_active_*` limit.
+            (pass(0, 0, 0), true),
+            (pass(1, 0, 1), true),
+        ] {
+            let hour = std::time::Duration::from_secs(3600);
+            let run = drive(2, false, hour, async || Ok(result));
+            let slept = tokio::time::timeout(std::time::Duration::from_millis(100), run)
+                .await
+                .is_err();
+            assert_eq!(slept, sleeps, "{result:?}");
+        }
+    }
+
     #[test]
     fn edges_are_reversed_from_downstream_lists() {
         let data = serde_json::json!({
@@ -2863,6 +2937,7 @@ mod tests {
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
                 .expect("valid executor config"),
             local_executor: None,
+            callbacks: Default::default(),
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };

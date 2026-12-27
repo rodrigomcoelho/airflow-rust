@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use sqlx::postgres::PgRow;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{PgConnection, Postgres, Row, Transaction};
 
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, LOCAL_EXECUTOR_PATH, resolve_executor_name};
 use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, token};
@@ -340,8 +340,8 @@ async fn pool_capacity(
 /// (`executor.slots_occupied`, `base_executor.py:812-815`; `core.parallelism` is per scheduler,
 /// `SJR:388,1340-1352`). After a restart the instances of the old job count for it until the
 /// orphan adoption hands them over, like 3.4.1's executor that starts empty.
-async fn occupied_slots(
-    tx: &mut Transaction<'_, Postgres>,
+pub(crate) async fn occupied_slots(
+    conn: &mut PgConnection,
     job_id: i32,
 ) -> Result<i64, SchedulerError> {
     let occupied: i64 = sqlx::query_scalar(
@@ -349,7 +349,7 @@ async fn occupied_slots(
          where state in ('queued', 'running') and working_set and queued_by_job_id = $1",
     )
     .bind(job_id)
-    .fetch_one(&mut **tx)
+    .fetch_one(conn)
     .await?;
     Ok(occupied)
 }
@@ -560,7 +560,8 @@ async fn mark_queued(
 impl Scheduler {
     /// `_critical_section_enqueue_task_instances` (`SJR:1319-1372`): advisory lock, pool
     /// capacity, selection, one batch update to `queued`, then publish after the commit.
-    pub(super) async fn queue_scheduled(&self) -> Result<usize, SchedulerError> {
+    /// Returns how many were queued, and how many of those went back to `scheduled` unsent.
+    pub(super) async fn queue_scheduled(&self) -> Result<(usize, usize), SchedulerError> {
         let mut tx = self.pool.begin().await?;
         let locked: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
             .bind(SCHEDULER_LOCK)
@@ -568,20 +569,21 @@ impl Scheduler {
             .await?;
         if !locked {
             tx.rollback().await?;
-            return Ok(0);
+            return Ok((0, 0));
         }
         let Some(selected) = self.select_queued(&mut tx).await? else {
             tx.rollback().await?;
-            return Ok(0);
+            return Ok((0, 0));
         };
         let external_ids = mark_queued(&mut tx, &selected, self.job_id).await?;
         tx.commit().await?;
+        let mut unsent = 0;
         if self.local_executor.is_some() {
-            self.send_queued_local(&selected, &external_ids).await?;
+            unsent = self.send_queued_local(&selected, &external_ids).await?;
         } else {
             self.publish_queued(&selected, &external_ids).await?;
         }
-        Ok(external_ids.len())
+        Ok((external_ids.len(), unsent))
     }
 
     /// The selection half of the critical section (`_select_task_instances_to_queue`): pool
@@ -595,7 +597,8 @@ impl Scheduler {
             return Ok(None);
         };
         let occupied = occupied_slots(tx, self.job_id).await?;
-        let free_slots = self.config.parallel_slots - occupied;
+        let free_slots =
+            self.config.parallel_slots - occupied - crate::deadlines::running(&self.callbacks);
         let max_tis = if self.config.max_tis_per_query == 0 {
             free_slots
         } else {
@@ -1007,7 +1010,8 @@ impl Scheduler {
         &self,
         selected: &[Candidate],
         external_ids: &HashMap<String, String>,
-    ) -> Result<(), SchedulerError> {
+    ) -> Result<usize, SchedulerError> {
+        let mut unsent = 0;
         let default_queue = airflow_config::get("operators", "default_queue")
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -1051,6 +1055,7 @@ impl Scheduler {
                         .bind(&candidate.id)
                         .execute(self.pool)
                         .await?;
+                        unsent += 1;
                     } else {
                         crate::port::handle_attempt_failure(
                             self.pool,
@@ -1069,7 +1074,7 @@ impl Scheduler {
                 last_heartbeat = std::time::Instant::now();
             }
         }
-        Ok(())
+        Ok(unsent)
     }
 }
 
@@ -1179,6 +1184,7 @@ mod tests {
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
                 .expect("valid executor config"),
             local_executor: None,
+            callbacks: Default::default(),
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         }
