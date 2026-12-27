@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -55,3 +56,4 @@ check example_bash_operator 2026-11-19T13:37:00Z
 check tutorial 2026-11-19T13:37:00Z
 check canary 2026-11-19T13:37:00Z
 echo "MANUAL INTERVAL MATCHES"
+assert_native

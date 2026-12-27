@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -114,3 +115,4 @@ hit() {
   echo
 } > /tmp/upstream-events-out.txt
 cat /tmp/upstream-events-out.txt
+assert_native

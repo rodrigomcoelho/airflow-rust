@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -120,3 +121,4 @@ call() {
   call PATCH "$STORE/orphan" '{"value":3}'
 } > /tmp/task-state-store-out.txt
 cat /tmp/task-state-store-out.txt
+assert_native

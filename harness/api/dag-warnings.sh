@@ -3,6 +3,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -57,3 +58,4 @@ hit() {
   hit '/api/v2/dagWarnings?limit=-1&limit=1&offset=%2B0'
 } > /tmp/warnings-out.txt
 cat /tmp/warnings-out.txt
+assert_native

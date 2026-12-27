@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -222,6 +223,7 @@ done
 # The front door's original child runs `compose up -d`; keep the reference dag-processor out of the
 # priority measurement.
 $COMPOSE stop airflow-dag-processor >/dev/null
+assert_stopped airflow-dag-processor
 TOKEN="$(cat .dev-token)"
 FILE_TOKEN=$(curl -sS -H "Authorization: Bearer $TOKEN" \
   "http://localhost:18080/api/v2/dags?limit=200" \
@@ -344,3 +346,4 @@ write_probe "after custom callable discovery"
 measure "select (coalesce((select dag_hash from serialized_dag where dag_id = 'incremental_probe'), '') <> '$previous')::text" true "edit-with-custom-callable" 10
 echo "custom-callable: rejected canary via Python discover, Rust stat/hash edit pickup intact"
 echo "incremental: edit/add/delete/priority picked up without full rescan"
+assert_stopped airflow-dag-processor
