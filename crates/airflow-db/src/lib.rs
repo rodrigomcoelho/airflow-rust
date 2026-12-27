@@ -11,6 +11,7 @@ pub use compressed::{
 };
 pub use port::{
     HealthResponse, Migrate, ResetOutcome, configured_dsn, database_url, health, mask_dsn, migrate,
-    migrate_banner, migrate_done_line, pool, reset, revoke, revoked, sync_fab_permissions,
+    migrate_banner, migrate_done_line, pool, pool_options, reset, revoke, revoked,
+    sync_fab_permissions,
 };
 pub use upgrade::MigrateError;

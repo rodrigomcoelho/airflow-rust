@@ -82,6 +82,17 @@ Commands and flag shapes that are not native start the Python CLI
 | TLS-04 | `allow` uses TLS when the server offers it | wrong |
 | TLS-05 | With `prefer` and an unverifiable certificate the connection stays encrypted | cosmetic |
 
+The shared pool reads `[database] sql_alchemy_pool_enabled`, `sql_alchemy_pool_size`,
+`sql_alchemy_max_overflow`, `sql_alchemy_pool_recycle` and `sql_alchemy_pool_pre_ping`.
+
+| ID | Difference from 3.4.1 | Severity |
+|---|---|---|
+| POOL-01 | Connections above `sql_alchemy_pool_size` are closed after 10 idle minutes, not as soon as they are returned | cosmetic |
+| POOL-02 | "No limit" (`sql_alchemy_pool_size = 0`, `sql_alchemy_max_overflow = -1`, pooling disabled) means 1000 connections per process | cosmetic |
+| POOL-03 | `sql_alchemy_engine_args` is not read | ignored |
+| POOL-04 | An invalid pool value does not stop the process: every database access fails and logs it | wrong |
+| POOL-05 | If the database is unreachable when the API server starts, the Execution API keeps a second pool with the same limits | cosmetic |
+
 ## Configuration options Rust does not read
 
 | ID | Options | Effect |

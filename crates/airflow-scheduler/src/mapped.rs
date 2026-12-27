@@ -10,7 +10,7 @@
 //!
 //! A placeholder that becomes ready is resolved before it could run as map index -1. Indexes
 //! created by one expansion are scheduled on the next pass of the scheduler loop, not in the
-//! same pass as 3.4.1 does; the loop repeats at once while the run has changed rows.
+//! same pass as 3.4.1 does.
 
 use std::collections::HashMap;
 

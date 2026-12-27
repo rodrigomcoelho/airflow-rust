@@ -13,12 +13,17 @@
 //! executor serves its own logs, and `externalLogUrl` when `remote_logging` is on. The native UI
 //! calls [`read`] without that check.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::dag_list::parse_datetime;
@@ -28,6 +33,10 @@ use crate::task_scope::MapIndex;
 
 const DEFAULT_SORT_MILLIS: i128 = 946_684_800_000;
 const SORT_KEY_OFFSET: i128 = 10_000_000;
+/// `HEAP_DUMP_SIZE`: how many parsed lines the merge holds before it emits the older half.
+const HEAP_DUMP_SIZE: usize = 5000;
+/// Response bytes gathered before a chunk is sent.
+const CHUNK_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 struct RunInfo {
     log_template_id: Option<i32>,
@@ -520,22 +529,29 @@ fn executor_without_logs(executor: Option<&str>) -> bool {
     })
 }
 
-/// The local matches of a try's log, as `(shown sources, contents)` (`_read_from_local`).
-fn read_local(relative: &str) -> crate::served_logs::Served {
-    let path = PathBuf::from(logs_folder()).join(relative);
-    let shown = PathBuf::from(display_folder()).join(relative);
-    let (sources, contents) = matching_files(&path)
-        .into_iter()
-        .filter_map(|(file, resolved)| {
-            let content = std::fs::read(resolved).ok()?;
-            let source = shown
-                .with_file_name(file.file_name()?)
-                .to_string_lossy()
-                .into_owned();
-            Some((source, String::from_utf8_lossy(&content).into_owned()))
-        })
-        .unzip();
-    crate::served_logs::Served { sources, contents }
+/// The local matches of a try's log, as `(shown sources, open files)` (`_read_from_local`).
+async fn read_local(relative: String) -> crate::served_logs::Served {
+    tokio::task::spawn_blocking(move || {
+        let path = PathBuf::from(logs_folder()).join(&relative);
+        let shown = PathBuf::from(display_folder()).join(&relative);
+        let (sources, contents) = matching_files(&path)
+            .into_iter()
+            .filter_map(|(file, resolved)| {
+                let content = File::open(resolved).ok()?;
+                if content.metadata().ok()?.is_dir() {
+                    return None;
+                }
+                let source = shown
+                    .with_file_name(file.file_name()?)
+                    .to_string_lossy()
+                    .into_owned();
+                Some((source, content))
+            })
+            .unzip();
+        crate::served_logs::Served { sources, contents }
+    })
+    .await
+    .expect("local log listing")
 }
 
 /// `remote_logging` decides whether `externalLogUrl` has a handler that can answer.
@@ -657,91 +673,314 @@ fn line_timestamp(line: &str) -> Option<DateTime<Utc>> {
     parse_datetime(token)
 }
 
-/// Parse, sort by `_create_sort_key` and dedupe (`file_task_handler.py:180-390`). The line
-/// index and the sticky timestamp start over in each file.
-fn messages<T: AsRef<str>>(contents: &[T]) -> Vec<Message> {
-    let mut parsed: Vec<(i128, Message)> = Vec::new();
-    for content in contents {
-        let mut running: Option<DateTime<Utc>> = None;
-        let mut next: Option<DateTime<Utc>> = None;
-        for (index, line) in content.as_ref().split('\n').enumerate() {
+/// `_create_sort_key`, then what `heapq` compares on a tie (the line's own timestamp), then the
+/// file and arrival order.
+type SortKey = (i128, i64, usize, u64);
+
+struct Entry {
+    key: SortKey,
+    message: Message,
+}
+
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for Entry {}
+
+impl PartialOrd for Entry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Entry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key.cmp(&other.key)
+    }
+}
+
+/// `_log_stream_to_parsed_log_stream`: one file's lines. The line index and the sticky timestamp
+/// are per file.
+struct Parsed<R> {
+    reader: R,
+    file: usize,
+    line: Vec<u8>,
+    index: i128,
+    running: Option<DateTime<Utc>>,
+    next: Option<DateTime<Utc>>,
+}
+
+impl<R: BufRead> Parsed<R> {
+    /// The next non-empty line with `_create_sort_key`; a read error ends the file.
+    fn read(&mut self) -> Option<(i128, Message)> {
+        loop {
+            self.line.clear();
+            if self.reader.read_until(b'\n', &mut self.line).ok()? == 0 {
+                return None;
+            }
+            let index = self.index;
+            self.index += 1;
+            let line = self.line.strip_suffix(b"\n").unwrap_or(&self.line);
             if line.is_empty() {
                 continue;
             }
-            let message = match structured(line) {
+            let line = String::from_utf8_lossy(line);
+            let message = match structured(&line) {
                 Some(message) => {
                     if let Some(timestamp) = message.timestamp {
-                        running = Some(timestamp);
+                        self.running = Some(timestamp);
                     }
                     message
                 }
                 None => {
-                    if let Some(timestamp) = line_timestamp(line) {
-                        next = Some(timestamp);
+                    if let Some(timestamp) = line_timestamp(&line) {
+                        self.next = Some(timestamp);
                     }
-                    if next.is_some() {
-                        running = next;
+                    if self.next.is_some() {
+                        self.running = self.next;
                     }
                     Message {
-                        timestamp: next,
+                        timestamp: self.next,
                         timestamp_set: true,
-                        event: line.to_string(),
+                        event: line.into_owned(),
                         extras: Vec::new(),
                     }
                 }
             };
-            let millis =
-                running.map_or(DEFAULT_SORT_MILLIS, |when| when.timestamp_millis() as i128);
-            parsed.push((millis * SORT_KEY_OFFSET + index as i128, message));
+            let millis = self
+                .running
+                .map_or(DEFAULT_SORT_MILLIS, |when| when.timestamp_millis() as i128);
+            return Some((millis * SORT_KEY_OFFSET + index, message));
         }
     }
-    parsed.sort_by_key(|(key, _)| *key);
-    let mut out: Vec<Message> = Vec::with_capacity(parsed.len());
-    for (key, message) in parsed {
-        let default_timestamp = key.div_euclid(SORT_KEY_OFFSET) == DEFAULT_SORT_MILLIS;
-        let duplicate = out.last().is_some_and(|last| last.equals(&message)) && !default_timestamp;
-        if !duplicate {
-            out.push(message);
+}
+
+/// `_interleave_logs`: one line of each file per round into a heap, which emits its older half
+/// when full, so a log is never held whole; identical neighbours are dropped.
+struct Merge<R> {
+    streams: Vec<Parsed<R>>,
+    heap: BinaryHeap<Reverse<Entry>>,
+    flush: usize,
+    last: Option<Message>,
+    arrived: u64,
+}
+
+impl<R: BufRead> Merge<R> {
+    fn new(readers: impl IntoIterator<Item = R>) -> Self {
+        let streams = readers
+            .into_iter()
+            .enumerate()
+            .map(|(file, reader)| Parsed {
+                reader,
+                file,
+                line: Vec::new(),
+                index: 0,
+                running: None,
+                next: None,
+            })
+            .collect();
+        Merge {
+            streams,
+            heap: BinaryHeap::new(),
+            flush: 0,
+            last: None,
+            arrived: 0,
         }
     }
-    out
+}
+
+impl<R: BufRead> Iterator for Merge<R> {
+    type Item = Message;
+
+    fn next(&mut self) -> Option<Message> {
+        loop {
+            if self.flush > 0 {
+                self.flush -= 1;
+                let Reverse(Entry { key, message }) = self.heap.pop()?;
+                let default_timestamp = key.0.div_euclid(SORT_KEY_OFFSET) == DEFAULT_SORT_MILLIS;
+                let duplicate = !default_timestamp
+                    && self.last.as_ref().is_some_and(|last| last.equals(&message));
+                if !duplicate {
+                    self.last = Some(message.clone());
+                    return Some(message);
+                }
+            } else if !self.streams.is_empty() {
+                let (heap, arrived) = (&mut self.heap, &mut self.arrived);
+                self.streams.retain_mut(|stream| {
+                    let Some((sort_key, message)) = stream.read() else {
+                        return false;
+                    };
+                    let own = message
+                        .timestamp
+                        .map_or(DEFAULT_SORT_MILLIS as i64 * 1000, |when| {
+                            when.timestamp_micros()
+                        });
+                    *arrived += 1;
+                    heap.push(Reverse(Entry {
+                        key: (sort_key, own, stream.file, *arrived),
+                        message,
+                    }));
+                    true
+                });
+                if self.heap.len() >= HEAP_DUMP_SIZE {
+                    self.flush = HEAP_DUMP_SIZE / 2;
+                }
+            } else if self.heap.is_empty() {
+                return None;
+            } else {
+                self.flush = self.heap.len();
+            }
+        }
+    }
+}
+
+/// The body of an answer, written as the log is read.
+struct Render<I> {
+    /// The source group, or the no-log messages.
+    header: std::vec::IntoIter<Message>,
+    log: I,
+    ndjson: bool,
+    /// Log lines still to skip (`log_pos`).
+    skip: usize,
+    /// Log lines read, the next `log_pos`.
+    total: usize,
+    /// The key that signs the JSON continuation token, while the try is live.
+    token_secret: Option<String>,
+    started: bool,
+    first: bool,
+    done: bool,
+}
+
+impl<I: Iterator<Item = Message>> Render<I> {
+    fn new(header: Vec<Message>, log: I, ndjson: bool) -> Self {
+        Render {
+            header: header.into_iter(),
+            log,
+            ndjson,
+            skip: 0,
+            total: 0,
+            token_secret: None,
+            started: false,
+            first: true,
+            done: false,
+        }
+    }
+
+    fn message(&mut self) -> Option<Message> {
+        if let Some(message) = self.header.next() {
+            return Some(message);
+        }
+        loop {
+            let message = self.log.next()?;
+            self.total += 1;
+            if self.skip == 0 {
+                return Some(message);
+            }
+            self.skip -= 1;
+        }
+    }
+
+    fn chunk(&mut self) -> Option<String> {
+        if self.done {
+            return None;
+        }
+        let mut chunk = String::new();
+        if !self.started && !self.ndjson {
+            chunk.push_str(r#"{"content":["#);
+        }
+        self.started = true;
+        while chunk.len() < CHUNK_BYTES {
+            let Some(message) = self.message() else {
+                self.done = true;
+                if !self.ndjson {
+                    let token = self.token_secret.as_deref().map(|secret| {
+                        let out = json!({ "end_of_log": false, "log_pos": self.total }).to_string();
+                        crate::dag_list::url_safe_dumps(secret, &out)
+                    });
+                    chunk.push_str(r#"],"continuation_token":"#);
+                    chunk.push_str(&json!(token).to_string());
+                    chunk.push('}');
+                }
+                break;
+            };
+            if self.ndjson {
+                chunk.push_str(&message.ndjson());
+                chunk.push('\n');
+            } else {
+                if !self.first {
+                    chunk.push(',');
+                }
+                chunk.push_str(&message.to_value(false).to_string());
+                self.first = false;
+            }
+        }
+        (!chunk.is_empty()).then_some(chunk)
+    }
+}
+
+/// The response body, a chunk at a time; an `Err` means it is incomplete.
+pub type Body = mpsc::Receiver<std::io::Result<String>>;
+
+/// Reads and renders on the blocking pool; no thread is held while the client catches up.
+fn send<I: Iterator<Item = Message> + Send + 'static>(mut render: Render<I>) -> Body {
+    let (sender, body) = mpsc::channel(1);
+    tokio::spawn(async move {
+        loop {
+            let step = tokio::task::spawn_blocking(move || {
+                let chunk = render.chunk();
+                (render, chunk)
+            });
+            match step.await {
+                Ok((again, Some(chunk))) => {
+                    if sender.send(Ok(chunk)).await.is_err() {
+                        break;
+                    }
+                    render = again;
+                }
+                Ok((_, None)) => break,
+                Err(err) => {
+                    let _ = sender.send(Err(std::io::Error::other(err))).await;
+                    break;
+                }
+            }
+        }
+    });
+    body
 }
 
 pub struct Answer {
     pub content_type: &'static str,
-    pub body: String,
+    pub body: Body,
     /// The `Airflow-Continuation-Token` response header on NDJSON answers.
     pub header_token: Option<String>,
 }
 
 impl Answer {
-    fn ndjson(messages: &[Message], header_token: Option<String>) -> Self {
-        let mut body = String::new();
-        for message in messages {
-            body.push_str(&message.ndjson());
-            body.push('\n');
-        }
+    fn new<I: Iterator<Item = Message> + Send + 'static>(
+        render: Render<I>,
+        header_token: Option<String>,
+    ) -> Self {
         Answer {
-            content_type: "application/x-ndjson",
-            body,
+            content_type: if render.ndjson {
+                "application/x-ndjson"
+            } else {
+                "application/json"
+            },
+            body: send(render),
             header_token,
         }
     }
 
-    fn json(messages: &[Message]) -> Self {
-        Self::json_with_token(messages, None)
-    }
-
-    fn json_with_token(messages: &[Message], token: Option<String>) -> Self {
-        let content: Vec<Value> = messages
-            .iter()
-            .map(|message| message.to_value(false))
-            .collect();
-        Answer {
-            content_type: "application/json",
-            body: json!({ "content": content, "continuation_token": token }).to_string(),
-            header_token: None,
+    /// The whole body, for a caller that needs one string.
+    pub async fn text(mut self) -> std::io::Result<String> {
+        let mut text = String::new();
+        while let Some(chunk) = self.body.recv().await {
+            text.push_str(&chunk?);
         }
+        Ok(text)
     }
 }
 
@@ -848,13 +1087,11 @@ pub async fn read(
     .map_err(|err| (500, json!({ "detail": err.to_string() }).to_string()))?
     .ok_or((404, Errors::NOT_FOUND.to_string()))?;
     if try_number == 0 {
-        let messages = no_log_messages(&info);
-        return Ok(if ndjson {
-            let header = initial_continuation(&secret, &metadata.map);
-            Answer::ndjson(&messages, header)
-        } else {
-            Answer::json(&messages)
-        });
+        let header_token = ndjson
+            .then(|| initial_continuation(&secret, &metadata.map))
+            .flatten();
+        let render = Render::new(no_log_messages(&info), std::iter::empty(), ndjson);
+        return Ok(Answer::new(render, header_token));
     }
     let filename = crate::task_log_path::template(pool, info.log_template_id)
         .await
@@ -869,7 +1106,7 @@ pub async fn read(
     // `FileTaskHandler._read`: the local files, then the worker's or triggerer's log server for a
     // running or deferred try, or for a finished one (or one waiting to retry) without a local
     // file.
-    let mut read = read_local(&relative);
+    let mut read = read_local(relative.clone()).await;
     let state = info.state.as_deref();
     let live = matches!(state, Some("running" | "deferred"));
     let finished = !matches!(
@@ -886,7 +1123,7 @@ pub async fn read(
                     },
                     info.hostname.as_deref(),
                     &relative,
-                    || read_local(&relative),
+                    read_local(relative.clone()),
                 )
                 .await
             }
@@ -897,7 +1134,7 @@ pub async fn read(
                     },
                     info.hostname.as_deref(),
                     &relative,
-                    || read_local(&relative),
+                    read_local(relative.clone()),
                 )
                 .await
             }
@@ -905,34 +1142,25 @@ pub async fn read(
         read.sources.extend(served.sources);
         read.contents.extend(served.contents);
     }
-    let contents = read.contents;
-    let log = self::messages(&contents);
     // `end_of_log` is false while the try runs or waits on a trigger: the JSON body then carries
     // the token to resume after `log_pos` lines (`file_task_handler.py` `_read`, `log.py`).
-    let total = log.len();
-    let token = live.then(|| {
-        let out = json!({ "end_of_log": false, "log_pos": total }).to_string();
-        crate::dag_list::url_safe_dumps(&secret, &out)
-    });
     // `read_log_stream` pops `log_pos` from the metadata dict before the handler runs, so NDJSON
     // always streams the full log and source group; only the JSON path resumes after `log_pos`.
     let skip = if ndjson { None } else { metadata.log_pos };
-    let mut messages = Vec::new();
+    let mut header = Vec::new();
     if skip.is_none() {
-        messages.push(Message::header("::group::Log message source details"));
-        messages.extend(read.sources.iter().map(|source| Message::header(source)));
-        messages.push(Message::header("::endgroup::"));
+        header.push(Message::header("::group::Log message source details"));
+        header.extend(read.sources.iter().map(|source| Message::header(source)));
+        header.push(Message::header("::endgroup::"));
     }
-    match skip {
-        Some(position) => messages.extend(log.into_iter().skip(position)),
-        None => messages.extend(log),
-    }
-    Ok(if ndjson {
-        let header = initial_continuation(&secret, &metadata.map);
-        Answer::ndjson(&messages, header)
-    } else {
-        Answer::json_with_token(&messages, token)
-    })
+    let header_token = ndjson
+        .then(|| initial_continuation(&secret, &metadata.map))
+        .flatten();
+    let log = Merge::new(read.contents.into_iter().map(BufReader::new));
+    let mut render = Render::new(header, log, ndjson);
+    render.skip = skip.unwrap_or(0);
+    render.token_secret = (live && !ndjson).then_some(secret);
+    Ok(Answer::new(render, header_token))
 }
 
 /// `externalLogUrl/{try_number}` when the configured handler has no external link: `TaskScopeDep`
@@ -954,6 +1182,64 @@ pub async fn external(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn messages(contents: &[&str]) -> Vec<Message> {
+        Merge::new(contents.iter().map(|content| content.as_bytes())).collect()
+    }
+
+    fn body<I: Iterator<Item = Message>>(mut render: Render<I>) -> (String, usize) {
+        let mut text = String::new();
+        let mut chunks = 0;
+        while let Some(chunk) = render.chunk() {
+            text.push_str(&chunk);
+            chunks += 1;
+        }
+        (text, chunks)
+    }
+
+    #[test]
+    fn a_line_later_than_the_merge_window_stays_late() {
+        let mut content: String = (0..6000)
+            .map(|second| {
+                format!(
+                    "{{\"timestamp\":{},\"event\":\"{second}\"}}\n",
+                    100 + second
+                )
+            })
+            .collect();
+        content.push_str("{\"timestamp\":1,\"event\":\"late\"}\n");
+        let parsed = messages(&[&content]);
+        assert_eq!(parsed.len(), 6001);
+        assert_eq!(parsed[0].event, "0");
+        // The older half left the heap before the line was read.
+        assert_eq!(parsed[2500].event, "late");
+    }
+
+    #[test]
+    fn the_json_body_is_written_in_chunks_and_resumes_after_log_pos() {
+        let log: String = (0..3000).map(|line| format!("line {line}\n")).collect();
+        let render = |skip| {
+            let mut render = Render::new(Vec::new(), Merge::new([log.as_bytes()]), false);
+            render.skip = skip;
+            render.token_secret = Some("secret".to_string());
+            body(render)
+        };
+        let (text, chunks) = render(0);
+        assert!(chunks > 1);
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["content"].as_array().map(Vec::len), Some(3000));
+        let token = crate::dag_list::url_safe_dumps(
+            "secret",
+            &json!({ "end_of_log": false, "log_pos": 3000 }).to_string(),
+        );
+        assert_eq!(value["continuation_token"], json!(token));
+        assert_eq!(
+            render(3000).0,
+            format!(r#"{{"content":[],"continuation_token":"{token}"}}"#)
+        );
+        let empty = Render::new(Vec::new(), std::iter::empty(), true);
+        assert_eq!(body(empty), (String::new(), 0));
+    }
 
     #[test]
     fn a_structured_line_reorders_timestamp_event_then_extras() {
