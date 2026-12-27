@@ -95,6 +95,23 @@ denied_ref=$(post "$BASE" "$WORKLOAD" example_bash_operator workload_ref '{}' | 
 denied_native=$(post "$NATIVE" "$WORKLOAD" example_bash_operator workload_native '{}' | body_of)
 echo "errors: dup=$dup_ref/$dup_native unknown=$unknown_ref/$unknown_native badid=$badid_ref/$badid_native partition=$partition_ref/$partition_native workload=$denied_ref/$denied_native"
 
+# A plugin timetable (`example_workday_timetable`): only its Python code can infer the interval.
+# `run_after` is a week after `logical_date`, so a wrong choice between the two shows.
+plugin_body='{"logical_date":"2026-11-19T00:00:00Z","run_after":"2026-11-26T12:00:00Z"}'
+plugin_interval() {
+  local base="$1" run="$2" answer
+  psql_q "delete from dag_run where dag_id = 'example_workday_timetable'" >/dev/null
+  answer=$(post "$base" "$TOKEN" example_workday_timetable "$run" "$plugin_body")
+  [ "$(echo "$answer" | code)" = "204" ] || { echo "$answer" >&2; return 1; }
+  psql_q "select data_interval_start || '|' || data_interval_end from dag_run
+           where dag_id = 'example_workday_timetable' and run_id = '$run'"
+}
+plugin_ref=$(plugin_interval "$BASE" plugin_ref)
+plugin_native=$(plugin_interval "$NATIVE" plugin_native)
+echo "plugin timetable: reference=$plugin_ref native=$plugin_native"
+[ -n "$plugin_ref" ] && [ "$plugin_ref" != "|" ] && [ "$plugin_ref" = "$plugin_native" ] ||
+  { echo "plugin timetable: data interval differs or is empty" >&2; exit 1; }
+
 .venv/bin/python - "$WORK" "$dup_ref" "$dup_native" "$unknown_ref" "$unknown_native" "$badid_ref" "$badid_native" "$partition_ref" "$partition_native" "$denied_ref" "$denied_native" <<'PY'
 import json
 import pathlib

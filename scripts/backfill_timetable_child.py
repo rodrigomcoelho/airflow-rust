@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Backfill timetable child (F10c): user/plugin timetable methods only.
+"""Timetable child (F10c): user/plugin timetable methods only.
 
 The Rust backfill engine decodes and schedules every built-in timetable natively. Only a
 custom/plugin timetable needs Python: this short-lived child decodes the serialized timetable
 (importing the user's timetable module only when the class needs it), asks it for `periodic`,
 `partitioned` and its `DagRunInfo` slots for the window, and, for a partitioned create, asks the
-timetable for each run id (`generate_run_id`). Validation, row writes, dry-run filtering and
-error framing all stay in Rust.
+timetable for each run id (`generate_run_id`). A manual run with a logical date asks only for
+`infer_manual_data_interval`. Validation, row writes, dry-run filtering and error framing all
+stay in Rust.
 """
 
 from __future__ import annotations
@@ -81,11 +82,26 @@ def plan(request: dict) -> dict:
     return result
 
 
+def manual_interval(request: dict) -> dict:
+    from airflow.serialization.decoders import decode_timetable
+    import pendulum
+
+    timetable = decode_timetable(request["timetable"])
+    run_after = pendulum.parse(request["run_after"]).in_timezone("UTC")
+    interval = timetable.infer_manual_data_interval(run_after=run_after)
+    return {
+        "data_interval_start": isoformat(interval.start),
+        "data_interval_end": isoformat(interval.end),
+    }
+
+
 def main() -> str:
     request = json.load(sys.stdin)
-    if request.get("mode") != "backfill_plan":
+    modes = {"backfill_plan": plan, "manual_interval": manual_interval}
+    if request.get("mode") not in modes:
         raise ValueError(f"unknown backfill timetable child mode: {request.get('mode')!r}")
-    return json.dumps(plan(request), separators=(",", ":"), ensure_ascii=False)
+    answer = modes[request["mode"]](request)
+    return json.dumps(answer, separators=(",", ":"), ensure_ascii=False)
 
 
 if __name__ == "__main__":

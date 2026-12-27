@@ -308,12 +308,20 @@ pub async fn trigger(
     }
 
     let run_after = payload.run_after.unwrap_or_else(Utc::now);
-    let interval = payload.logical_date.map(|_| {
-        timetable
-            .as_ref()
-            .map(|timetable| timetable.infer_manual_data_interval(run_after))
-            .unwrap_or((run_after, run_after))
-    });
+    let interval = match payload.logical_date {
+        Some(_) => Some(
+            airflow_dags::timetable_child::manual_interval(&serialized["timetable"], run_after)
+                .await
+                .map_err(ExecutionError::Internal)?
+                .ok_or_else(|| {
+                    ExecutionError::NotPorted(format!(
+                        "Dag '{dag_id}' uses a timetable this server does not implement; \
+                         its data interval cannot be inferred"
+                    ))
+                })?,
+        ),
+        None => None,
+    };
 
     let exists: bool = sqlx::query_scalar(
         "select exists(select 1 from dag_run where dag_id = $1 and run_id = $2)",

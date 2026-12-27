@@ -17,4 +17,5 @@ pub mod strptime;
 
 pub use port::{
     RunInfo, TimeRestriction, Timetable, TimetableError, expand_preset, from_serialized,
+    manual_data_interval,
 };
