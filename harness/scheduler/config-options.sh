@@ -37,13 +37,16 @@ cleanup() {
   for pid in ${RUST_PIDS[@]+"${RUST_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   kill_own "target/debug/airflow-scheduler"
   docker rm -f "$ONE_OFF" >/dev/null 2>&1 || true
-  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
   rm -f dags/config_options.py
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
 cp harness/scheduler/fixtures/config_options.py dags/config_options.py
+# Nothing may consume the probe queue. An earlier step's cleanup returns before the worker it
+# restarted has read airflow.cfg: it would then listen on the changed default queue.
+$COMPOSE stop airflow-worker >/dev/null
 # The run's pinned log_template is seeded from airflow.cfg, and the reader uses the pinned
 # row: change the file so the seed and both schedulers see one template.
 cp config/airflow.cfg "$WORK/airflow.cfg"
