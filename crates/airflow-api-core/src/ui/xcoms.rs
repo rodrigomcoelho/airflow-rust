@@ -38,15 +38,7 @@ const XCOM_SELECT: &str = r#"
     select x.key, x."timestamp", dr.logical_date, t.region_index as map_index,
            t.task_id, t.dag_id, t.run_id,
            coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
-           coalesce(
-               (select task->'__var'->>'task_display_name'
-                from serialized_dag sd, jsonb_array_elements(sd.data->'dag'->'tasks') as task
-                where sd.dag_id = t.dag_id
-                  and task->'__var'->>'task_id' = t.task_id
-                order by sd.created_at desc
-                limit 1),
-               t.task_id
-           ) as task_display_name,
+           coalesce(t.task_display_name, t.task_id) as task_display_name,
            dr.run_after, bt.team_name as team_name
     from xcom_v2 x
     join task_instance t on t.id = x.task_instance_id
