@@ -9,6 +9,8 @@ there. Exits after an idle timeout or after the configured fork cap once childre
 stdin EOF it terminates any active child process groups so a crashed worker leaves no orphans.
 """
 
+import gc
+import importlib
 import json
 import os
 import select
@@ -49,6 +51,23 @@ from airflow.sdk.execution_time.supervisor import _fork_main  # noqa: E402
 _IDLE_SECS = float(os.environ.get("RUST_WORKER_ZYGOTE_IDLE_SECS") or 60.0)
 _MAX_FORKS = int(os.environ.get("RUST_WORKER_ZYGOTE_MAX_FORKS") or 0)
 _DARWIN = sys.platform == "darwin"
+
+
+def _preimport():
+    """Pay once, before any fork, for the Airflow modules that every task parse imports.
+
+    `task_runner.parse` imports this before it loads the Dag file. Airflow only: providers,
+    plugins and user libraries stay per task (they may start threads or seed random state).
+    """
+    try:
+        importlib.import_module("airflow.dag_processing.dagbag")
+    except Exception:
+        traceback.print_exc()  # each task then imports it itself, as before
+    gc.freeze()  # keep the children's collector from touching the shared pages
+
+
+if not _DARWIN:  # macOS execs a fresh interpreter per task: nothing would be shared
+    _preimport()
 
 # macOS cannot use bare fork, so posix_spawn starts a fresh interpreter. It must connect the four
 # task sockets in that child (not in the zygote) so SO_PEERCRED/LOCAL_PEERPID matches the pid the
