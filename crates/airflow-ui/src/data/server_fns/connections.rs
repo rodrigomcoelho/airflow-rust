@@ -263,36 +263,20 @@ fn validate_connection_id(connection_id: &str) -> Result<(), ServerFnError> {
     Ok(())
 }
 
+/// The `extra` to store, as in 3.4.1: an emptied textarea is `{}`, and an omitted value (the form
+/// omits `{}`) is NULL.
 #[cfg(feature = "server")]
 fn normalized_extra(extra: Option<String>) -> Result<Option<String>, ServerFnError> {
-    let Some(extra) = extra.filter(|value| !value.trim().is_empty()) else {
-        return Ok(None);
-    };
-    match serde_json::from_str::<serde_json::Value>(&extra) {
-        Ok(serde_json::Value::Object(object)) if object.is_empty() => Ok(None),
-        Ok(serde_json::Value::Object(_)) => Ok(Some(extra)),
-        _ => Err(server_error(
-            422,
-            "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})",
-        )),
-    }
-}
-
-/// On edit, an emptied textarea clears `extra`; `{}` is the page's "unchanged" value like
-/// `useEditConnection.tsx:103` (`extra: "{}" ? undefined`).
-#[cfg(feature = "server")]
-fn update_extra(value: Option<String>) -> Result<Option<Option<String>>, ServerFnError> {
-    match value {
-        Some(text) if text.trim().is_empty() => Ok(Some(None)),
+    match extra {
+        None => Ok(None),
+        Some(text) if text.is_empty() => Ok(Some("{}".to_string())),
         Some(text) => match serde_json::from_str::<serde_json::Value>(&text) {
-            Ok(serde_json::Value::Object(object)) if object.is_empty() => Ok(None),
-            Ok(serde_json::Value::Object(_)) => Ok(Some(Some(text))),
+            Ok(serde_json::Value::Object(_)) => Ok(Some(text)),
             _ => Err(server_error(
                 422,
                 "The `extra` field must be a valid JSON object (e.g., {'key': 'value'})",
             )),
         },
-        None => Ok(None),
     }
 }
 
@@ -332,7 +316,7 @@ fn connection_update(
         schema: masked("schema").then(|| non_empty(&body.schema)),
         port: masked("port").then_some(body.port),
         extra: if masked("extra") {
-            update_extra(body.extra.clone())?
+            Some(normalized_extra(body.extra.clone())?)
         } else {
             None
         },
@@ -371,21 +355,88 @@ mod tests {
     #[test]
     fn extra_objects_are_normalized_and_validated() {
         assert_eq!(normalized_extra(None).unwrap(), None);
-        assert_eq!(normalized_extra(Some("  ".into())).unwrap(), None);
-        assert_eq!(normalized_extra(Some("{}".into())).unwrap(), None);
+        assert_eq!(
+            normalized_extra(Some(String::new())).unwrap(),
+            Some("{}".to_string())
+        );
         assert_eq!(
             normalized_extra(Some(r#"{"a": 1}"#.into())).unwrap(),
             Some(r#"{"a": 1}"#.to_string())
         );
+        assert!(normalized_extra(Some("  ".into())).is_err());
         assert!(normalized_extra(Some("[]".into())).is_err());
         assert!(normalized_extra(Some("nope".into())).is_err());
+    }
 
-        assert_eq!(update_extra(Some("  ".into())).unwrap(), Some(None));
-        assert_eq!(update_extra(Some("{}".into())).unwrap(), None);
-        assert_eq!(
-            update_extra(Some(r#"{"a": 1}"#.into())).unwrap(),
-            Some(Some(r#"{"a": 1}"#.to_string()))
-        );
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_UI_DSN"]
+    async fn a_cleared_extra_is_stored_like_the_reference() {
+        let dsn = std::env::var("AIRFLOW_UI_DSN").expect("AIRFLOW_UI_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&dsn).await;
+        // Run alone: the pool reads the process environment once.
+        unsafe { std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn()) };
+        unsafe { std::env::set_var("AIRFLOW__CORE__FERNET_KEY", "") };
+        for (name, extra) in [("c", Some(r#"{"a":1}"#)), ("n", None)] {
+            airflow_api_core::admin::create_connection(&airflow_api_core::admin::ConnectionWrite {
+                connection_id: name.into(),
+                conn_type: "http".into(),
+                description: None,
+                host: None,
+                login: None,
+                password: None,
+                schema: None,
+                port: None,
+                extra: extra.map(str::to_string),
+            })
+            .await
+            .expect("seed");
+        }
+
+        // Creation: an emptied textarea is `{}`, the untouched one (omitted) is NULL.
+        for (name, sent, stored) in [("e", Some(""), Some("{}")), ("o", None, None)] {
+            let body = ConnectionBody {
+                connection_id: name.into(),
+                conn_type: "http".into(),
+                description: None,
+                host: None,
+                login: None,
+                password: None,
+                schema: None,
+                port: None,
+                extra: sent.map(str::to_string),
+                team_name: None,
+            };
+            let write = connection_write(&body).expect("valid");
+            let row = airflow_api_core::admin::create_connection(&write)
+                .await
+                .expect("create");
+            assert_eq!(row.extra.as_deref(), stored, "create {sent:?}");
+        }
+
+        // Emptied textarea (with and without a stored value), then a typed `{}` (omitted).
+        for (name, sent, stored) in [
+            ("c", Some(""), Some("{}")),
+            ("n", Some(""), Some("{}")),
+            ("c", None, None),
+        ] {
+            let body = ConnectionBody {
+                connection_id: name.into(),
+                conn_type: "http".into(),
+                description: None,
+                host: None,
+                login: None,
+                password: None,
+                schema: None,
+                port: None,
+                extra: sent.map(str::to_string),
+                team_name: None,
+            };
+            let update = connection_update(&body, &["extra".to_string()]).expect("valid");
+            let row = airflow_api_core::admin::update_connection(name, &update)
+                .await
+                .expect("update");
+            assert_eq!(row.extra.as_deref(), stored, "{name} {sent:?}");
+        }
     }
 
     #[test]
