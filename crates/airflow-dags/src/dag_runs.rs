@@ -942,7 +942,7 @@ pub async fn run(pool: &PgPool, dag_id: &str, run_id: &str) -> Result<Option<Dag
 }
 
 /// One run read inside an open transaction (sees uncommitted clear/note writes).
-pub(crate) async fn run_in_tx(
+pub async fn run_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
