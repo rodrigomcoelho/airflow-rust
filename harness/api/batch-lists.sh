@@ -53,7 +53,14 @@ psql_q "update dag_run set start_date=run_after + interval '1 second',
         update task_instance set state=null, start_date=null, end_date=null, duration=null
          where run_id='two';
         update task_instance set state='failed', duration=5, pool='default_pool', queue='other'
-         where run_id='one' and task_id='bash'" >/dev/null
+         where run_id='one' and task_id='bash';
+        insert into job (id, job_type, state, latest_heartbeat, start_date, hostname, unixname)
+          values (900001, 'TriggererJob', 'running', '2026-11-20T01:00:00Z', '2026-11-20T00:00:00Z', 'h', 'airflow');
+        insert into trigger (id, classpath, kwargs, created_date, triggerer_id)
+          values (900001, 'airflow.providers.standard.triggers.temporal.DateTimeTrigger', '{}',
+                  '2026-11-20T00:00:00.5Z', 900001);
+        update task_instance set state='deferred', trigger_id=900001
+         where run_id='two' and task_id='bash'" >/dev/null
 
 python3 - <<'PY'
 import json, os, sys, urllib.error, urllib.request
