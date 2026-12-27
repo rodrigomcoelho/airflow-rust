@@ -301,7 +301,9 @@ impl LocalExecutorSupervisor {
 
     /// Store what the supervisor reported and fail what a dead one left behind. A result or an
     /// attempt is forgotten only once stored, so a database error leaves it for the next pass.
-    pub async fn sync(&self, pool: &PgPool, job_id: i32) -> Result<(), SchedulerError> {
+    /// Returns how many attempts finished and how many were rejected, to be queued again.
+    pub async fn sync(&self, pool: &PgPool, job_id: i32) -> Result<(usize, usize), SchedulerError> {
+        let (mut finished, mut rejected) = (0, 0);
         loop {
             let next = {
                 let mut inner = self
@@ -316,6 +318,11 @@ impl LocalExecutorSupervisor {
             };
             let Some(result) = next else { break };
             apply_result(pool, job_id, &result).await?;
+            if result.outcome == Outcome::Rejected {
+                rejected += 1;
+            } else {
+                finished += 1;
+            }
             let mut inner = self
                 .inner
                 .lock()
@@ -351,8 +358,9 @@ impl LocalExecutorSupervisor {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .lost
                 .remove(&external_id);
+            finished += 1;
         }
-        Ok(())
+        Ok((finished, rejected))
     }
 
     pub fn is_fatal(&self) -> bool {

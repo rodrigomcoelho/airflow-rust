@@ -84,6 +84,13 @@ fn sensitive(section: &str, key: &str) -> bool {
             | ("workers", "secrets_backend_kwargs")
             | ("api_auth", "jwt_secret")
             | ("sentry", "sentry_dsn")
+            // `sensitive: true` in the provider descriptions (`provider.yaml`).
+            | ("celery", "broker_url")
+            | ("celery", "result_backend")
+            | ("celery", "flower_basic_auth")
+            | ("celery_broker_transport_options", "sentinel_kwargs")
+            | ("celery_result_backend_transport_options", "sentinel_kwargs")
+            | ("opensearch", "username")
     );
     let per_key = matches!(
         (section, key),
@@ -95,6 +102,7 @@ fn sensitive(section: &str, key: &str) -> bool {
     // Provider descriptions are marked sensitive by this suffix heuristic when the description
     // does not say so itself (`parser.py:379-380`); over-masking in the native fallback is safer
     // than leaking a provider option.
+    // shortcut: the provider list above is fixed; generate it with `options.txt` if providers change.
     marked || per_key || key.ends_with("password") || key.ends_with("secret")
 }
 
@@ -174,6 +182,20 @@ mod tests {
         assert!(sensitive("smtp", "smtp_password"));
         assert!(!sensitive("core", "dags_folder"));
         assert!(!sensitive("api", "expose_config"));
+    }
+
+    #[test]
+    fn masking_covers_provider_sensitive_options() {
+        for (section, key) in [
+            ("celery", "broker_url"),
+            ("celery", "result_backend"),
+            ("celery", "flower_basic_auth"),
+            ("celery_broker_transport_options", "sentinel_kwargs"),
+            ("celery_result_backend_transport_options", "sentinel_kwargs"),
+            ("opensearch", "username"),
+        ] {
+            assert!(sensitive(section, key), "[{section}] {key}");
+        }
     }
 
     #[test]
