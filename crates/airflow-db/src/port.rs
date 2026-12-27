@@ -955,7 +955,25 @@ fn pool_options_from(get: impl Fn(&str) -> Option<String>) -> Result<PgPoolOptio
         .test_before_acquire(boolean("sql_alchemy_pool_pre_ping")?))
 }
 
-static POOL: tokio::sync::OnceCell<PgPool> = tokio::sync::OnceCell::const_new();
+static POOL: tokio::sync::OnceCell<&PgPool> = tokio::sync::OnceCell::const_new();
+
+static LAZY: OnceLock<PgPool> = OnceLock::new();
+
+/// The one pool of the process, connected when it is first used: for a caller that must have a
+/// pool while the database is down. [`pool`] returns this same pool once it can connect.
+pub fn lazy_pool() -> Result<&'static PgPool, String> {
+    if let Some(pool) = LAZY.get() {
+        return Ok(pool);
+    }
+    let options = pool_options().unwrap_or_else(|err| {
+        eprintln!("airflow: invalid database settings: {err}");
+        std::process::exit(1)
+    });
+    let pool = options
+        .connect_lazy(&database_url())
+        .map_err(|err| err.to_string())?;
+    Ok(LAZY.get_or_init(|| pool))
+}
 
 /// The shared pool, created on first use. `None` when the database cannot be reached.
 ///
@@ -966,27 +984,27 @@ static POOL: tokio::sync::OnceCell<PgPool> = tokio::sync::OnceCell::const_new();
 /// error ends the process: the reference cannot start with it.
 pub async fn pool() -> Option<&'static PgPool> {
     POOL.get_or_try_init(|| async {
-        let options = pool_options().unwrap_or_else(|err| {
-            eprintln!("airflow: invalid database settings: {err}");
-            std::process::exit(1)
-        });
-        let connected = options.connect(&database_url()).await;
-        let pool = connected.map_err(|err| {
+        let failed = |err: String| {
             let dsn = mask_dsn(&configured_dsn());
             eprintln!("airflow: cannot connect to the metadata database {dsn}: {err}");
-        })?;
-        match decompress_serialized_dags(&pool).await {
+        };
+        let pool = lazy_pool().map_err(failed)?;
+        // The connection goes back to the pool: this only checks that the database answers.
+        pool.acquire()
+            .await
+            .map_err(|err| failed(err.to_string()))?;
+        match decompress_serialized_dags(pool).await {
             Ok(_) => Ok(pool),
             Err(err) if is_missing_table(&err) => Ok(pool),
             Err(err) => {
                 eprintln!("airflow: rewriting compressed serialized DAGs: {err}");
-                let _ = pool.close().await;
                 Err(())
             }
         }
     })
     .await
     .ok()
+    .copied()
 }
 
 /// Whether a token's `jti` was revoked by a logout (`RevokedToken.is_revoked`).

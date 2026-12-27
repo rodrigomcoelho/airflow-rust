@@ -529,6 +529,7 @@ step "scheduler/asset-runs" sh harness/scheduler/asset-runs.sh
 step "triggerer/deadline-callback" sh scripts/deadline_trigger_probe.sh
 step "scheduler/executor-callback" sh scripts/executor_trigger_probe.sh
 step "canary/all-native" all_native
+step "no-python/inventory" bash harness/no-python/run.sh
 step "schema-parity" bash scripts/check-schema-parity.sh
 if [ "$WITH_REPLAY" = "1" ]; then
   step "http-replay" http_replay

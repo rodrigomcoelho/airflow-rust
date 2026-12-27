@@ -95,7 +95,6 @@ The shared pool reads `[database] sql_alchemy_pool_enabled`, `sql_alchemy_pool_s
 | POOL-08 | `echo` prints the statements of the shared pool to stderr in the sqlx format, without parameters or BEGIN/COMMIT; Airflow prints to stdout | cosmetic |
 | POOL-06 | `pool_timeout` also covers opening a connection and is at least 1 s; `sql_alchemy_engine_args` applies to the Execution API too (3.4.1 gives its async engine none) | cosmetic |
 | POOL-04 | An invalid pool value stops the process at its first database access, not at import time | cosmetic |
-| POOL-05 | If the database is unreachable when the API server starts, the Execution API keeps a second pool with the same limits | cosmetic |
 
 ## Configuration options Rust does not read
 
