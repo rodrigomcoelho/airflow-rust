@@ -20,6 +20,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | EX-27 | A custom `PartitionMapper` class, or a `strftime`/`strptime` directive the port lacks, records the asset event but does not queue that consumer | missing |
 | EX-28 | `deferred` without `classpath` answers 400, the reference 422 | cosmetic |
 | EX-29 | Loop and nested regions in XCom reads, and regional restarting attempts, answer 501 | missing |
+| EX-30 | A manual run with a `logical_date` for a Dag with a plugin timetable answers 501 when `RUST_API_BACKFILL_CHILD` is not set (the shipped compose sets it) | missing |
 
 ## Worker and executors (`crates/airflow-worker`, `airflow-executor`)
 
@@ -91,7 +92,6 @@ The shared pool reads `[database] sql_alchemy_pool_enabled`, `sql_alchemy_pool_s
 | POOL-02 | "No limit" (`sql_alchemy_pool_size = 0`, `sql_alchemy_max_overflow = -1`, pooling disabled) means 1000 connections per process | cosmetic |
 | POOL-03 | `sql_alchemy_engine_args` is not read | ignored |
 | POOL-04 | An invalid pool value does not stop the process: every database access fails and logs it | wrong |
-| POOL-05 | If the database is unreachable when the API server starts, the Execution API keeps a second pool with the same limits | cosmetic |
 
 ## Configuration options Rust does not read
 
