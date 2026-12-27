@@ -717,8 +717,8 @@ pub async fn patch(
     };
     let sql = format!(
         "select id::text as id, state, region_id::text as region_id, operator \
-         from task_instance where dag_id = $1 and run_id = $2 and task_id = $3 {map_index_filter} \
-         order by region_index"
+         from task_instance where dag_id = $1 and run_id = $2 and task_id = $3 and working_set \
+         {map_index_filter} order by region_index"
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(dag_id)
