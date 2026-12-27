@@ -37,6 +37,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | WK-14 | The worker starts no log server (`worker_log_server_port`) | missing |
 | WK-16 | `[workers] state_store_backend`, `missing_dag_retries` and `missing_dag_retry_delay` are not read by Rust | ignored |
 | WK-20 | Executor callbacks run on the scheduler host, not on workers | wrong |
+| WK-21 | The warm worker process imports Airflow's Dag parsing modules before plugins load: a plugin that changes the environment or patches a module at load time does not affect what those imports already read | wrong |
 
 ## Triggerer (`crates/airflow-triggerer`)
 
