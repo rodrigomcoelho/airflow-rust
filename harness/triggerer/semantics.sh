@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Triggerer semantics A/B on the shared reference stack: multi-event, timeout, user cancel and
 # SIGTERM. Assumes harness/triggerer/run.sh already started the triggerer for this mode.
-set -Eeuo pipefail
+set -euo pipefail
 trap 'echo "$0: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 exec < /dev/null
 cd "$(dirname "$0")/../.."

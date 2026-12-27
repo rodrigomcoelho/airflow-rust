@@ -5,7 +5,7 @@
 # The same request runs once through the reference Execution API and once through the native
 # one, on the same database, with the asset rows seeded by SQL. After each call the asset
 # tables are dumped with ids resolved to names, then the fixture is reset for the next call.
-set -Eeuo pipefail
+set -euo pipefail
 trap 'echo "$0: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 exec < /dev/null
 cd "$(dirname "$0")/../.."

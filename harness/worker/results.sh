@@ -4,7 +4,7 @@
 # - a workload that cannot call /run leaves a FAILURE row, not silence;
 # - the 3.4.1 Celery backend reads the rows written by the Rust worker;
 # - a Python scheduler repairs a queued TI from the Rust worker's FAILURE row (mixed fleet).
-set -Eeuo pipefail
+set -euo pipefail
 trap 'echo "$0: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -279,7 +279,8 @@ for _ in $(seq 1 180); do
   case "$state" in failed|up_for_retry) break ;; esac
   sleep 1
 done
-[ "$state" = "failed" ] || die "the 3.4.1 scheduler did not consume the Rust FAILURE row (state=$state)"
+[ "$state" = "failed" ] || die "the 3.4.1 scheduler did not consume the Rust FAILURE row (state=$state, row: $(no_api_row no_api_mixed))
+$($COMPOSE logs --tail 15 airflow-scheduler 2>&1)"
 stop_broken_worker
 for pid in ${WORKER_PIDS[@]+"${WORKER_PIDS[@]}"}; do
   kill "$pid" 2>/dev/null || true
