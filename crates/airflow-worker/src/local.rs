@@ -14,9 +14,10 @@
 //! pipe on the next result. Running tasks are allowed to finish first, like `LocalExecutor.end`
 //! (`local_executor.py:281-318`); no task is started from a line buffered after that EOF.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -102,6 +103,19 @@ fn slots_from_args(args: &[String]) -> usize {
 pub struct Inbound {
     pub external_id: String,
     pub workload: Value,
+}
+
+/// The scheduler takes an attempt back (`LocalExecutor.revoke_task`): it is not started.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Revoke {
+    pub revoke: String,
+}
+
+impl Revoke {
+    /// Encode one protocol line (without its newline).
+    pub fn line(&self) -> String {
+        serde_json::to_string(self).expect("a string serializes")
+    }
 }
 
 /// How one attempt ended.
@@ -190,12 +204,12 @@ impl Outbound {
 
 /// What a slot runs; the real supervisor, or a test double.
 trait Runner: Send + Sync {
-    fn run(&self, workload: &Value) -> Result<i32, TaskRunError>;
+    fn run(&self, workload: &Value, revoked: &dyn Fn() -> bool) -> Result<i32, TaskRunError>;
 }
 
 impl Runner for WorkerRuntime {
-    fn run(&self, workload: &Value) -> Result<i32, TaskRunError> {
-        self.run_task(workload, &mut |_| {})
+    fn run(&self, workload: &Value, revoked: &dyn Fn() -> bool) -> Result<i32, TaskRunError> {
+        self.run_task(workload, &mut |_| {}, revoked)
     }
 }
 
@@ -219,7 +233,14 @@ fn run_with<R: Runner + 'static, W: Write + Send + 'static>(
     input: impl Read + Send + 'static,
     output: W,
 ) -> std::io::Result<()> {
-    let input = Arc::new(Mutex::new(BufReader::new(input)));
+    // One reader, so a revocation is seen while every slot is busy.
+    let (lines, queued) = mpsc::channel();
+    let revoked: Arc<Mutex<HashSet<String>>> = Arc::default();
+    std::thread::spawn({
+        let revoked = Arc::clone(&revoked);
+        move || read_lines(BufReader::new(input), &lines, &revoked)
+    });
+    let input = Arc::new(Mutex::new(queued));
     let output = Arc::new(Mutex::new(output));
     let closed = Arc::new(AtomicBool::new(false));
     let slots = slots.max(1);
@@ -229,8 +250,9 @@ fn run_with<R: Runner + 'static, W: Write + Send + 'static>(
         let output = Arc::clone(&output);
         let closed = Arc::clone(&closed);
         let runner = Arc::clone(&runner);
+        let revoked = Arc::clone(&revoked);
         threads.push(std::thread::spawn(move || {
-            slot(&*runner, &input, &output, &closed)
+            slot(&*runner, &input, &output, &closed, &revoked)
         }));
     }
     // Like `LocalExecutor.end`: wait for every running task, report the first broken pipe.
@@ -256,30 +278,55 @@ fn write_out<W: Write>(output: &Mutex<W>, outbound: &Outbound) -> std::io::Resul
     output.flush()
 }
 
-fn slot<R: Runner, W: Write>(
-    runner: &R,
-    input: &Mutex<BufReader<impl Read>>,
-    output: &Mutex<W>,
-    closed: &AtomicBool,
-) -> std::io::Result<()> {
+/// Queues workload lines for the slots; revocations apply at once. Ends on EOF or a read error.
+fn read_lines(
+    mut input: impl BufRead,
+    lines: &mpsc::Sender<std::io::Result<String>>,
+    revoked: &Mutex<HashSet<String>>,
+) {
     loop {
         let mut line = String::new();
-        let read = {
-            let mut input = input.lock().unwrap_or_else(PoisonError::into_inner);
-            input.read_line(&mut line)
-        };
-        match read {
-            Ok(0) => {
+        match input.read_line(&mut line) {
+            Ok(0) => return,
+            Ok(_) => {
+                if let Ok(message) = serde_json::from_str::<Revoke>(&line) {
+                    revoked
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(message.revoke);
+                } else if lines.send(Ok(line)).is_err() {
+                    return;
+                }
+            }
+            Err(err) => {
+                let _ = lines.send(Err(err));
+                return;
+            }
+        }
+    }
+}
+
+fn slot<R: Runner, W: Write>(
+    runner: &R,
+    input: &Mutex<mpsc::Receiver<std::io::Result<String>>>,
+    output: &Mutex<W>,
+    closed: &AtomicBool,
+    revoked: &Mutex<HashSet<String>>,
+) -> std::io::Result<()> {
+    loop {
+        let next = input.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        let line = match next {
+            Ok(Ok(line)) => line,
+            Err(_) => {
                 // The scheduler is gone: finish running tasks, start nothing new.
                 closed.store(true, Ordering::SeqCst);
                 return Ok(());
             }
-            Ok(_) => {}
-            Err(err) => {
+            Ok(Err(err)) => {
                 closed.store(true, Ordering::SeqCst);
                 return Err(err);
             }
-        }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -310,9 +357,22 @@ fn slot<R: Runner, W: Write>(
                 continue;
             }
         };
+        let is_revoked = || {
+            revoked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&inbound.external_id)
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            runner.run(&inbound.workload)
+            if is_revoked() {
+                return Err(TaskRunError::Ignore("the task was revoked".to_string()));
+            }
+            runner.run(&inbound.workload, &is_revoked)
         }));
+        revoked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&inbound.external_id);
         let outbound = match result {
             Ok(result) => Outbound::from_run(&inbound.external_id, result),
             Err(_) => Outbound {
@@ -332,7 +392,6 @@ fn slot<R: Runner, W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
 
     #[derive(Clone)]
     struct Fake {
@@ -363,7 +422,7 @@ mod tests {
     }
 
     impl Runner for Fake {
-        fn run(&self, workload: &Value) -> Result<i32, TaskRunError> {
+        fn run(&self, workload: &Value, _: &dyn Fn() -> bool) -> Result<i32, TaskRunError> {
             let id = workload.as_str().unwrap_or_default().to_string();
             if self.panic_on.as_deref() == Some(id.as_str()) {
                 panic!("boom");
@@ -415,6 +474,38 @@ mod tests {
         fn lines(&self) -> Vec<Outbound> {
             outbound_lines(&self.0.lock().unwrap())
         }
+    }
+
+    #[test]
+    fn a_revoked_workload_waiting_for_a_slot_is_not_started() {
+        let runner = Arc::new(Fake::new());
+        let output = SharedWriter::default();
+        let revoke = Revoke {
+            revoke: "ext-b".to_string(),
+        }
+        .line();
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let runner = Arc::new(Fake {
+            release: Some(Arc::clone(&release)),
+            ..(*runner).clone()
+        });
+        let (input, mut scheduler) = std::io::pipe().expect("pipe");
+        let worker = std::thread::spawn({
+            let (runner, output) = (Arc::clone(&runner), output.clone());
+            move || run_with(runner, 1, input, output)
+        });
+        // `a` holds the only slot while `b` is revoked behind it.
+        scheduler
+            .write_all(format!("{}{}{revoke}\n", inbound("a"), inbound("b")).as_bytes())
+            .expect("send");
+        drop(scheduler);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        worker.join().expect("join").expect("run");
+        assert_eq!(runner.started(), ["a"]);
+        let outcomes: Vec<_> = output.lines().iter().map(|line| line.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Ended, Outcome::Ignored]);
     }
 
     #[test]

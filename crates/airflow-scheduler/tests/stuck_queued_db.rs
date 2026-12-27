@@ -77,7 +77,7 @@ async fn exhausted_stuck_tasks_queue_their_failure_callback() {
     assert_eq!(tasks, [&json!("mapped"), &json!("watched")]);
     for request in &requests {
         assert_eq!(request["type"], "TaskCallbackRequest");
-        assert_eq!(request["task_callback_type"], "failed");
+        assert_eq!(request["task_callback_type"], Value::Null);
         assert_eq!(
             request["msg"],
             "Task was requeued more than 0 times and will be failed."

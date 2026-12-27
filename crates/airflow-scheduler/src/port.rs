@@ -912,7 +912,7 @@ async fn queue_task_callback(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     row: &sqlx::postgres::PgRow,
     msg: &str,
-    callback_type: &str,
+    callback_type: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     let dag_id: String = row.get("dag_id");
     let run_id: String = row.get("run_id");
@@ -1073,7 +1073,7 @@ pub(crate) async fn handle_attempt_failure(
     } else {
         "failed"
     };
-    queue_task_callback(&mut tx, &row, msg, callback_type).await?;
+    queue_task_callback(&mut tx, &row, msg, Some(callback_type)).await?;
     // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
     sqlx::query(
         r#"
@@ -2085,7 +2085,7 @@ impl Scheduler {
     async fn check_stuck_queued(&self) -> Result<usize, SchedulerError> {
         let rows = sqlx::query(
             r#"
-            select ti.id::text as id, ti.dag_id, ti.run_id, ti.task_id
+            select ti.id::text as id, ti.external_executor_id
             from task_instance ti
             where ti.state = 'queued' and ti.working_set
               and ti.queued_by_job_id = $1
@@ -2099,6 +2099,9 @@ impl Scheduler {
         let mut actions = 0;
         for row in &rows {
             let id: String = row.get("id");
+            if let Some(external_id) = row.get::<Option<String>, _>("external_executor_id") {
+                self.revoke_task(&external_id).await;
+            }
             self.requeue_or_fail_stuck(
                 &id,
                 &format!(
@@ -2114,6 +2117,18 @@ impl Scheduler {
             actions += 1;
         }
         Ok(actions)
+    }
+
+    /// `executor.revoke_task` (`SJR:3505`), before the attempt is requeued or failed. As in the
+    /// reference a broker error is logged and the handling goes on.
+    async fn revoke_task(&self, external_id: &str) {
+        if let Some(executor) = &self.local_executor {
+            executor.revoke(external_id);
+        } else if let Some(url) = self.config.redis_url.as_deref()
+            && let Err(err) = airflow_executor::revoke(url, external_id).await
+        {
+            eprintln!("airflow-scheduler: cannot revoke {external_id}: {err}");
+        }
     }
 
     /// One queued attempt that will not run: requeue it `stuck_retries` times, then fail it and
@@ -2169,7 +2184,7 @@ impl Scheduler {
                 && let Some(row) = attempt
                 && has_failure_callback(&mut tx, &row).await?
             {
-                queue_task_callback(&mut tx, &row, failed_extra, "failed").await?;
+                queue_task_callback(&mut tx, &row, failed_extra, None).await?;
             }
             tx.commit().await?;
             if updated == 1 {
