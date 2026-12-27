@@ -319,10 +319,16 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
                 }
                 response = response.header(name, value);
             }
-            let body = answer.bytes().await.unwrap_or_default();
-            response
-                .body(Body::from(body))
-                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+            match answer.bytes().await {
+                Ok(body) => response
+                    .body(Body::from(body))
+                    .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response()),
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    format!("front door: the original's answer was cut short: {e}"),
+                )
+                    .into_response(),
+            }
         }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
@@ -396,6 +402,32 @@ mod tests {
             .await
             .expect("body");
         assert_eq!(&body[..], b"proxy.example:8443");
+    }
+
+    #[tokio::test]
+    async fn a_truncated_answer_is_not_passed_on_as_a_success() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let _ = socket.read(&mut [0; 1024]).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nabc")
+                .await;
+        });
+
+        let original = Original::for_base(format!("http://127.0.0.1:{port}"));
+        let request = Request::builder()
+            .uri("/auth/login/")
+            .body(Body::empty())
+            .expect("request");
+        let response = proxy(State(original), request).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     }
 
     #[test]
