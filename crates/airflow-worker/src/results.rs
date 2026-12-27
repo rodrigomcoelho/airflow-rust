@@ -83,6 +83,10 @@ impl ResultWriter {
         self.record(task_id, CeleryResult::success());
     }
 
+    pub fn revoked(&self, task_id: &str) {
+        self.record(Some(task_id), CeleryResult::revoked());
+    }
+
     pub fn failure(&self, task_id: Option<&str>, message: &str) {
         self.record(task_id, CeleryResult::failure(message));
     }

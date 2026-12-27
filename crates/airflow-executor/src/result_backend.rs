@@ -132,6 +132,20 @@ impl CeleryResult {
         }
     }
 
+    /// `mark_as_revoked`: what a worker records for a task it was told to discard.
+    pub fn revoked() -> Self {
+        Self {
+            status: "REVOKED",
+            result: Pickle::Dict(vec![
+                ("exc_type", Pickle::Str("TaskRevokedError")),
+                ("exc_message", Pickle::List(vec![Pickle::Str("revoked")])),
+                ("exc_module", Pickle::Str("celery.exceptions")),
+            ])
+            .encode(),
+            traceback: None,
+        }
+    }
+
     /// A READY state: `date_done` is written and the result never returns to STARTED.
     pub fn is_terminal(&self) -> bool {
         matches!(self.status, "SUCCESS" | "FAILURE" | "REVOKED")

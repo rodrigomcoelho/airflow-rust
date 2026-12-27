@@ -4,8 +4,9 @@
 //! The bridge runs inside the worker container as a child process, so the task keeps the
 //! container's dags folder, logs volume and network; the Rust process owns the queue and slot.
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use airflow_worker::bridge::{Bridge, BridgeConfig, BridgeError};
@@ -87,6 +88,7 @@ fn shutdown_action(first: bool, signal: i32) -> ShutdownAction {
 /// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
 /// Every popped message is tracked in kombu's unacked hash until it is acked, so a crash or a
 /// failed start restores instead of losing it.
+#[allow(clippy::too_many_arguments)]
 fn consume(
     url: &str,
     queues: &[String],
@@ -95,6 +97,7 @@ fn consume(
     runtime: Arc<WorkerRuntime>,
     visibility_timeout: u64,
     results: Option<ResultWriter>,
+    revoked_ids: Arc<Mutex<HashSet<String>>>,
 ) {
     println!(
         "airflow-worker: slot {slot} consuming {} from {}",
@@ -148,7 +151,15 @@ fn consume(
                 requeue(url, &mut connection, &delivery, None, slot);
                 return;
             }
-            match handle_frame(&mut bridge, &runtime, &delivery, results.as_ref()) {
+            let revoked = || {
+                delivery.task_id.as_deref().is_some_and(|id| {
+                    revoked_ids
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .contains(id)
+                })
+            };
+            match handle_frame(&mut bridge, &runtime, &delivery, results.as_ref(), &revoked) {
                 DeliveryOutcome::Ack(reason) => {
                     if let Some(reason) = reason {
                         eprintln!("airflow-worker: slot {slot} discarding the delivery: {reason}");
@@ -278,6 +289,7 @@ fn handle_frame(
     runtime: &WorkerRuntime,
     delivery: &broker::Delivery,
     results: Option<&ResultWriter>,
+    revoked: &dyn Fn() -> bool,
 ) -> DeliveryOutcome {
     let slot = bridge.slot();
     let task_id = delivery.task_id.as_deref();
@@ -290,6 +302,9 @@ fn handle_frame(
         Err(err) => return reject(results, task_id, format!("undecodable frame: {err}")),
     };
     let ti = workload.ti.clone();
+    if revoked() {
+        return DeliveryOutcome::Ack(Some(format!("{}.{} was revoked", ti.dag_id, ti.task_id)));
+    }
     println!(
         "airflow-worker: slot {slot} running {}.{} try={}",
         ti.dag_id, ti.task_id, ti.try_number
@@ -359,7 +374,7 @@ fn handle_frame(
             results.started(task_id, pid);
         }
     };
-    match runtime.run_task(&value, &mut on_started) {
+    match runtime.run_task(&value, &mut on_started, revoked) {
         Ok(exit_code) => {
             // `/state` already ran inside the supervisor: the terminal row comes before the ack.
             if let Some(results) = results {
@@ -454,7 +469,6 @@ fn main() {
             None
         }
     };
-    airflow_worker::pidbox::spawn(&url, node.clone());
     println!(
         "airflow-worker: {concurrency} slot(s) on {}",
         queues.join(",")
@@ -505,6 +519,24 @@ fn main() {
     }
     let visibility_timeout = visibility_timeout();
     let results = ResultWriter::from_config(&node);
+    let revoked_ids = Arc::new(Mutex::new(HashSet::new()));
+    airflow_worker::pidbox::spawn(&url, node.clone(), {
+        let revoked_ids = Arc::clone(&revoked_ids);
+        let results = results.clone();
+        move |task_id| {
+            let mut ids = revoked_ids.lock().unwrap_or_else(PoisonError::into_inner);
+            // Celery bounds its revoked set to 50000 ids.
+            if ids.len() >= 50_000 {
+                ids.clear();
+            }
+            ids.insert(task_id.to_string());
+            drop(ids);
+            println!("airflow-worker: task {task_id} revoked");
+            if let Some(results) = &results {
+                results.revoked(task_id);
+            }
+        }
+    });
     let mut slots = Vec::with_capacity(concurrency);
     for slot in 0..concurrency {
         let url = url.clone();
@@ -512,6 +544,7 @@ fn main() {
         let config = bridge_config.clone();
         let runtime = Arc::clone(&runtime);
         let results = results.clone();
+        let revoked_ids = Arc::clone(&revoked_ids);
         slots.push(std::thread::spawn(move || {
             consume(
                 &url,
@@ -521,6 +554,7 @@ fn main() {
                 runtime,
                 visibility_timeout,
                 results,
+                revoked_ids,
             )
         }));
     }

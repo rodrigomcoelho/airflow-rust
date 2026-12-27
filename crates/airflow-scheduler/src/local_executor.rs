@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use airflow_worker::local::{Inbound, Outbound, Outcome};
+use airflow_worker::local::{Inbound, Outbound, Outcome, Revoke};
 
 use sqlx::PgPool;
 
@@ -296,6 +296,25 @@ impl LocalExecutorSupervisor {
                     "local executor supervisor pipe closed".into(),
                 ))
             }
+        }
+    }
+
+    /// `LocalExecutor.revoke_task`: the supervisor drops the attempt if it has not started. A
+    /// dead or full pipe is only logged; the server rejects the late start of a requeued attempt.
+    pub fn revoke(&self, external_id: &str) {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(running) = &inner.running else {
+            return;
+        };
+        let line = Revoke {
+            revoke: external_id.to_string(),
+        }
+        .line();
+        if let Err(err) = running.to_child.try_send(line) {
+            eprintln!("airflow-scheduler: cannot revoke {external_id}: {err}");
         }
     }
 
