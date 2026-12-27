@@ -28,3 +28,7 @@ airflow-ops = { workspace = true }
 form_urlencoded = { workspace = true }
 uuid = { workspace = true }
 airflow-ui-api = { path = "../airflow-ui-api" }
+
+[dev-dependencies]
+airflow-db = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
