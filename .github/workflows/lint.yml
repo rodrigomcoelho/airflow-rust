@@ -81,6 +81,18 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_TARGET_DIR: target/ci-test
+    # Throwaway servers for the ignored tests.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["16390:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -111,3 +123,9 @@ jobs:
       - name: Test the UI server
         if: steps.change.outputs.light != 'true'
         run: cargo test -p airflow-ui --features server --locked
+
+      - name: Run the database tests
+        if: steps.change.outputs.light != 'true'
+        env:
+          TEST_DB_SERVER: postgresql://postgres:postgres@localhost:5432
+        run: bash scripts/test-db.sh

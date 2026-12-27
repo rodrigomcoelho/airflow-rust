@@ -159,7 +159,7 @@ pub fn config() -> SchedulerConfig {
         redis_url: None,
         heartbeat_secs: 1.0,
         idle_sleep_secs: 0.1,
-        parallel_slots: 0,
+        parallel_slots: 32,
         max_dagruns_per_loop: 10,
         max_dagruns_per_loop_to_schedule: 20,
         max_tis_per_query: 1,
