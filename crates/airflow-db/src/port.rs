@@ -9,9 +9,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
+use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool, Row};
 
 use crate::compressed::{decompress_serialized_dags, is_missing_table};
@@ -708,6 +710,55 @@ pub struct HealthResponse {
     pub dag_processor: DagProcessorHealth,
 }
 
+/// sqlx preallocates a slot per connection, so SQLAlchemy's "no limit" needs a number.
+/// shortcut: 1000 connections, raise it if a deployment ever needs more in one process.
+const UNLIMITED_CONNECTIONS: i64 = 1000;
+
+/// The `[database]` pool options, read as `prepare_engine_args` does in `airflow/settings.py`.
+/// An unreadable value is an error, as in the reference.
+pub fn pool_options() -> Result<PgPoolOptions, String> {
+    pool_options_from(|key| airflow_config::get("database", key))
+}
+
+fn pool_options_from(get: impl Fn(&str) -> Option<String>) -> Result<PgPoolOptions, String> {
+    let boolean = |key: &str| match get(key) {
+        None => Ok(true),
+        Some(value) => airflow_config::parse_bool(&value)
+            .ok_or_else(|| format!("[database] {key}: not a boolean: {value:?}")),
+    };
+    let integer = |key: &str, default: i64| match get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| format!("[database] {key}: not an integer: {value:?}")),
+    };
+    if !boolean("sql_alchemy_pool_enabled")? {
+        // `NullPool`: no limit, and every connection is closed when it is returned.
+        return Ok(PgPoolOptions::new()
+            .max_connections(UNLIMITED_CONNECTIONS as u32)
+            .after_release(|_, _| Box::pin(async { Ok(false) })));
+    }
+    let size = integer("sql_alchemy_pool_size", 5)?;
+    let overflow = integer("sql_alchemy_max_overflow", 10)?;
+    let recycle = integer("sql_alchemy_pool_recycle", 1800)?;
+    // 0 size and -1 overflow both mean no limit.
+    let max = if size == 0 || overflow < 0 {
+        UNLIMITED_CONNECTIONS
+    } else {
+        size.saturating_add(overflow)
+            .clamp(1, UNLIMITED_CONNECTIONS)
+    };
+    // -1 never recycles. 0 becomes 1 s: a zero lifetime makes the sqlx reaper spin.
+    let lifetime = u64::try_from(recycle)
+        .ok()
+        .map(|s| Duration::from_secs(s.max(1)));
+    Ok(PgPoolOptions::new()
+        .max_connections(max as u32)
+        .max_lifetime(lifetime)
+        .test_before_acquire(boolean("sql_alchemy_pool_pre_ping")?))
+}
+
 static POOL: tokio::sync::OnceCell<PgPool> = tokio::sync::OnceCell::const_new();
 
 /// The shared pool, created on first use. `None` when the database cannot be reached.
@@ -715,17 +766,28 @@ static POOL: tokio::sync::OnceCell<PgPool> = tokio::sync::OnceCell::const_new();
 /// Before the pool is published, rewrite any `serialized_dag` rows Airflow stored compressed so
 /// every caller reads the uncompressed `data` column. With no compressed rows this is one cheap
 /// existence query. An unmigrated database (no `serialized_dag` table) stays silent; a connection
-/// error is logged and leaves the pool uncached so the next call tries again.
+/// or pool configuration error is logged and leaves the pool uncached so the next call tries
+/// again.
 pub async fn pool() -> Option<&'static PgPool> {
     POOL.get_or_try_init(|| async {
-        let pool = PgPool::connect(&database_url()).await?;
+        let connected = match pool_options() {
+            Ok(options) => options
+                .connect(&database_url())
+                .await
+                .map_err(|err| err.to_string()),
+            Err(err) => Err(err),
+        };
+        let pool = connected.map_err(|err| {
+            let dsn = mask_dsn(&configured_dsn());
+            eprintln!("airflow: cannot connect to the metadata database {dsn}: {err}");
+        })?;
         match decompress_serialized_dags(&pool).await {
             Ok(_) => Ok(pool),
             Err(err) if is_missing_table(&err) => Ok(pool),
             Err(err) => {
                 eprintln!("airflow: rewriting compressed serialized DAGs: {err}");
                 let _ = pool.close().await;
-                Err(err)
+                Err(())
             }
         }
     })
@@ -1484,5 +1546,46 @@ mod tests {
         }
         assert!(FAB_SYNC_PERMISSIONS.contains("Dag Bundles"));
         assert!(FAB_SYNC_PERMISSIONS.contains("on conflict"));
+    }
+
+    #[test]
+    fn pool_options_follow_the_database_section() {
+        let options = |set: &[(&str, &str)]| {
+            pool_options_from(|key| {
+                set.iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| value.to_string())
+            })
+        };
+        let secs = |s| Some(Duration::from_secs(s));
+
+        let defaults = options(&[]).unwrap();
+        assert_eq!(defaults.get_max_connections(), 15);
+        assert_eq!(defaults.get_max_lifetime(), secs(1800));
+        assert!(defaults.get_test_before_acquire());
+
+        let set = options(&[
+            ("sql_alchemy_pool_size", "20"),
+            ("sql_alchemy_max_overflow", "0"),
+            ("sql_alchemy_pool_recycle", "-1"),
+            ("sql_alchemy_pool_pre_ping", "False"),
+        ])
+        .unwrap();
+        assert_eq!(set.get_max_connections(), 20);
+        assert_eq!(set.get_max_lifetime(), None);
+        assert!(!set.get_test_before_acquire());
+
+        for unlimited in [
+            ("sql_alchemy_pool_size", "0"),
+            ("sql_alchemy_max_overflow", "-1"),
+            ("sql_alchemy_pool_enabled", "False"),
+        ] {
+            assert_eq!(options(&[unlimited]).unwrap().get_max_connections(), 1000);
+        }
+        let zero = options(&[("sql_alchemy_pool_recycle", "0")]).unwrap();
+        assert_eq!(zero.get_max_lifetime(), secs(1));
+
+        assert!(options(&[("sql_alchemy_pool_size", "many")]).is_err());
+        assert!(options(&[("sql_alchemy_pool_enabled", "maybe")]).is_err());
     }
 }

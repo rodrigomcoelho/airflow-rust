@@ -65,10 +65,14 @@ async fn native_execution() -> Option<axum::Router> {
     }
     let pool: &'static sqlx::PgPool = match airflow_db::pool().await {
         Some(pool) => pool,
-        None => match sqlx::PgPool::connect_lazy(&airflow_db::database_url()) {
+        None => match airflow_db::pool_options().and_then(|options| {
+            options
+                .connect_lazy(&airflow_db::database_url())
+                .map_err(|err| err.to_string())
+        }) {
             Ok(pool) => Box::leak(Box::new(pool)),
             Err(err) => {
-                eprintln!("airflow-api-server: invalid database URL for execution API: {err}");
+                eprintln!("airflow-api-server: invalid database settings for execution API: {err}");
                 return None;
             }
         },

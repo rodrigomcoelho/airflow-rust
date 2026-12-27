@@ -107,6 +107,22 @@ with DAG(
 PY
 }
 
+# A large load is parsed in slices, so the first "parsed in" line does not end it: wait until every
+# live Dag was parsed again.
+wait_loaded() {
+  local marker="$1" log="$2" left=""
+  for _ in $(seq 1 600); do
+    left="$(psql_q "select count(*) from dag where not is_stale and coalesce(last_parsed_time <= '$marker', true)")"
+    if [ "$left" = "0" ] && grep -q "file(s) parsed in" "$log" 2>/dev/null; then return 0; fi
+    kill -0 "$NATIVE_PID" 2>/dev/null || break
+    grep -q "bundle .* scan failed" "$log" 2>/dev/null && break
+    sleep 0.5
+  done
+  echo "the native dag-processor did not finish its first load ($left Dag(s) left): $log" >&2
+  tail -30 "$log" >&2
+  return 1
+}
+
 probe_hash() {
   psql_q "select dag_hash from serialized_dag where dag_id = 'incremental_probe'"
 }
@@ -132,6 +148,7 @@ $COMPOSE stop airflow-dag-processor >/dev/null
 
 ROOTS="$WORK/roots"
 ROOTS_MAP="$(sh harness/lib/dagproc-roots.sh "$ROOTS")"
+load_marker="$(psql_q "select now()")"
 RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
 RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -v $PWD/scripts:/scripts:ro -v $PWD/harness/dagproc/fixtures:/probe:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /probe/mode_probe_child.py" \
 RUST_DAGPROC_WORKDIR="$WORK" \
@@ -144,16 +161,7 @@ AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL=3600 \
   target/debug/airflow-dagproc > /tmp/dagproc-incremental.log 2>&1 &
 NATIVE_PID=$!
 
-for _ in $(seq 1 600); do
-  if grep -q "file(s) parsed in" /tmp/dagproc-incremental.log 2>/dev/null; then break; fi
-  kill -0 "$NATIVE_PID" 2>/dev/null || { tail -30 /tmp/dagproc-incremental.log >&2; exit 1; }
-  sleep 0.5
-done
-grep -q "file(s) parsed in" /tmp/dagproc-incremental.log || {
-  echo "the native dag-processor did not finish its first pass" >&2
-  tail -30 /tmp/dagproc-incremental.log >&2
-  exit 1
-}
+wait_loaded "$load_marker" /tmp/dagproc-incremental.log
 sleep 1
 echo "initial=parsed"
 
@@ -310,6 +318,7 @@ wait "$NATIVE_PID" 2>/dev/null || true
 NATIVE_PID=""
 : > "$WORK/modes.log"
 rm -f /tmp/dagproc-incremental-custom.log
+load_marker="$(psql_q "select now()")"
 AIRFLOW__CORE__MIGHT_CONTAIN_DAG_CALLABLE=custom_might_contain.reject_canary \
 RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOTS_MAP" \
 RUST_DAGPROC_CHILD="docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml run --rm -T -i --no-deps -e AIRFLOW__CORE__MIGHT_CONTAIN_DAG_CALLABLE=custom_might_contain.reject_canary -v $PWD/scripts:/scripts:ro -v $PWD/harness/dagproc/fixtures:/probe:ro -v $WORK:/work:rw --entrypoint python airflow-dag-processor /probe/mode_probe_child.py" \
@@ -321,20 +330,7 @@ AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL=2 \
 AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL=3600 \
   target/debug/airflow-dagproc > /tmp/dagproc-incremental-custom.log 2>&1 &
 NATIVE_PID=$!
-for _ in $(seq 1 600); do
-  if grep -q "file(s) parsed in" /tmp/dagproc-incremental-custom.log 2>/dev/null; then break; fi
-  kill -0 "$NATIVE_PID" 2>/dev/null || { tail -30 /tmp/dagproc-incremental-custom.log >&2; exit 1; }
-  grep -q "bundle .* scan failed" /tmp/dagproc-incremental-custom.log 2>/dev/null && {
-    tail -30 /tmp/dagproc-incremental-custom.log >&2
-    exit 1
-  }
-  sleep 0.5
-done
-grep -q "file(s) parsed in" /tmp/dagproc-incremental-custom.log || {
-  echo "custom-callable discovery did not finish the first pass" >&2
-  tail -30 /tmp/dagproc-incremental-custom.log >&2
-  exit 1
-}
+wait_loaded "$load_marker" /tmp/dagproc-incremental-custom.log
 grep -qx discover "$WORK/modes.log" || {
   echo "custom might_contain_dag_callable did not use the Python discover child" >&2
   exit 1
