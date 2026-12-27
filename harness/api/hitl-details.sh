@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -125,3 +126,4 @@ hit() {
   psql_q "update task_instance set working_set=true where dag_id='canary' and run_id='hitl_1' and task_id='consume'" >/dev/null
 } > /tmp/hitl-details-out.txt
 cat /tmp/hitl-details-out.txt
+assert_native

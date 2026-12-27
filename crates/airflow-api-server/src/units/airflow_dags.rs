@@ -488,6 +488,88 @@ fn xcom_detail_options(
     )
 }
 
+/// `POST dagRuns/list` and `POST taskInstances/list` (`dag_run.py`, `task_instances.py`). FastAPI
+/// decodes the JSON body before any dependency, so a bad document answers before authentication.
+pub async fn handle_batch(route: &str, params: HashMap<String, String>, req: Request) -> Response {
+    let task_instances = route.ends_with("/taskInstances/list");
+    let json_content = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            let media = value.split(';').next().unwrap_or_default().trim();
+            let media = media.to_ascii_lowercase();
+            media
+                .strip_prefix("application/")
+                .is_some_and(|sub| sub == "json" || sub.ends_with("+json"))
+        });
+    let token = crate::auth::token(&req);
+    let caller = crate::auth::caller(&req);
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let Ok(bytes) = axum::body::to_bytes(req.into_body(), BODY_LIMIT).await else {
+        return json(
+            StatusCode::BAD_REQUEST,
+            r#"{"detail":"body too large"}"#.to_string(),
+        );
+    };
+    let body = airflow_dags::batch::read_body(&bytes, json_content);
+    if let Err(error) = &body
+        && error.body().contains(r#""type":"json_invalid""#)
+    {
+        return json(StatusCode::UNPROCESSABLE_ENTITY, error.body());
+    }
+    if let Some(response) = crate::auth::require(token).await {
+        return response;
+    }
+    if task_instances {
+        // `action_logging()` comes before `requires_access_dag` on this route only.
+        let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
+        let log_body: &[u8] = if json_content { &bytes } else { &[] };
+        crate::action_log::record_parts(
+            "get_task_instances_batch",
+            "POST",
+            &query,
+            &params,
+            log_body,
+            user_id.as_deref(),
+        )
+        .await;
+    }
+    if let Some(response) = crate::auth::authorize(route, "POST", caller.clone(), &params).await {
+        return response;
+    }
+    let readable = match caller_readable_dags(caller).await {
+        Ok(readable) => readable,
+        Err(response) => return response,
+    };
+    let dag_id = params.get("dag_id").map_or("", String::as_str);
+    let body = match body {
+        Ok(body) => body,
+        Err(error) => return api_error(error),
+    };
+    if task_instances {
+        let run_id = params.get("dag_run_id").map_or("", String::as_str);
+        let list = match airflow_dags::batch::task_instance_params(dag_id, run_id, &body) {
+            Ok(list) => list,
+            Err(error) => return api_error(error),
+        };
+        return match airflow_dags::task_instances_for_scoped("~", "~", &list, readable.as_ref())
+            .await
+        {
+            Ok(tis) => json(StatusCode::OK, tis.to_json()),
+            Err(error) => api_error(error),
+        };
+    }
+    let list = match airflow_dags::batch::dag_run_params(dag_id, &body) {
+        Ok(list) => list,
+        Err(error) => return api_error(error),
+    };
+    match airflow_dags::dag_runs_scoped("~", &list, readable.as_ref()).await {
+        Ok(runs) => json(StatusCode::OK, runs.to_json()),
+        Err(error) => api_error(error),
+    }
+}
+
 pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) -> Response {
     let (method, path) = route.split_once(' ').unwrap_or(("GET", route));
 

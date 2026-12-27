@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -114,3 +115,8 @@ hit() {
   echo
 } > /tmp/upstream-events-out.txt
 cat /tmp/upstream-events-out.txt
+# Proxied by design (ADR-085): the regexp timeout and the reference's 422 bodies.
+assert_native \
+  'GET /api/v2/assets/events?source_dag_id=canary&partition_key_regexp_pattern=p.*' \
+  'GET /api/v2/assets/events?source_dag_id=canary&source_task_instance_id=nope' \
+  'GET /api/v2/assets/events?source_dag_id=canary&timestamp_gte=nope'

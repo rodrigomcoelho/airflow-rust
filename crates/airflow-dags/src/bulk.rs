@@ -2,6 +2,7 @@
 //! FastAPI/pydantic-shaped errors (`core_api/datamodels/common.py:244-377`,
 //! `services/public/{common,dags,dag_run,task_instances}.py`, `core_api/security.py:900-1220`).
 
+use crate::dag_list::{prefix_upper, strip_trailing_non_alnum};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -961,20 +962,20 @@ pub async fn execute_patch_dags(
             if !terms.is_empty() {
                 let mut parts = Vec::new();
                 for term in terms {
-                    let lower = prefix_lower(&term);
+                    let lower = strip_trailing_non_alnum(&term);
                     let upper = prefix_upper(&term);
-                    add_prefix_clause(&mut parts, &mut binds, &lower, upper.as_deref());
+                    add_prefix_clause(&mut parts, &mut binds, lower, upper.as_deref());
                 }
                 clauses.push(format!("({})", parts.join(" or ")));
             }
         } else {
-            let lower = prefix_lower(transformed);
+            let lower = strip_trailing_non_alnum(transformed);
             let upper = prefix_upper(transformed);
             if lower.is_empty() {
                 clauses.push("dag_id is not null".to_string());
             } else {
                 let mut parts = Vec::new();
-                add_prefix_clause(&mut parts, &mut binds, &lower, upper.as_deref());
+                add_prefix_clause(&mut parts, &mut binds, lower, upper.as_deref());
                 clauses.push(parts.join(" and "));
             }
         }
@@ -1160,25 +1161,6 @@ fn escape_like(value: &str) -> String {
         .replace('_', "\\_")
 }
 
-fn prefix_lower(term: &str) -> String {
-    term.trim_end_matches(|character: char| !character.is_alphanumeric())
-        .to_string()
-}
-
-fn prefix_upper(term: &str) -> Option<String> {
-    let stripped = prefix_lower(term);
-    let mut chars: Vec<char> = stripped.chars().collect();
-    while let Some(last) = chars.pop() {
-        if let Some(next) = char::from_u32(last as u32 + 1)
-            && next.is_alphanumeric()
-        {
-            chars.push(next);
-            return Some(chars.into_iter().collect());
-        }
-    }
-    None
-}
-
 fn add_prefix_clause(
     parts: &mut Vec<String>,
     binds: &mut Vec<Value>,
@@ -1197,7 +1179,7 @@ fn add_prefix_clause(
         parts.push(format!("dag_id < ${}", binds.len()));
     }
     parts.push(format!(
-        "substr(dag_id, 1, {}) = lower(${lower_index})",
+        "substr(dag_id, 1, {}) = ${lower_index}",
         lower.chars().count(),
     ));
 }

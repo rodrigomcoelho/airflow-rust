@@ -133,6 +133,11 @@ HITL="$C/dagRuns/n3/taskInstances"
   # limit=0: every Dag is patched, and the unordered page (heap order) stays out of the answer.
   hit admin PATCH '/api/v2/dags?dag_id_pattern=~&update_mask=is_paused&limit=0' '{"is_paused":false}'
   hit admin PATCH '/api/v2/dags?dag_id_pattern=canary' '{"nope":1}'
+  # The prefix is case-sensitive: only the lower-case one names canary.
+  for prefix in CANAR canar; do
+    hit admin PATCH "/api/v2/dags?dag_id_pattern=~&dag_id_prefix_pattern=$prefix&limit=0" '{"is_paused":true}'
+    psql_q "select 'paused|' || dag_id || '|' || is_paused from dag where dag_id = 'canary'"
+  done
   # The page is read before the update, so the filtered-on state does not empty it.
   hit admin PATCH '/api/v2/dags?dag_id_pattern=canary&paused=false' '{"is_paused":true}'
   hit admin PATCH /api/v2/dags/bulk '{"actions":[{"action":"update","entities":[{"dag_id":"nope","is_paused":true}]}]}'

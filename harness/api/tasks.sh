@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -82,3 +83,4 @@ PY
   show details '/api/v2/dags/canary/details' details
 } > /tmp/tasks-out.txt
 cat /tmp/tasks-out.txt
+assert_native
