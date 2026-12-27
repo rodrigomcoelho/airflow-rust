@@ -84,7 +84,12 @@ pub async fn handle(original: Original, req: Request) -> Response {
         ("POST", "users", None) => request.create_user().await,
         ("PATCH", "users", Some(name)) => request.update_user(name).await,
         ("DELETE", "users", Some(name)) => match manage::delete_user(name).await {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            // FastAPI names the response class even without a body.
+            Ok(()) => (
+                StatusCode::NO_CONTENT,
+                [(header::CONTENT_TYPE, "application/json")],
+            )
+                .into_response(),
             Err(err) => failed(err),
         },
         ("GET", "roles", Some(name)) => request.run(manage::get_role(name)).await,

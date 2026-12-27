@@ -62,11 +62,13 @@ def send(method, path, body=None, token=None, content_type="application/json"):
         return status, kind, raw.decode()
 
 def normal(value):
-    """Timestamps are of the run; the order of a role's permissions is the database's."""
+    """Timestamps are of the run; the order of a user's roles and of a role's permissions is the database's."""
     if isinstance(value, dict):
         out = {key: normal(item) for key, item in value.items()}
         if "name" in out and isinstance(out.get("actions"), list):
             out["actions"] = sorted(out["actions"], key=json.dumps)
+        if "username" in out and isinstance(out.get("roles"), list):
+            out["roles"] = sorted(out["roles"], key=json.dumps)
         if "access_token" in out:
             out["access_token"] = "<token>"
         return out
@@ -148,7 +150,7 @@ case("GET", roles + "?order_by=id")
 case("GET", roles + "/Public")
 case("GET", roles + "/public")
 case("GET", permissions + "?limit=5")
-case("GET", permissions + "?order_by=-resource_id&limit=1")
+case("GET", permissions + "?order_by=-id&limit=1")
 case("GET", permissions + "?order_by=name")
 
 read_jobs = {"action": {"name": "can_read"}, "resource": {"name": "Jobs"}}

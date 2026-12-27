@@ -101,8 +101,8 @@ pub fn parse_body(bytes: &[u8]) -> Result<Map<String, Value>, ApiError> {
     }
     let value: Value = serde_json::from_slice(bytes).map_err(|err| {
         // `json.JSONDecodeError` positions are zero-based offsets; serde's column is the count of
-        // bytes consumed, which equals the offset at end of input.
-        let position = err.column();
+        // bytes consumed: the offset at end of input, one past it at a bad byte.
+        let position = err.column() - usize::from(err.is_syntax() && err.column() > 0);
         let message = err.to_string();
         let last = bytes
             .iter()
