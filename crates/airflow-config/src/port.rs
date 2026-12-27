@@ -4,8 +4,8 @@
 //! → key_cmd → secrets → defaults), `parser.py:1189-1304` (each step),
 //! `airflow-core/src/airflow/__main__.py:54-60` (`config list` also writes the cfg when missing).
 //!
-//! `_cmd` is read for sensitive options only; secrets backends and `%` interpolation are not
-//! ported: a `_secret` option is refused.
+//! `_cmd` is read for sensitive options only; secrets backends and `%(name)s` interpolation are
+//! not ported: a `_secret` option is refused.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
@@ -252,7 +252,7 @@ fn parse_ini(text: &str) -> HashMap<(String, String), String> {
             current = None;
             continue;
         }
-        if let Some((key, value)) = trimmed.split_once('=') {
+        if let Some((key, value)) = trimmed.split_once(['=', ':']) {
             let key = key.trim().to_string();
             let value = value.trim().to_string();
             values.insert((section.clone(), key.clone()), value);
@@ -260,6 +260,16 @@ fn parse_ini(text: &str) -> HashMap<(String, String), String> {
         }
     }
     values
+        .values_mut()
+        .for_each(|value| *value = unescape(value));
+    values
+}
+
+/// `ConfigParser`'s interpolation of `%%`.
+// shortcut: `%(name)s` references are not expanded and a lone `%` is kept where the reference
+// raises; expand them if a real airflow.cfg needs it.
+fn unescape(value: &str) -> String {
+    value.replace("%%", "%")
 }
 
 fn env_name(section: &str, key: &str) -> String {
@@ -342,7 +352,7 @@ pub fn get(section: &str, key: &str) -> Option<String> {
         {
             Some(String::new())
         }
-        Some(serde_json::Value::String(text)) => Some(expand(text)),
+        Some(serde_json::Value::String(text)) => Some(expand(&unescape(text))),
         Some(serde_json::Value::Null) | None => Some(String::new()),
         Some(other) => Some(other.to_string()),
     }
