@@ -3,8 +3,11 @@
 # 3.4.1 to the Rust binaries, with the original replaced by something that refuses, and prints the
 # ones that tried to reach it (`RUST_FALLBACK_LOG`).
 #
-# Limits: one request per operation, path parameters `1`, body `{}`, the admin user and the harness
-# configuration, so proxies that depend on data or configuration do not show. Python children that
+# The result must match `expected.txt`.
+#
+# Limits: one request per operation and command, path parameters and required arguments `1`, body
+# `{}`, the admin user and the harness configuration, so proxies that depend on data, flags or
+# configuration do not show. The UI runs in React mode, where every `/ui` data route proxies. Python children that
 # run beside the Rust code (metadata, dag parsing, task runner) are not counted.
 set -euo pipefail
 exec < /dev/null
@@ -20,7 +23,7 @@ REPORT=/tmp/no-python.txt
 cleanup() {
   kill_own target/debug/run-original-stack
   kill_own harness/no-python/refuse.py
-  rm -rf "$TMP"
+  rm -rf "$TMP" /tmp/no-python-arg
   sh scripts/db-reset.sh >/dev/null
 }
 trap cleanup EXIT
@@ -67,12 +70,13 @@ call() {
   mkdir "$TMP/bin"
   printf '#!/bin/sh\nexit 99\n' > "$TMP/bin/docker"
   chmod +x "$TMP/bin/docker"
-  grep '^cli ' "$TMP/corpus" | while read -r _ command; do
+  grep '^cli ' "$TMP/corpus" | while IFS=$'\t' read -r command arguments; do
+    command="${command#cli }"
     : > "$TMP/cli"
     # The timeout ends the native daemons, which run until stopped.
     # shellcheck disable=SC2086
     PATH="$TMP/bin:$PATH" RUST_FALLBACK_LOG="$TMP/cli" \
-      timeout 10 sh scripts/run-rust-cli.sh $command >/dev/null 2>&1 < /dev/null || true
+      timeout 10 sh scripts/run-rust-cli.sh $command $arguments >/dev/null 2>&1 < /dev/null || true
     [ ! -s "$TMP/cli" ] || echo "cli $command"
   done
 } | LC_ALL=C sort > "$REPORT"
@@ -82,6 +86,5 @@ total_cli=$(grep -c '^cli ' "$TMP/corpus")
 cat "$REPORT"
 echo "python: $(grep -c '^http ' "$REPORT") of $total_http HTTP operations, $(grep -c '^cli ' "$REPORT") of $total_cli CLI commands"
 
-# The detector itself: a route without a native handler must show, a native one must not.
-grep -q '^http POST /api/v2/dags/{dag_id}/dagRuns/list$' "$REPORT" || { echo "missed a known proxy" >&2; exit 1; }
-! grep -q '^http GET /api/v2/version$' "$REPORT" || { echo "reported a native route" >&2; exit 1; }
+# A proxy that appears or disappears changes this list: update it in the same pull request.
+diff harness/no-python/expected.txt "$REPORT"
