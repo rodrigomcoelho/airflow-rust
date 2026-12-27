@@ -8,6 +8,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -296,7 +297,13 @@ EOF3
     'custom/canary/logs_1/2026-11-19T00:00:00+00:00/1.log' "$TI/logs/1"
   tmpl 'custom/{{ ti.dag_id }}/{{ log_position }}/{{ try_number }}.log' \
     'custom/fixed_task_loop/pass=1/1.log' "$LOOP/logs/1?region_id=$LOOP_REGION&region_index=1"
+  # The one request proxied by design (format spec): check the log around it, so that the same
+  # path proxied anywhere else still fails.
+  assert_native
   tmpl 'custom/{dag_id}/{try_number:03d}.log' 'custom/canary/001.log' "$TI/logs/1"
+  assert_native "GET $TI/logs/1"
+  : > "$RUST_FALLBACK_LOG"
   psql_q "update log_template set filename='dag_id={{ ti.dag_id }}/run_id={{ ti.run_id }}/task_id={{ ti.task_id }}/{% if ti.map_index >= 0 %}map_index={{ ti.map_index }}/{% endif %}attempt={{ try_number|default(ti.try_number) }}.log' where id=2" >/dev/null
 } > /tmp/logs-out.txt
 cat /tmp/logs-out.txt
+assert_native

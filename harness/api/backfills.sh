@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -84,3 +85,4 @@ call() {
             from log where event like '%backfill%' order by id"
 } > /tmp/backfills-out.txt
 cat /tmp/backfills-out.txt
+assert_native
