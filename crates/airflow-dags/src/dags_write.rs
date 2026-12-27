@@ -1044,6 +1044,17 @@ async fn display_name(pool: &PgPool, user_id: &str) -> Result<Option<String>, sq
     }))
 }
 
+fn manual_data_interval(
+    timetable: &Value,
+    logical_date: DateTime<Utc>,
+) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    Some(
+        airflow_timetable::from_serialized(timetable)
+            .map(|timetable| timetable.infer_manual_data_interval(logical_date))
+            .unwrap_or((logical_date, logical_date)),
+    )
+}
+
 pub async fn create_run(
     pool: &PgPool,
     dag_id: &str,
@@ -1171,8 +1182,7 @@ pub async fn create_run(
         (Some(start), Some(end)) => (Some(start), Some(end)),
         _ => match body.logical_date {
             Some(logical_date) => {
-                let (start, end) = airflow_timetable::from_serialized(&serialized["timetable"])
-                    .map(|timetable| timetable.infer_manual_data_interval(logical_date))
+                let (start, end) = manual_data_interval(&serialized["timetable"], logical_date)
                     .unwrap_or((logical_date, logical_date));
                 (Some(start), Some(end))
             }
@@ -1330,6 +1340,12 @@ pub async fn materializing_dags(asset_id: i32) -> Result<Vec<String>, ApiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_timetable_has_no_native_data_interval() {
+        let plugin = json!({ "__type": "my_plugin.MyTimetable", "__var": {} });
+        assert_eq!(manual_data_interval(&plugin, Utc::now()), None);
+    }
 
     #[test]
     fn run_ids_follow_the_two_patterns() {
