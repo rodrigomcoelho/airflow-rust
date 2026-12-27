@@ -262,6 +262,7 @@ dependencies = [
  "airflow-daghash",
  "chrono",
  "flate2",
+ "log",
  "serde",
  "serde_json",
  "sqlx",

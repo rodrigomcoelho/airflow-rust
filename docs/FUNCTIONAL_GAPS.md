@@ -90,9 +90,11 @@ The shared pool reads `[database] sql_alchemy_pool_enabled`, `sql_alchemy_pool_s
 |---|---|---|
 | POOL-01 | Connections above `sql_alchemy_pool_size` are closed after 10 idle minutes, not as soon as they are returned | cosmetic |
 | POOL-02 | "No limit" (`sql_alchemy_pool_size = 0`, `sql_alchemy_max_overflow = -1`, pooling disabled) means 1000 connections per process | cosmetic |
-| POOL-03 | Other `sql_alchemy_engine_args` keys (`echo`, `isolation_level`, `pool_use_lifo`, unknown names, ...) are logged by name and not applied; SQLAlchemy would apply them or reject them | ignored |
-| POOL-06 | `pool_timeout` also covers opening a connection, is at least 1 s, and applies to the Execution API too (3.4.1 gives its async engine no `engine_args`) | cosmetic |
-| POOL-04 | An invalid pool value does not stop the process: every database access fails and logs it | wrong |
+| POOL-03 | `sql_alchemy_engine_args`: `pool_use_lifo`, `client_encoding`, `isolation_level: AUTOCOMMIT` and `execution_options` other than `isolation_level` are accepted, logged and not applied (the sqlx idle queue is FIFO; the Rust code needs UTF-8 and real transactions) | ignored |
+| POOL-07 | `sql_alchemy_engine_args` keys that only act inside Python (`insertmanyvalues_page_size`, `use_insertmanyvalues`, `executemany_mode`, `executemany_batch_page_size`, `json_serializer`, `json_deserializer`, `paramstyle`, `plugins`, `query_cache_size`, `hide_parameters`, `echo_pool`, `logging_name` and the other dialect options) are logged and not applied, and their values are not checked; `pool_reset_on_return` changes nothing because every transaction is ended by the code that opened it | cosmetic |
+| POOL-08 | `echo` prints the statements of the shared pool to stderr in the sqlx format, without parameters or BEGIN/COMMIT; Airflow prints to stdout | cosmetic |
+| POOL-06 | `pool_timeout` also covers opening a connection and is at least 1 s; `sql_alchemy_engine_args` applies to the Execution API too (3.4.1 gives its async engine none) | cosmetic |
+| POOL-04 | An invalid pool value stops the process at its first database access, not at import time | cosmetic |
 | POOL-05 | If the database is unreachable when the API server starts, the Execution API keeps a second pool with the same limits | cosmetic |
 
 ## Configuration options Rust does not read
