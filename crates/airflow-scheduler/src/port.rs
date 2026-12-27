@@ -1319,17 +1319,20 @@ impl Scheduler {
         actions += self.create_scheduled_runs(&mut skipped).await?;
         actions += self.check_trigger_timeouts().await?;
         actions += self.check_awaiting_input_timeouts().await?;
-        if let Some(executor) = &self.local_executor {
+        let (finished_events, handed_back) = if let Some(executor) = &self.local_executor {
             executor.ensure_running()?;
-            executor.sync(self.pool, self.job_id).await?;
+            let results = executor.sync(self.pool, self.job_id).await?;
             if executor.is_fatal() {
                 return Err(SchedulerError::Config(
                     "local executor supervisor is not available".into(),
                 ));
             }
+            results
         } else {
-            actions += self.process_executor_events().await?;
-        }
+            let events = self.process_executor_events().await?;
+            actions += events;
+            (events, 0)
+        };
         actions += self.check_stuck_queued().await?;
         actions += self.start_queued_runs().await?;
 
@@ -1370,11 +1373,13 @@ impl Scheduler {
         actions += crate::deadlines::process(self.pool).await?;
         actions += crate::deadlines::process_executor_callbacks(self.pool).await?;
         actions += self.mark_backfills_complete().await?;
-        let queued_tis = self.queue_scheduled().await?;
+        let (queued_tis, unsent) = self.queue_scheduled().await?;
         actions += queued_tis;
         Ok(RunActions {
             actions,
             queued_tis,
+            finished_events,
+            handed_back: handed_back + unsent,
         })
     }
 
@@ -2391,13 +2396,21 @@ fn publish_max_retries() -> u32 {
         .unwrap_or(3)
 }
 
-/// One loop pass: total row writes and the task instances queued by the critical section.
-/// The loop processes no executor finished events (workers write TI state through the Execution
-/// API), so `queued_tis` alone decides whether the pass was idle.
+/// One loop pass: total row writes, the task instances queued by the critical section, the
+/// executor events processed, and the queued ones the executor gave back to `scheduled`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunActions {
     pub actions: usize,
     pub queued_tis: usize,
+    pub finished_events: usize,
+    pub handed_back: usize,
+}
+
+impl RunActions {
+    /// `_run_scheduler_loop`: nothing queued and no executor event.
+    fn idle(&self) -> bool {
+        self.queued_tis == 0 && self.finished_events == 0
+    }
 }
 
 /// `_run_scheduler_loop` run-limit accounting: an active pass resets the idle streak.
@@ -2430,17 +2443,28 @@ pub async fn run_loop(
     num_runs: i64,
     only_idle: bool,
 ) -> Result<(), SchedulerError> {
+    let idle_sleep = std::time::Duration::from_secs_f64(scheduler.idle_sleep_secs());
+    drive(num_runs, only_idle, idle_sleep, || scheduler.run_once()).await
+}
+
+/// As 3.4.1, sleep only after an idle pass. A pass with handed-back tasks sleeps too: the next
+/// one would queue them again at once, and spin for as long as the executor refuses them.
+async fn drive(
+    num_runs: i64,
+    only_idle: bool,
+    idle_sleep: std::time::Duration,
+    mut pass: impl AsyncFnMut() -> Result<RunActions, SchedulerError>,
+) -> Result<(), SchedulerError> {
     let mut counter = RunCounter::default();
     loop {
-        let pass = scheduler.run_once().await?;
-        counter.record(pass.queued_tis == 0);
+        let done = pass().await?;
+        counter.record(done.idle());
         if counter.should_stop(num_runs, only_idle) {
             return Ok(());
         }
-        tokio::time::sleep(std::time::Duration::from_secs_f64(
-            scheduler.idle_sleep_secs(),
-        ))
-        .await;
+        if done.idle() || done.handed_back > 0 {
+            tokio::time::sleep(idle_sleep).await;
+        }
     }
 }
 
@@ -2773,6 +2797,30 @@ mod tests {
         assert!(counter.should_stop(3, false));
         assert!(!counter.should_stop(0, false));
         assert!(!counter.should_stop(-1, true));
+    }
+
+    #[tokio::test]
+    async fn only_a_pass_without_progress_sleeps() {
+        let pass = |queued_tis, finished_events, handed_back| RunActions {
+            actions: 1,
+            queued_tis,
+            finished_events,
+            handed_back,
+        };
+        for (result, sleeps) in [
+            (pass(1, 0, 0), false),
+            (pass(0, 1, 0), false),
+            // Only other row writes: a full pool or a `max_active_*` limit.
+            (pass(0, 0, 0), true),
+            (pass(1, 0, 1), true),
+        ] {
+            let hour = std::time::Duration::from_secs(3600);
+            let run = drive(2, false, hour, async || Ok(result));
+            let slept = tokio::time::timeout(std::time::Duration::from_millis(100), run)
+                .await
+                .is_err();
+            assert_eq!(slept, sleeps, "{result:?}");
+        }
     }
 
     #[test]

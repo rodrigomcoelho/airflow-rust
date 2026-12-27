@@ -560,7 +560,8 @@ async fn mark_queued(
 impl Scheduler {
     /// `_critical_section_enqueue_task_instances` (`SJR:1319-1372`): advisory lock, pool
     /// capacity, selection, one batch update to `queued`, then publish after the commit.
-    pub(super) async fn queue_scheduled(&self) -> Result<usize, SchedulerError> {
+    /// Returns how many were queued, and how many of those went back to `scheduled` unsent.
+    pub(super) async fn queue_scheduled(&self) -> Result<(usize, usize), SchedulerError> {
         let mut tx = self.pool.begin().await?;
         let locked: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
             .bind(SCHEDULER_LOCK)
@@ -568,20 +569,21 @@ impl Scheduler {
             .await?;
         if !locked {
             tx.rollback().await?;
-            return Ok(0);
+            return Ok((0, 0));
         }
         let Some(selected) = self.select_queued(&mut tx).await? else {
             tx.rollback().await?;
-            return Ok(0);
+            return Ok((0, 0));
         };
         let external_ids = mark_queued(&mut tx, &selected, self.job_id).await?;
         tx.commit().await?;
+        let mut unsent = 0;
         if self.local_executor.is_some() {
-            self.send_queued_local(&selected, &external_ids).await?;
+            unsent = self.send_queued_local(&selected, &external_ids).await?;
         } else {
             self.publish_queued(&selected, &external_ids).await?;
         }
-        Ok(external_ids.len())
+        Ok((external_ids.len(), unsent))
     }
 
     /// The selection half of the critical section (`_select_task_instances_to_queue`): pool
@@ -1007,7 +1009,8 @@ impl Scheduler {
         &self,
         selected: &[Candidate],
         external_ids: &HashMap<String, String>,
-    ) -> Result<(), SchedulerError> {
+    ) -> Result<usize, SchedulerError> {
+        let mut unsent = 0;
         let default_queue = airflow_config::get("operators", "default_queue")
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -1051,6 +1054,7 @@ impl Scheduler {
                         .bind(&candidate.id)
                         .execute(self.pool)
                         .await?;
+                        unsent += 1;
                     } else {
                         crate::port::handle_attempt_failure(
                             self.pool,
@@ -1069,7 +1073,7 @@ impl Scheduler {
                 last_heartbeat = std::time::Instant::now();
             }
         }
-        Ok(())
+        Ok(unsent)
     }
 }
 
