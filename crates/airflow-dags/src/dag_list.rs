@@ -691,7 +691,7 @@ fn alnum(c: char) -> bool {
     c.is_alphanumeric()
 }
 
-fn strip_trailing_non_alnum(term: &str) -> &str {
+pub(crate) fn strip_trailing_non_alnum(term: &str) -> &str {
     term.trim_end_matches(|c: char| !alnum(c))
 }
 

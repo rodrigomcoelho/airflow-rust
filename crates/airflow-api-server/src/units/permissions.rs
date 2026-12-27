@@ -197,6 +197,19 @@ pub fn need(route: &str) -> Need {
                 method: None,
             };
         }
+        if path.ends_with("/dagRuns/list") || path.ends_with("/taskInstances/list") {
+            // Reads sent as POST: `requires_access_dag(method="GET")`.
+            return Need::Dag {
+                entity: if path.ends_with("/dagRuns/list") {
+                    Entity::Run
+                } else {
+                    Entity::TaskInstance
+                },
+                extra: &[],
+                dag: true,
+                method: Some("GET"),
+            };
+        }
         if path.contains("/logs/") || path.contains("/externalLogUrl/") {
             return Need::Dag {
                 entity: Entity::TaskLogs,

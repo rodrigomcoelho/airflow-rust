@@ -12,6 +12,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -102,6 +103,9 @@ if [ "$MODE" = "--rust" ]; then
     exit 1
   fi
   BASE="http://localhost:18080"
+  # The front door restarted them.
+  $COMPOSE stop airflow-scheduler airflow-worker >/dev/null
+  assert_stopped airflow-scheduler airflow-worker
 fi
 
 REST="$(cat .dev-token)"
@@ -167,6 +171,7 @@ if [ "$(P "select count(*) from dag_run where dag_id = '$SCHEDULED'")" = "0" ]; 
 fi
 if [ "$MODE" = "--rust" ]; then
   wait "$SCHED" || true
+  assert_stopped airflow-scheduler
   SCHED=""
 else
   $COMPOSE stop airflow-scheduler >/dev/null

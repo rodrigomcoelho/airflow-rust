@@ -161,6 +161,18 @@ pub struct DagRunListParams {
 }
 
 impl DagRunListParams {
+    /// The parameters `POST dagRuns/list` builds from its body.
+    pub(crate) fn batch(list: ListParams, clauses: Vec<Clause>, order: Option<String>) -> Self {
+        Self {
+            list,
+            clauses,
+            partition_date_gte: None,
+            partition_date_lte: None,
+            order_values: order.clone().into_iter().collect(),
+            order_error: order,
+        }
+    }
+
     /// `SortParam` resolves after the route's body checks and filter validation.
     pub fn check_order(&self) -> Result<(), ListError> {
         check_order(self.order_error.clone(), &self.order_values)

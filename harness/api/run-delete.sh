@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -72,3 +73,4 @@ delete() {
     "$(psql_q "select count(*) from task_instance where run_id like 'delete_%'")"
 } > /tmp/run-delete-out.txt
 cat /tmp/run-delete-out.txt
+assert_native

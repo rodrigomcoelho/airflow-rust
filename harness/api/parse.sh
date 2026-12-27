@@ -5,6 +5,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -78,3 +79,4 @@ call() {
   psql_q "select count(*) from log where event = 'reparse_dag_file'"
 } > /tmp/parse-out.txt
 cat /tmp/parse-out.txt
+assert_native

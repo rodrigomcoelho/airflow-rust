@@ -42,8 +42,7 @@ The router is `crates/airflow-api-server/src/units/mod.rs`. A request reaches Py
 - `[core] multi_team` is on: most data routes (all of them with a manager other than
   SimpleAuthManager);
 - the route or method has no native handler (for example
-  `connections/enqueue-test`, `dagRuns/list`, `taskInstances/list`), including the router
-  catch-all;
+  `connections/enqueue-test`), including the router catch-all;
 - a list request carries a query parameter the native answer does not apply;
 - a handler meets a shape it does not support and defers;
 - `AIRFLOW__RUST_UI__MODE=react` (the React UI and its `/ui` data routes);

@@ -5,6 +5,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -121,3 +122,4 @@ create() {
                  (select count(*) from callback c where c.data->>'dag_id' = 'canary')"
 } > /tmp/deadlines-out.txt
 cat /tmp/deadlines-out.txt
+assert_native
