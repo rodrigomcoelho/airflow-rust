@@ -70,6 +70,12 @@ pub(super) struct FabLoginConfig {
     server_timezone: String,
     hostname: String,
     api_ssl_cert: bool,
+    #[serde(default)]
+    auth_role_public: Option<String>,
+    #[serde(default)]
+    auth_user_registration_role: Option<String>,
+    #[serde(default)]
+    password_hash_method: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +125,29 @@ async fn native_config() -> Option<FabLoginConfig> {
 /// process instead of running without its rate limits.
 pub(super) async fn token_config() -> Option<FabLoginConfig> {
     raw_config().await.filter(|cfg| cfg.supported)
+}
+
+/// The settings the users/roles API depends on.
+pub(super) struct FabApiConfig {
+    pub registration_role: Option<String>,
+    pub database_sessions: bool,
+}
+
+/// `None` leaves the API to the reference: an unsupported configuration, anonymous access through
+/// a public role, or a password hash method other than the one written here.
+pub(super) async fn api_config() -> Option<FabApiConfig> {
+    let cfg = token_config().await?;
+    let public = cfg
+        .auth_role_public
+        .as_deref()
+        .is_some_and(|role| !role.is_empty());
+    if public || cfg.password_hash_method != "scrypt" {
+        return None;
+    }
+    Some(FabApiConfig {
+        database_sessions: cfg.backend()? == Backend::Database,
+        registration_role: cfg.auth_user_registration_role,
+    })
 }
 
 fn now_seconds() -> i64 {
@@ -2405,6 +2434,9 @@ mod tests {
             server_timezone: "UTC".into(),
             hostname: "redact".into(),
             api_ssl_cert: false,
+            auth_role_public: None,
+            auth_user_registration_role: None,
+            password_hash_method: "scrypt".into(),
         };
         let page = render_login_page(
             &cfg,
@@ -2586,6 +2618,9 @@ mod tests {
             server_timezone: "UTC".into(),
             hostname: "redact".into(),
             api_ssl_cert: false,
+            auth_role_public: None,
+            auth_user_registration_role: None,
+            password_hash_method: "scrypt".into(),
         };
         assert!(rate_limit_breach(&cfg, "rate-limit-unit-test").is_none());
         cfg.rate_limited = true;

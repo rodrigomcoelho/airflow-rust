@@ -98,13 +98,6 @@ cli users import
 cli users remove-role
 cli users reset-password
 cli variables import
-http DELETE /auth/fab/v1/roles/{name}
-http DELETE /auth/fab/v1/users/{username}
-http GET /auth/fab/v1/permissions
-http GET /auth/fab/v1/roles
-http GET /auth/fab/v1/roles/{name}
-http GET /auth/fab/v1/users
-http GET /auth/fab/v1/users/{username}
 http GET /pluginsv2/x
 http GET /security/users/list/
 http GET /ui/assets
@@ -142,10 +135,5 @@ http GET /ui/structure/structure_data
 http GET /ui/teams
 http PATCH /api/v2/dags/{dag_id}/dagRuns
 http PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances
-http PATCH /auth/fab/v1/roles/{name}
-http PATCH /auth/fab/v1/users/{username}
 http POST /api/v2/assets/events
 http POST /api/v2/connections/enqueue-test
-http POST /auth/fab/v1/roles
-http POST /auth/fab/v1/users
-http POST /auth/token/cli

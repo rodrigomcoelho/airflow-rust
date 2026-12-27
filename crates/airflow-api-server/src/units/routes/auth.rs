@@ -30,6 +30,36 @@ pub(super) fn router() -> Router<Original> {
         )
         .route("/auth/token/cli", post(route_115).fallback(original::proxy))
         .route(
+            "/auth/fab/v1/users",
+            get(route_fab_api)
+                .post(route_fab_api)
+                .fallback(original::proxy),
+        )
+        .route(
+            "/auth/fab/v1/users/{username}",
+            get(route_fab_api)
+                .patch(route_fab_api)
+                .delete(route_fab_api)
+                .fallback(original::proxy),
+        )
+        .route(
+            "/auth/fab/v1/roles",
+            get(route_fab_api)
+                .post(route_fab_api)
+                .fallback(original::proxy),
+        )
+        .route(
+            "/auth/fab/v1/roles/{name}",
+            get(route_fab_api)
+                .patch(route_fab_api)
+                .delete(route_fab_api)
+                .fallback(original::proxy),
+        )
+        .route(
+            "/auth/fab/v1/permissions",
+            get(route_fab_api).fallback(original::proxy),
+        )
+        .route(
             "/auth/token/login",
             get(route_116).fallback(original::proxy),
         )
@@ -76,7 +106,15 @@ async fn route_51(State(original): State<Original>, req: Request) -> Response {
     if ::airflow_auth::simple::enabled() {
         return simple_auth::handle_token(original, req, false).await;
     }
-    airflow_fab::handle_login(original, req).await
+    airflow_fab::handle_login(original, req, false).await
+}
+
+async fn route_fab_api(State(original): State<Original>, req: Request) -> Response {
+    // Another auth manager does not mount this API: its answer is the original's.
+    if sent_to_original("AIRFLOW_FAB") || ::airflow_auth::simple::enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    fab_api::handle(original, req).await
 }
 
 /// The three routes below are `SimpleAuthManager`'s; another manager's belong to the original.
@@ -92,8 +130,11 @@ async fn route_114(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_115(State(original): State<Original>, req: Request) -> Response {
-    if !simple_auth_native() {
+    if sent_to_original("AIRFLOW_FAB") {
         return original::proxy(State(original), req).await;
+    }
+    if !::airflow_auth::simple::enabled() {
+        return airflow_fab::handle_login(original, req, true).await;
     }
     simple_auth::handle_token(original, req, true).await
 }

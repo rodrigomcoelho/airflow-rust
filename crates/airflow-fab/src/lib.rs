@@ -3,6 +3,8 @@
 #![deny(unsafe_code)]
 
 pub mod authorize;
+pub mod evictions;
+pub mod manage;
 pub mod port;
 pub mod session;
 

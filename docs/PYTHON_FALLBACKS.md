@@ -45,6 +45,8 @@ The router is `crates/airflow-api-server/src/units/mod.rs`. A request reaches Py
   `connections/enqueue-test`), including the router catch-all;
 - a list request carries a query parameter the native answer does not apply;
 - a handler meets a shape it does not support and defers;
+- the FAB users/roles/permissions API meets a FAB configuration the native login does not support,
+  `auth_role_public`, or a password hash method other than scrypt;
 - `AIRFLOW__RUST_UI__MODE=react` (the React UI and its `/ui` data routes);
 - a `RUST_ORIGINAL_UNIT_*=original` switch is set.
 

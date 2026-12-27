@@ -21,29 +21,56 @@ pub(super) fn detail(message: &str) -> String {
     )
 }
 
-pub async fn handle_login(original: Original, req: Request) -> Response {
+/// The body of `POST /auth/token` and `/auth/token/cli`: `dict[str, Any] = Body(...)`.
+fn token_body(
+    is_json: bool,
+    bytes: &[u8],
+) -> Result<serde_json::Map<String, serde_json::Value>, Box<Response>> {
+    let not_a_dict = |input: serde_json::Value| {
+        ::airflow_dags::api_error::unprocessable(vec![serde_json::json!({
+            "type": "dict_type",
+            "loc": ["body"],
+            "msg": "Input should be a valid dictionary",
+            "input": input,
+        })])
+    };
+    let parsed = if !is_json && !bytes.is_empty() {
+        Err(not_a_dict(String::from_utf8_lossy(bytes).into()))
+    } else {
+        match serde_json::from_slice(bytes) {
+            Ok(serde_json::Value::Object(map)) => Ok(map),
+            Ok(other) => Err(not_a_dict(other)),
+            // The missing and invalid-JSON answers are those of every body.
+            Err(_) => ::airflow_dags::api_error::parse_body(bytes),
+        }
+    };
+    parsed.map_err(|err| Box::new(json(StatusCode::UNPROCESSABLE_ENTITY, err.body())))
+}
+
+/// `POST /auth/token` and `/auth/token/cli` under FAB; they differ in the lifetime of the token.
+pub async fn handle_login(original: Original, req: Request, cli: bool) -> Response {
     // The token login's shared rate-limit state lives in the FAB config snapshot. A missing or
     // unsupported snapshot must fall back rather than run without the reference's limiter.
     let Some(cfg) = super::fab_login::token_config().await else {
         return original::proxy(State(original), req).await;
     };
     let client = super::fab_login::request_remote(&req);
+    let is_json = super::airflow_conn::is_json_content_type(req.headers());
+    let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
+        Ok(body) => body,
+        Err(_) => return json(StatusCode::BAD_REQUEST, detail("Invalid request body")),
+    };
+    // The body is validated before the route, and its limiter, runs.
+    let map = match token_body(is_json, &body) {
+        Ok(map) => map,
+        Err(response) => return *response,
+    };
     if super::fab_login::api_login_limited(&cfg, &client) {
         return json(
             StatusCode::TOO_MANY_REQUESTS,
             detail("Too many login attempts"),
         );
     }
-    let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
-        Ok(body) => body,
-        Err(_) => return json(StatusCode::BAD_REQUEST, detail("Invalid request body")),
-    };
-    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&body) else {
-        return json(
-            StatusCode::BAD_REQUEST,
-            detail("Username and password must be provided"),
-        );
-    };
     let (Some(serde_json::Value::String(username)), Some(serde_json::Value::String(password))) =
         (map.get("username"), map.get("password"))
     else {
@@ -64,7 +91,13 @@ pub async fn handle_login(original: Original, req: Request) -> Response {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|elapsed| elapsed.as_secs() as i64)
                 .unwrap_or_default();
-            match airflow_auth::login_token(&user_id.to_string(), token_generation, now) {
+            let subject = user_id.to_string();
+            match airflow_auth::login_token_with_ttl(
+                &subject,
+                token_generation,
+                now,
+                expiration(cli),
+            ) {
                 Ok(token) => json(
                     StatusCode::CREATED,
                     format!(

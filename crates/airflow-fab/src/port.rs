@@ -207,6 +207,7 @@ pub async fn authenticate(username: &str, password: &str) -> Result<Option<(i32,
         .execute(pool)
         .await
         .map_err(|err| err.to_string())?;
+        crate::evictions::PENDING.add(id, false);
         Ok(Some((id, i64::from(generation))))
     } else {
         sqlx::query(
@@ -216,6 +217,7 @@ pub async fn authenticate(username: &str, password: &str) -> Result<Option<(i32,
         .execute(pool)
         .await
         .map_err(|err| err.to_string())?;
+        crate::evictions::PENDING.add(id, false);
         Ok(None)
     }
 }

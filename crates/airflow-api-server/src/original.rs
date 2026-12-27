@@ -11,6 +11,8 @@ use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+use airflow_fab::evictions::Evictions;
+
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const RUN: &[&str] = &["sh", "scripts/run-original-stack.sh", "{port}"];
 
@@ -33,6 +35,24 @@ fn child_command(port: u16) -> (Vec<OsString>, Option<&'static str>) {
     }
 }
 const FALLBACK_LOG: &str = "RUST_FALLBACK_LOG";
+/// Carries the secret of the child's eviction endpoint; never taken from a client.
+const EVICT_KEY_HEADER: &str = "x-rust-evict-key";
+
+/// The child's `PYTHONPATH`: first the directory of the `sitecustomize.py` that serves the eviction
+/// of FAB's cached users (`RUST_ORIGINAL_SITE` in the image), then what was there.
+fn python_path() -> OsString {
+    let site = std::env::var_os("RUST_ORIGINAL_SITE")
+        .unwrap_or_else(|| Path::new(ROOT).join("scripts/original_site").into());
+    match std::env::var_os("PYTHONPATH").filter(|rest| !rest.is_empty()) {
+        Some(rest) => {
+            let mut joined = site;
+            joined.push(":");
+            joined.push(rest);
+            joined
+        }
+        None => site,
+    }
+}
 
 fn resolve(word: &str, port: u16) -> OsString {
     let word = word.replace("{port}", &port.to_string());
@@ -70,6 +90,10 @@ pub struct Original {
     prefix: String,
     client: reqwest::Client,
     child: Arc<Mutex<Option<Child>>>,
+    /// The FAB users the original must drop from its cache, and the secret it takes them with.
+    evictions: &'static Evictions,
+    evict_key: String,
+    delivering: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Original {
@@ -81,12 +105,15 @@ impl Original {
             .expect("a free port");
         let (mut command, dir) = child_command(port);
         let program = command.remove(0);
+        let evict_key = uuid::Uuid::new_v4().simple().to_string();
         let mut child = Command::new(program);
         child
             .args(command)
             .args(std::env::args_os().skip(1))
             .env("PORT", port.to_string())
             .env_remove(FALLBACK_LOG)
+            .env("PYTHONPATH", python_path())
+            .env("RUST_ORIGINAL_EVICT_KEY", &evict_key)
             .stdin(Stdio::null());
         if crate::proxy::proxy_headers() {
             // The child only talks to the front door over loopback. When uvicorn's
@@ -133,6 +160,9 @@ impl Original {
                 .to_string(),
             client,
             child: Arc::new(Mutex::new(Some(child))),
+            evictions: &airflow_fab::evictions::PENDING,
+            evict_key,
+            delivering: Arc::default(),
         }
     }
 
@@ -145,7 +175,51 @@ impl Original {
             prefix: root.trim_end_matches('/').to_string(),
             client: reqwest::Client::new(),
             child: Arc::new(Mutex::new(None)),
+            // Their own queue: what other tests write must not reach these originals.
+            evictions: Box::leak(Box::default()),
+            evict_key: "test-key".to_string(),
+            delivering: Arc::default(),
         }
+    }
+
+    /// Hands the pending evictions to the original and waits for its answer. `false` while one that
+    /// takes access away cannot be delivered: the original must then not serve anything.
+    async fn deliver_evictions(&self) -> bool {
+        if self.evictions.is_empty() {
+            return true;
+        }
+        // Requests that arrive during a delivery wait for it: an entry leaves only once answered.
+        let _one = self.delivering.lock().await;
+        let pending = self.evictions.snapshot();
+        if pending.is_empty() {
+            return true;
+        }
+        let users: Vec<String> = pending.iter().map(|(user, ..)| user.to_string()).collect();
+        let answer = self
+            .client
+            .post(format!(
+                "{}{}/auth/rust/evict?users={}",
+                self.base,
+                self.prefix,
+                users.join(",")
+            ))
+            .header(EVICT_KEY_HEADER, &self.evict_key)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await;
+        let failure = match answer {
+            Ok(answer) if answer.status() == StatusCode::NO_CONTENT => {
+                self.evictions.remove(pending);
+                return true;
+            }
+            Ok(answer) => answer.status().to_string(),
+            Err(err) => err.to_string(),
+        };
+        eprintln!("front door: the original did not evict users {users:?}: {failure}");
+        let required = pending.iter().any(|(.., required)| *required);
+        self.evictions
+            .remove(pending.into_iter().filter(|(.., required)| !required));
+        !required
     }
 
     pub fn stop(&self) {
@@ -169,6 +243,10 @@ impl Original {
                 .build()
                 .expect("an HTTP client"),
             child: Arc::new(Mutex::new(None)),
+            // Their own queue: what other tests write must not reach these originals.
+            evictions: Box::leak(Box::default()),
+            evict_key: "test-key".to_string(),
+            delivering: Arc::default(),
         }
     }
 }
@@ -276,6 +354,14 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
         )
             .into_response();
     };
+    if !original.deliver_evictions().await {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"detail":"A user change has not reached the original yet"}"#,
+        )
+            .into_response();
+    }
     let mut request = original
         .client
         .request(
@@ -291,7 +377,7 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
         {
             continue;
         }
-        if forwardable(name) {
+        if forwardable(name) && name.as_str() != EVICT_KEY_HEADER {
             request = request.header(name, value);
         }
     }
@@ -373,6 +459,54 @@ mod tests {
         assert!(!forwardable(&header::TRANSFER_ENCODING));
         assert!(forwardable(&header::HOST));
         assert!(!forwardable(&header::CONNECTION));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_proxied_until_a_required_eviction_is_answered() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        // Answers the eviction only with the key, and tells what key a proxied request carried.
+        let echo = axum::Router::new().fallback(|req: Request| async move {
+            let key = req.headers().get(EVICT_KEY_HEADER).cloned();
+            match (req.uri().path(), key) {
+                ("/auth/rust/evict", Some(key)) if key == "test-key" => {
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                ("/auth/rust/evict", _) => StatusCode::NOT_FOUND.into_response(),
+                (_, key) => format!("{}", key.is_some()).into_response(),
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, echo).await });
+        let mut original = Original::for_base(format!("http://127.0.0.1:{port}"));
+        let get = || {
+            Request::builder()
+                .uri("/auth/login/")
+                .header(EVICT_KEY_HEADER, "from a client")
+                .body(Body::empty())
+                .expect("request")
+        };
+
+        original.evictions.add(7, true);
+        original.evict_key = "wrong".to_string();
+        let refused = proxy(State(original.clone()), get()).await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!original.evictions.is_empty());
+
+        original.evict_key = "test-key".to_string();
+        let served = proxy(State(original.clone()), get()).await;
+        assert!(original.evictions.is_empty());
+        let body = axum::body::to_bytes(served.into_body(), 64)
+            .await
+            .expect("body");
+        assert_eq!(&body[..], b"false", "the client's header crossed the proxy");
+
+        original.evictions.add(7, false);
+        original.evict_key = "wrong".to_string();
+        let served = proxy(State(original.clone()), get()).await;
+        assert_eq!(served.status(), StatusCode::OK);
+        assert!(original.evictions.is_empty());
     }
 
     #[tokio::test]

@@ -342,6 +342,13 @@ def fab_login_settings() -> dict:
             "server_timezone": timezone,
             "hostname": get_hostname() if expose_hostname else "redact",
             "api_ssl_cert": bool(conf.get("api", "ssl_cert", fallback="")),
+            # For the FAB users/roles API. Werkzeug 3 makes scrypt the default hash, and the
+            # registration role defaults to the public role the file and `[fab]` set, if any.
+            "auth_role_public": app.config.get("AUTH_ROLE_PUBLIC"),
+            "auth_user_registration_role": app.config.get(
+                "AUTH_USER_REGISTRATION_ROLE", app.config.get("AUTH_ROLE_PUBLIC")
+            ),
+            "password_hash_method": app.config.get("FAB_PASSWORD_HASH_METHOD", "scrypt"),
         }
     except Exception as error:
         return {"supported": False, "reason": f"{type(error).__name__}: {error}"}
