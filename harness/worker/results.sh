@@ -105,7 +105,8 @@ no_api_row() {
 worker_env() {
   local api="$1"
   shift
-  env -u RUST_WORKER_QUEUE AIRFLOW_HOME="$HOME_DIR/home" \
+  # exec, so that $! is the worker and stop_broken_worker stops it, not only a subshell.
+  exec env -u RUST_WORKER_QUEUE AIRFLOW_HOME="$HOME_DIR/home" \
     AIRFLOW__CORE__DAGS_FOLDER="$PWD/dags" \
     AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:15432/airflow" \
