@@ -9,7 +9,7 @@ fn serve(listener: TcpListener) {
     const READY: &[u8] = b"Z\0\0\0\x05I";
     for stream in listener.incoming() {
         let stream = stream.expect("accept");
-        std::thread::spawn(move || {
+        std::thread::spawn(move || -> Option<()> {
             let mut read = |head: usize| {
                 let mut header = vec![0; head];
                 let mut reader = &stream;
