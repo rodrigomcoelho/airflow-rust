@@ -211,6 +211,22 @@ mod tests {
     }
 
     #[test]
+    fn the_splat_never_leaves_the_origin() {
+        let href = "/auth/users/list/";
+        for rest in [
+            &["", "other.test"][..],
+            &["/other.test"],
+            &["\\other.test"],
+            &["\t", "other.test"],
+        ] {
+            let rest: Vec<String> = rest.iter().map(|segment| segment.to_string()).collect();
+            let src = initial_src(&rest, href);
+            let browser_reads = src.replace(['\t', '\r', '\n'], "").replace('\\', "/");
+            assert!(!browser_reads.starts_with("//"), "{rest:?} gave {src:?}");
+        }
+    }
+
+    #[test]
     fn the_frame_renders_with_the_reference_sandbox() {
         let html = dioxus_ssr::render_element(rsx! {
             SecurityFrame {
