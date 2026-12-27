@@ -262,9 +262,8 @@ struct CachedCandidate {
 struct ZipListing {
     listed: bool,
     definitions: Vec<String>,
-    /// The archive could not be opened or its central directory could not be read; `definitions`
-    /// is empty and a caller with a previous listing keeps those definitions instead.
-    unreadable: bool,
+    /// The archive file could not be opened.
+    unopened: bool,
 }
 
 #[derive(Default)]
@@ -520,6 +519,7 @@ impl Discovery {
             return Ok(None);
         }
         let stamp = FileStamp::from_metadata(&metadata);
+        let mut cache = true;
         let (sniff, definitions) = match self
             .candidates
             .get(path)
@@ -533,30 +533,25 @@ impl Discovery {
                     .to_string_lossy()
                     .replace('\\', "/");
                 let listing = zip_listing(path, &archive_relative, options.safe_mode);
-                if listing.unreadable {
-                    let definitions = self
-                        .candidates
-                        .get(path)
-                        .map(|entry| entry.definitions.clone())
-                        .unwrap_or_default();
-                    (true, definitions)
-                } else {
-                    (listing.listed, listing.definitions)
-                }
+                // An open error can pass without the stat moving: list again on the next scan.
+                cache = !listing.unopened;
+                (listing.listed, listing.definitions)
             }
             None => match sniff(path, options.safe_mode)? {
                 Some(value) => (value, Vec::new()),
                 None => return Ok(None),
             },
         };
-        next.insert(
-            path.to_path_buf(),
-            CachedCandidate {
-                stamp,
-                sniff,
-                definitions: definitions.clone(),
-            },
-        );
+        if cache {
+            next.insert(
+                path.to_path_buf(),
+                CachedCandidate {
+                    stamp,
+                    sniff,
+                    definitions: definitions.clone(),
+                },
+            );
+        }
         Ok(Some((stamp, sniff, definitions)))
     }
 }
@@ -574,30 +569,28 @@ fn is_candidate(path: &Path) -> bool {
 /// `ZipImporter.list_dag_definitions` + `_iter_supported_members` (`zip_importer.py:180-257`):
 /// members are filtered by traversal/`__MACOSX`/`__pycache__`, paired `.pyc`/`.py` and sniffed in
 /// safe mode (one member read error keeps the archive listed, like a `DagImportError`). Archive
-/// open/read failures keep the archive as a candidate; the Python parse child records the error.
+/// open/read failures keep the archive as a candidate with no members, so their Dags go stale as
+/// in 3.4.1; the Python parse child records the error.
 fn zip_listing(path: &Path, archive_relative: &str, safe_mode: bool) -> ZipListing {
-    let unreadable = || ZipListing {
+    let unreadable = ZipListing {
         listed: true,
-        unreadable: true,
         ..ZipListing::default()
     };
     let Ok(file) = File::open(path) else {
-        return unreadable();
+        return ZipListing {
+            unopened: true,
+            ..unreadable
+        };
     };
     let Ok(mut archive) = ZipArchive::new(file) else {
-        return unreadable();
+        return unreadable;
     };
-    let mut names = Vec::with_capacity(archive.len());
-    for index in 0..archive.len() {
-        let Ok(entry) = archive.by_index_raw(index) else {
-            return unreadable();
-        };
-        let name = entry
-            .name()
-            .map(|name| name.to_string())
-            .unwrap_or_else(|_| String::from_utf8_lossy(entry.name_raw()).to_string());
-        names.push(name);
-    }
+    // Central directory only, like `ZipFile.namelist()`: a damaged member is that member's error.
+    let names: Vec<String> = (0..archive.len())
+        .filter_map(|index| archive.name_for_index(index))
+        .filter_map(Result::ok)
+        .map(|name| name.to_string())
+        .collect();
     let mut candidates: Vec<(usize, String, String)> = Vec::new();
     for (index, name) in names.into_iter().enumerate() {
         let Some(extension) = zip_member_extension(&name) else {
@@ -1161,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_archive_keeps_previous_member_definitions_until_readable_again() {
+    fn a_truncated_archive_loses_its_member_definitions_until_readable_again() {
         let tree = TempTree::new("zip-truncated");
         let path = tree.0.join("dags.zip");
         let dag = b"from airflow import DAG\n";
@@ -1180,7 +1173,7 @@ mod tests {
             .scan(&tree.0, DiscoveryOptions::default())
             .expect("truncated");
         assert_eq!(truncated.len(), 1);
-        assert_eq!(truncated[0].definitions, expected);
+        assert!(truncated[0].definitions.is_empty());
         assert_ne!(truncated[0].stamp, stamp);
 
         write_zip(&path, &[("good.py", &dag[..]), ("sub/second.py", &dag[..])]);
@@ -1188,6 +1181,36 @@ mod tests {
             .scan(&tree.0, DiscoveryOptions::default())
             .expect("restored");
         assert_eq!(restored[0].definitions, expected);
+    }
+
+    #[test]
+    fn a_damaged_local_header_does_not_drop_the_archive_members() {
+        let tree = TempTree::new("zip-local-header");
+        let path = tree.0.join("dags.zip");
+        let dag = b"from airflow import DAG\n";
+        write_zip(&path, &[("one.py", &dag[..]), ("two.py", &dag[..])]);
+        let mut bytes = fs::read(&path).expect("archive bytes");
+        bytes[0] = 0;
+        fs::write(&path, bytes).expect("damage");
+        let listed = Discovery::new()
+            .scan(&tree.0, DiscoveryOptions::default())
+            .expect("scan");
+        assert_eq!(
+            listed[0].definitions,
+            vec!["dags.zip/one.py", "dags.zip/two.py"]
+        );
+    }
+
+    #[test]
+    fn an_archive_that_could_not_be_opened_is_listed_again() {
+        let tree = TempTree::new("zip-unopened");
+        let path = tree.0.join("dags.zip");
+        write_zip(&path, &[("one.py", b"from airflow import DAG\n")]);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let mut discovery = Discovery::new();
+        let scanned = discovery.scan(&tree.0, DiscoveryOptions::default());
+        assert!(scanned.expect("scan")[0].definitions.is_empty());
+        assert!(!discovery.candidates.contains_key(&path));
     }
 
     #[test]
