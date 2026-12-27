@@ -148,7 +148,6 @@ http PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances
 http PATCH /auth/fab/v1/roles/{name}
 http PATCH /auth/fab/v1/users/{username}
 http POST /api/v2/assets/events
-http POST /api/v2/connections/defaults
 http POST /api/v2/connections/enqueue-test
 http POST /api/v2/dags/{dag_id}/dagRuns/list
 http POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/list

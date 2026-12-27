@@ -461,6 +461,7 @@ step "api/plugins" plugins_ab
 step "api/deadlines" deadlines_ab
 step "api/xcom" xcom_ab
 step "api/list-filters" list_filters_ab
+step "api/default-connections" bash harness/api/default-connections.sh
 step "api/run-delete" run_delete_ab
 step "api/mapped-creation" mapped_creation_ab
 step "api/mutation-hook" mutation_hook_ab
