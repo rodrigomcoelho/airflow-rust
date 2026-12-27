@@ -2,6 +2,7 @@
 # W5: a deferred task is resumed by the native triggerer. The original scheduler and worker stay in
 # place; only the triggerer is swapped, and the canary golden must not move.
 set -euo pipefail
+trap 'echo "$0: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 

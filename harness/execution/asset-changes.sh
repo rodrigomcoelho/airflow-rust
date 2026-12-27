@@ -6,6 +6,7 @@
 # one, on the same database, with the asset rows seeded by SQL. After each call the asset
 # tables are dumped with ids resolved to names, then the fixture is reset for the next call.
 set -euo pipefail
+trap 'echo "$0: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 
@@ -40,7 +41,7 @@ for _ in $(seq 1 30); do
 done
 cleanup() {
   pkill -f "airflow-execution" 2>/dev/null || true
-  $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-worker airflow-dag-processor >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -51,7 +52,8 @@ for _ in $(seq 1 60); do
   [ "$(psql_q "select count(*) from task_instance where dag_id='canary' and run_id='$RUN' and working_set")" -ge 5 ] && break
   sleep 1
 done
-$COMPOSE stop airflow-scheduler airflow-worker >/dev/null
+# The dag-processor too: its next parse drops the asset references seeded below.
+$COMPOSE stop airflow-scheduler airflow-worker airflow-dag-processor >/dev/null
 TI=$(psql_q "select id from task_instance where dag_id='canary' and run_id='$RUN' and task_id='bash' and working_set" | tr -d '\r\n')
 [ -n "$TI" ] || { echo "fixture task instance not found" >&2; exit 1; }
 TOKEN=$(mint "$TI")
@@ -439,6 +441,10 @@ compare_runs "with consumed events"
 # No event row: the empty list comes from the row, without a second query.
 psql_q "delete from dagrun_asset_event" >/dev/null
 compare_runs "without consumed events"
+
+# A removed reference hides the consumer on both sides, and the comparisons above match on nothing.
+refs=$(psql_q "select count(*) from dag_schedule_asset_reference where asset_id = 990001")
+[ "$refs" = 2 ] || { echo "the seeded asset references changed during the run (990001: $refs, want 2)" >&2; exit 1; }
 
 [ "$fail" = "0" ] && echo "ASSET CHANGES MATCH"
 exit "$fail"
