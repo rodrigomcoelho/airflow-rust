@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use base64::Engine;
@@ -466,11 +467,28 @@ fn old_section(section: &str, key: &str) -> Option<&'static str> {
 /// Order: env → `airflow.cfg` → defaults; sensitive options also read `_cmd`/`_secret` (see
 /// [`sensitive`]).
 ///
+/// When [`try_get`] fails, the reference raises, and any fallback would use another value, key or
+/// database than the one configured: the process ends with the message, unless
+/// [`serve_requests`] was called.
+///
 /// # Panics
-/// When [`try_get`] fails. The reference raises too, and any fallback would use another value,
-/// key or database than the one configured.
+/// When [`try_get`] fails after [`serve_requests`]: the request fails, not the server.
 pub fn get(section: &str, key: &str) -> Option<String> {
-    try_get(section, key).unwrap_or_else(|err| panic!("{err}"))
+    try_get(section, key).unwrap_or_else(|err| {
+        if SERVING.load(Ordering::Relaxed) {
+            panic!("{err}");
+        }
+        eprintln!("airflow: {err}");
+        std::process::exit(1);
+    })
+}
+
+static SERVING: AtomicBool = AtomicBool::new(false);
+
+/// From here on a value [`get`] cannot read panics. For a server that answers a panicking request
+/// with a 500.
+pub fn serve_requests() {
+    SERVING.store(true, Ordering::Relaxed);
 }
 
 /// [`get`] for a caller that reports the error: a `%` in `airflow.cfg` that cannot be
@@ -825,7 +843,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
