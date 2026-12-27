@@ -19,6 +19,15 @@ pub(super) fn router() -> Router<Original> {
                 .delete(route_48)
                 .fallback(original::proxy),
         )
+        // The static segment wins, so a connection called `defaults` keeps its methods.
+        .route(
+            "/api/v2/connections/defaults",
+            post(route_default_connections)
+                .get(route_47)
+                .patch(route_50)
+                .delete(route_48)
+                .fallback(original::proxy),
+        )
         .route(
             "/api/v2/connections/{*connection_id}",
             get(route_47)
@@ -244,4 +253,11 @@ async fn route_bulk_connections(State(original): State<Original>, req: Request) 
         Ok(response) => response,
         Err(request) => original::proxy(State(original), *request).await,
     }
+}
+
+async fn route_default_connections(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_conn::handle_default_connections(req).await
 }
