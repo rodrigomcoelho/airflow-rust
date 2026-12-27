@@ -5,6 +5,7 @@
 # - the 3.4.1 Celery backend reads the rows written by the Rust worker;
 # - a Python scheduler repairs a queued TI from the Rust worker's FAILURE row (mixed fleet).
 set -euo pipefail
+trap 'echo "$0: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 exec < /dev/null
 cd "$(dirname "$0")/../.."
 . harness/lib/own-processes.sh
@@ -67,6 +68,14 @@ wait_run() {
   return 1
 }
 
+# The task reports success before Celery stores its result row: wait for the rows of a
+# finished run. The caller still compares whatever is there when the wait ends.
+wait_results() {
+  for _ in $(seq 1 60); do
+    case "$(dump "$1")" in *done=false* | *done=none*) sleep 1 ;; *) return 0 ;; esac
+  done
+}
+
 # One line per attempt: the TI state and what the Celery row says about it.
 dump() {
   local run="$1"
@@ -96,7 +105,8 @@ no_api_row() {
 worker_env() {
   local api="$1"
   shift
-  env -u RUST_WORKER_QUEUE AIRFLOW_HOME="$HOME_DIR/home" \
+  # exec, so that $! is the worker and stop_broken_worker stops it, not only a subshell.
+  exec env -u RUST_WORKER_QUEUE AIRFLOW_HOME="$HOME_DIR/home" \
     AIRFLOW__CORE__DAGS_FOLDER="$PWD/dags" \
     AIRFLOW__LOGGING__BASE_LOG_FOLDER="$HOME_DIR/logs" \
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="postgresql+psycopg://airflow:airflow@localhost:15432/airflow" \
@@ -165,6 +175,7 @@ worker_env "http://localhost:18093/execution/" target/debug/airflow-worker \
 WORKER_PIDS+=("$!")
 submit worker_results results_ab 2026-11-19T00:00:00Z
 wait_run worker_results results_ab || die "worker_results did not finish"
+wait_results results_ab
 RUST_DUMP="$(dump results_ab)"
 EXPECTED="broken try=1 ti=failed work=true celery=SUCCESS done=true tb=false
 ok try=1 ti=success work=true celery=SUCCESS done=true tb=false
@@ -211,8 +222,11 @@ worker_env "http://127.0.0.1:1/execution/" \
   AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MAX=0.2 \
   target/debug/airflow-worker -q results_no_api > "$DOWN_LOG" 2>&1 &
 BROKEN_WORKER_PID=$!
+# Both deliveries given up first: before that, a requeue moves a message between the two reads
+# below and both can read 0.
 for _ in $(seq 1 300); do
-  [ "$(redis_cli LLEN results_no_api || echo 1)" = "0" ] && [ "$(redis_cli HLEN unacked || echo 1)" = "0" ] && break
+  [ "$(grep -c 'giving up after' "$DOWN_LOG" || true)" = "2" ] &&
+    [ "$(redis_cli LLEN results_no_api || echo 1)" = "0" ] && [ "$(redis_cli HLEN unacked || echo 1)" = "0" ] && break
   sleep 1
 done
 [ "$(redis_cli LLEN results_no_api || echo 1)" = "0" ] || die "the database-down deliveries were not consumed"
@@ -266,7 +280,8 @@ for _ in $(seq 1 180); do
   case "$state" in failed|up_for_retry) break ;; esac
   sleep 1
 done
-[ "$state" = "failed" ] || die "the 3.4.1 scheduler did not consume the Rust FAILURE row (state=$state)"
+[ "$state" = "failed" ] || die "the 3.4.1 scheduler did not consume the Rust FAILURE row (state=$state, row: $(no_api_row no_api_mixed))
+$($COMPOSE logs --tail 15 airflow-scheduler 2>&1)"
 stop_broken_worker
 for pid in ${WORKER_PIDS[@]+"${WORKER_PIDS[@]}"}; do
   kill "$pid" 2>/dev/null || true
@@ -286,6 +301,7 @@ wait_dags
 redis_cli DEL default results_no_api unacked unacked_index unacked_mutex >/dev/null
 submit worker_results results_ab 2026-11-19T00:00:00Z
 wait_run worker_results results_ab || die "the reference run did not finish"
+wait_results results_ab
 REF_DUMP="$(dump results_ab)"
 [ "$RUST_DUMP" = "$REF_DUMP" ] || die "the reference rows differ:
 rust:
