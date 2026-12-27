@@ -19,6 +19,7 @@ still to be ported. Missing behaviour is in [FUNCTIONAL_GAPS.md](FUNCTIONAL_GAPS
 | `secrets_child.py` | execution routes | only with a `[secrets] backend` | the request protocol |
 | `metadata_child.py` | api-server (`RUST_API_METADATA_CHILD`) | a snapshot at start; a child per connection test | config values, and FAB login settings read from the Flask app |
 | `extra_links_child.py` | api-server (`RUST_API_CHILD`) | plugin links, or a custom `xcom_backend` | the framing around `get_links` |
+| `listener_child.py` | api-server (`RUST_API_LISTENER_CHILD`) | only when a plugin registers a listener; one warm process, started at the first hook | the framing around the listeners |
 | `backfill_timetable_child.py` | api-server, execution server (`RUST_API_BACKFILL_CHILD`) | backfill, or a manual run with a `logical_date`, of a plugin timetable | nothing beyond decoding the timetable |
 
 `metadata_reference_child.py` is also copied into the image, only for A/B comparison. The optional
@@ -45,10 +46,20 @@ The router is `crates/airflow-api-server/src/units/mod.rs`. A request reaches Py
   `connections/enqueue-test`), including the router catch-all;
 - a list request carries a query parameter the native answer does not apply;
 - a handler meets a shape it does not support and defers;
+- a plugin registers a listener and `RUST_API_LISTENER_CHILD` is unset (bulk Dag Run and Task
+  Instance writes, asset events), or an asset event names a `partition_key` while a custom
+  partition mapper is registered;
 - the FAB users/roles/permissions API meets a FAB configuration the native login does not support,
   `auth_role_public`, or a password hash method other than scrypt;
 - `AIRFLOW__RUST_UI__MODE=react` (the React UI and its `/ui` data routes);
 - a `RUST_ORIGINAL_UNIT_*=original` switch is set.
+
+Plugin listeners of API writes run in `listener_child.py`, before the commit, as in 3.4.1. Unlike
+3.4.1: the listener cannot see the open transaction, so it gets the committed object with the
+changed columns laid over it (a relationship it loads itself shows committed rows); a listener that
+writes the rows the request holds waits until the 120 s timeout; one child runs the hooks of one
+request at a time, apart from the serving process, so a listener's in-memory state is not shared
+with other plugin code.
 
 `RUST_FALLBACK_LOG` records each proxied request and each CLI fallback, not child processes.
 

@@ -2406,3 +2406,14 @@ Consequences: `harness/scheduler/mapped.sh` A/B com quatro probes (sucesso liter
 uma instância que falha, comprimento zero no meio da Dag, e expansões em tempo de execução: XCom
 lista, produto de dois XComs, `expand_kwargs` sobre XCom, produtor mapeado e mapped group sobre
 XCom).
+
+## ADR-128: Listeners de plugin das escritas da API num filho Python chamado antes do commit
+
+Contexto: a referência chama `on_task_instance_*`, `on_dag_run_success/failed`, `on_asset_changed` e
+`on_asset_event_emitted` dentro da transação do pedido; o código é do usuário. Decisão: o api-server
+Rust mantém um filho (`RUST_API_LISTENER_CHILD`), ligado só quando o snapshot de metadados mostra um
+listener, e envia antes do commit os ids e as colunas alteradas; o filho carrega o objeto ORM
+confirmado, sobrepõe os valores sem marcá-lo sujo, chama os hooks e sempre faz rollback. Erro ou
+filho morto é logado e não falha o pedido. Alternativas: chamar depois do commit (o listener veria o
+estado novo por outra conexão) ou mandar as linhas inteiras (conversão de tipos de todas as colunas).
+Consequências: as diferenças estão em `PYTHON_FALLBACKS.md`; `harness/api/listeners.sh` compara.

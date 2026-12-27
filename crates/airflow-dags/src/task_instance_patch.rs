@@ -15,8 +15,8 @@
 //! `include_future`/`include_past` (enumerating sibling runs needs the Dag timetable).
 //!
 //! Known gaps, marked at the code: the response is read back with the shared list helper, so
-//! archived attempts of the task and the reference's `region_index` answer order are not kept, and
-//! listeners are not fired.
+//! archived attempts of the task and the reference's `region_index` answer order are not kept.
+//! Plugin listeners are called through `airflow_db::listeners`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -806,6 +806,13 @@ pub async fn patch(
         )
         .await
         .map_err(internal)?;
+        if !dry_run {
+            let note = (fields.contains("note") && (mask_present || body.note.is_some()))
+                .then_some(body.note.as_deref());
+            airflow_db::listeners::task_instances(&mut tx, &response_ids, state, note)
+                .await
+                .map_err(internal)?;
+        }
     }
     if dry_run {
         // The reference reloads the rows after the uncommitted change, so the response is the
@@ -1082,6 +1089,10 @@ pub async fn patch_task_group(
                 .await
                 .map_err(internal)?;
             clear_failed_downstream(&mut tx, dag_id, run_id, &group_tasks, &tasks, &dag_tasks)
+                .await
+                .map_err(internal)?;
+            let note = notes_applied.then_some(body.note.as_deref());
+            airflow_db::listeners::task_instances(&mut tx, &response_ids, state, note)
                 .await
                 .map_err(internal)?;
             state_applied = true;

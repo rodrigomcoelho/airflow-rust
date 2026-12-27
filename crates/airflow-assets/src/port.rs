@@ -1561,6 +1561,7 @@ pub async fn create_asset_event(
     let Some(event) = event else {
         return Ok(None);
     };
+    airflow_db::listeners::asset_event(asset_id, extra, partition_key).await;
     tx.commit().await?;
     Ok(Some(CreatedAssetEvent {
         id: event.id,

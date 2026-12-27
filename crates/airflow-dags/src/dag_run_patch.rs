@@ -9,8 +9,8 @@
 //! the new state and pending ones to `skipped`, `queued` only moves the run.
 //!
 //! Known gaps, marked at the code: the terminal transition covers every task instance of the run
-//! (the serialized Dag's task list and its teardown exemption are not applied, as in ADR-032), and
-//! listeners are not fired (no plugin surface in the port).
+//! (the serialized Dag's task list and its teardown exemption are not applied, as in ADR-032).
+//! Plugin listeners are called through `airflow_db::listeners`.
 
 use std::collections::HashSet;
 
@@ -281,6 +281,35 @@ async fn terminal_task_instances(
     Ok(())
 }
 
+/// `killed_tis` of `_set_dag_run_terminal_state`: the running, non-teardown task instances of the
+/// Dag's tasks, read before the state change.
+async fn running_task_instances(
+    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let Some(data) = crate::dag_details::latest_serialized_dag(pool, dag_id).await? else {
+        return Ok(Vec::new());
+    };
+    let tasks: Vec<String> = crate::task_settings::DagTasks::from_data(&data)
+        .tasks()
+        .iter()
+        .filter(|(_, task)| task.get("is_teardown").and_then(Value::as_bool) != Some(true))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let running = format!(
+        "select id::text from task_instance where dag_id = $1 and run_id = $2 and working_set \
+         and task_id = any($3::text[]) and state in ({RUNNING_TI_STATES}) order by id"
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(running))
+        .bind(dag_id)
+        .bind(run_id)
+        .bind(&tasks)
+        .fetch_all(&mut **tx)
+        .await
+}
+
 fn internal(err: impl std::fmt::Display) -> ApiError {
     ApiError::Internal(err.to_string())
 }
@@ -338,9 +367,24 @@ pub async fn patch(
     if fields.contains("state")
         && let Some(state) = body.state
     {
+        // `patch_dag_run_state` notifies `success` and `failed`; `queued` is silent.
+        let notify = state != "queued" && airflow_db::listeners::enabled();
+        let killed = if notify {
+            running_task_instances(pool, &mut tx, dag_id, run_id)
+                .await
+                .map_err(internal)?
+        } else {
+            Vec::new()
+        };
         apply_state(&mut tx, dag_id, run_id, current.as_deref(), state)
             .await
             .map_err(internal)?;
+        if notify {
+            let note = fields.contains("note").then_some(body.note.as_deref());
+            airflow_db::listeners::dag_run(&mut tx, run_pk, state, note, &killed)
+                .await
+                .map_err(internal)?;
+        }
     }
     tx.commit().await.map_err(internal)?;
 
