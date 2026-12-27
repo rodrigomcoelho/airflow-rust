@@ -97,11 +97,6 @@ pub(crate) fn resolve_base_url() -> String {
     let explicit = std::env::var("RUST_WORKER_EXECUTION_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            std::env::var("AIRFLOW__CORE__EXECUTION_API_SERVER_URL")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
         .or_else(|| config_nonempty("core", "execution_api_server_url"));
     let base_url = airflow_config::get("api", "base_url");
     let port = config_nonempty("api", "port");

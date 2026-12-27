@@ -4,12 +4,17 @@
 //! → key_cmd → secrets → defaults), `parser.py:1189-1304` (each step),
 //! `airflow-core/src/airflow/__main__.py:54-60` (`config list` also writes the cfg when missing).
 //!
-//! `_cmd` is read for sensitive options only; secrets backends and `%` interpolation are not
-//! ported: a `_secret` option is refused.
+//! `_cmd` is read for sensitive options only; secrets backends are not ported: a `_secret` option
+//! is refused. `airflow.cfg` is read like CPython 3.13's `ConfigParser`: its values and the
+//! built-in defaults are interpolated (`BasicInterpolation`), environment values are not. Values
+//! from the environment, the file and the defaults then expand `$VAR` and `~` (`expand_env_var`);
+//! `_cmd` strings and their output do not.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{CStr, CString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use base64::Engine;
@@ -27,8 +32,7 @@ pub fn list_output() -> &'static str {
     OPTIONS
 }
 
-/// `os.path.expanduser(os.path.expandvars(value))`, repeated until stable, as Airflow expands
-/// `AIRFLOW_HOME` and `AIRFLOW_CONFIG`.
+/// `expand_env_var`: `os.path.expanduser(os.path.expandvars(value))`, repeated until stable.
 fn expand_env_var(value: &str) -> String {
     let mut current = value.to_string();
     loop {
@@ -40,17 +44,52 @@ fn expand_env_var(value: &str) -> String {
     }
 }
 
+/// `posixpath.expanduser`: a leading `~` or `~name`.
 fn expand_user(value: &str) -> String {
-    let Some(home) = std::env::var("HOME").ok().filter(|home| !home.is_empty()) else {
+    let Some(rest) = value.strip_prefix('~') else {
         return value.to_string();
     };
-    if value == "~" {
-        return home;
+    let (name, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let home = if name.is_empty() {
+        std::env::var("HOME").ok().or_else(|| passwd_home(None))
+    } else {
+        passwd_home(Some(name))
+    };
+    let Some(home) = home else {
+        return value.to_string();
+    };
+    let expanded = format!("{}{tail}", home.trim_end_matches('/'));
+    if expanded.is_empty() {
+        "/".to_string()
+    } else {
+        expanded
     }
-    if let Some(rest) = value.strip_prefix("~/") {
-        return format!("{home}/{rest}");
+}
+
+/// The home directory of the passwd entry of `name`, or of this process's user.
+fn passwd_home(name: Option<&str>) -> Option<String> {
+    let name = match name {
+        Some(name) => Some(CString::new(name).ok()?),
+        None => None,
+    };
+    // SAFETY: all fields of `passwd` are integers and pointers; the call fills it.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buffer = vec![0 as libc::c_char; 16 * 1024];
+    let mut found = std::ptr::null_mut();
+    let (data, length) = (buffer.as_mut_ptr(), buffer.len());
+    // SAFETY: the pointers are valid for the call and `length` is the size of `buffer`.
+    let status = unsafe {
+        match &name {
+            Some(name) => libc::getpwnam_r(name.as_ptr(), &mut entry, data, length, &mut found),
+            None => libc::getpwuid_r(libc::getuid(), &mut entry, data, length, &mut found),
+        }
+    };
+    if status != 0 || found.is_null() || entry.pw_dir.is_null() {
+        return None;
     }
-    value.to_string()
+    // SAFETY: on success `pw_dir` is a C string inside `buffer`, which is still alive.
+    let home = unsafe { CStr::from_ptr(entry.pw_dir) };
+    home.to_str().ok().map(str::to_string)
 }
 
 fn expand_vars(value: &str) -> String {
@@ -124,7 +163,10 @@ pub fn seed_default_config() -> io::Result<()> {
     let fernet_configured = ["AIRFLOW__CORE__FERNET_KEY", "AIRFLOW__CORE__FERNET_KEY_CMD"]
         .iter()
         .any(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()));
-    write_default_config(&path, &home, fernet_configured)
+    write_default_config(&path, &home, fernet_configured)?;
+    // A file the reference cannot parse stops the command here, as its import does.
+    cfg_values();
+    Ok(())
 }
 
 fn write_default_config(path: &Path, home: &str, fernet_configured: bool) -> io::Result<()> {
@@ -203,63 +245,172 @@ fn defaults() -> &'static serde_json::Value {
     PARSED.get_or_init(|| serde_json::from_str(DEFAULTS).unwrap_or(serde_json::Value::Null))
 }
 
-fn cfg_values() -> &'static HashMap<(String, String), String> {
-    static VALUES: OnceLock<HashMap<(String, String), String>> = OnceLock::new();
+/// Raw values by section; a section without options is kept, `[DEFAULT]` applies to it too.
+type Ini = HashMap<String, HashMap<String, String>>;
+
+/// The parsed file. A file the reference cannot parse ends the process: the reference reads it
+/// while it is imported, so none of its processes start.
+fn cfg_values() -> &'static Ini {
+    static VALUES: OnceLock<Ini> = OnceLock::new();
     VALUES.get_or_init(|| {
         let Some(path) = config_file() else {
-            return HashMap::new();
+            return Ini::new();
         };
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return HashMap::new();
+        let parsed = match std::fs::read_to_string(&path) {
+            Ok(text) => parse_ini(&text),
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => Err(err.to_string()),
+            // `ConfigParser.read` skips a file it cannot open.
+            Err(_) => return Ini::new(),
         };
-        parse_ini(&text)
+        parsed.unwrap_or_else(|err| {
+            eprintln!("airflow: cannot parse {}: {err}", path.display());
+            std::process::exit(1);
+        })
     })
 }
 
-fn parse_ini(text: &str) -> HashMap<(String, String), String> {
-    let mut values: HashMap<(String, String), String> = HashMap::new();
-    let mut section = String::new();
-    let mut current: Option<(String, String)> = None;
-    let mut pending_blank = false;
-    for line in text.lines() {
+/// `RawConfigParser._read_inner` with `strict`: a repeated section or option, a line before the
+/// first section and a line without a delimiter are errors. A line indented more than the option
+/// above it continues its value. The errors do not repeat the line, which can hold a secret.
+fn parse_ini(text: &str) -> Result<Ini, String> {
+    let mut values = Ini::new();
+    let mut seen = HashSet::new();
+    let mut section: Option<String> = None;
+    let mut current: Option<String> = None;
+    let mut indent_level = 0;
+    let mut blank_lines = 0;
+    for (number, line) in (1..).zip(text.lines()) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            if current.is_some() {
-                pending_blank = true;
-            }
+            blank_lines += 1;
             continue;
         }
-        if trimmed.starts_with('#') || trimmed.starts_with(';') {
-            // A comment inside a multiline value is ignored (like configparser's comment_prefixes).
+        if trimmed.starts_with(['#', ';']) {
             continue;
         }
-        // Continuation line for a multi-line value (indented).
-        if (line.starts_with(' ') || line.starts_with('\t'))
-            && let Some((ref sec, ref key)) = current
-            && let Some(existing) = values.get_mut(&(sec.clone(), key.clone()))
+        let indent = line.len() - line.trim_start().len();
+        if indent > indent_level
+            && let Some(existing) = section
+                .as_ref()
+                .zip(current.as_ref())
+                .and_then(|(section, key)| values.get_mut(section)?.get_mut(key))
         {
-            if pending_blank {
-                existing.push('\n');
-                pending_blank = false;
-            }
-            existing.push('\n');
+            existing.extend(std::iter::repeat_n('\n', blank_lines + 1));
             existing.push_str(trimmed);
+            blank_lines = 0;
             continue;
         }
-        pending_blank = false;
-        if let Some(name) = trimmed.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            section = name.to_string();
+        blank_lines = 0;
+        indent_level = indent;
+        // `\[(?P<header>.+)\]`, matched at the start: text after the last `]` is ignored.
+        let header = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.rsplit_once(']'))
+            .map(|(name, _)| name)
+            .filter(|name| !name.is_empty());
+        if let Some(name) = header {
+            // `[DEFAULT]` may be repeated; its options may not.
+            if name != "DEFAULT" && !seen.insert(name) {
+                return Err(format!("line {number}: section '{name}' already exists"));
+            }
+            values.entry(name.to_string()).or_default();
+            section = Some(name.to_string());
             current = None;
             continue;
         }
-        if let Some((key, value)) = trimmed.split_once('=') {
-            let key = key.trim().to_string();
-            let value = value.trim().to_string();
-            values.insert((section.clone(), key.clone()), value);
-            current = Some((section.clone(), key));
+        let Some(section) = &section else {
+            return Err(format!(
+                "line {number}: there is no section header before it"
+            ));
+        };
+        let (key, value) = trimmed
+            .split_once(['=', ':'])
+            .map(|(key, value)| (key.trim_end(), value.trim_start()))
+            .filter(|(key, _)| !key.is_empty())
+            .ok_or_else(|| format!("line {number}: not a section header nor 'name = value'"))?;
+        let options = values.entry(section.clone()).or_default();
+        if options.insert(key.to_string(), value.to_string()).is_some() {
+            return Err(format!(
+                "line {number}: option '{key}' in section '{section}' already exists"
+            ));
         }
+        current = Some(key.to_string());
     }
-    values
+    // `_join_multiline_values` strips the end of each value.
+    for value in values.values_mut().flat_map(HashMap::values_mut) {
+        value.truncate(value.trim_end().len());
+    }
+    Ok(values)
+}
+
+/// `RawConfigParser.get(raw=True)`: the section's value, else `[DEFAULT]`'s. A section that is
+/// not in the file has nothing, not even the `[DEFAULT]` values (`has_option`).
+fn raw_value<'a>(ini: &'a Ini, section: &str, key: &str) -> Option<&'a str> {
+    ini.get(section)?
+        .get(key)
+        .or_else(|| ini.get("DEFAULT")?.get(key))
+        .map(String::as_str)
+}
+
+/// `BasicInterpolation._interpolate_some`: `%%` is `%`, `%(name)s` is the raw value `lookup`
+/// gives for `name` (case kept), interpolated in turn, and any other `%` is an error. The errors
+/// do not repeat the value, which can be a secret.
+fn interpolate<'a>(
+    value: &str,
+    lookup: &impl Fn(&str) -> Option<&'a str>,
+    output: &mut String,
+    depth: u8,
+) -> Result<(), &'static str> {
+    // `MAX_INTERPOLATION_DEPTH`
+    if depth > 10 {
+        return Err("%(name)s references nest more than 10 deep");
+    }
+    let mut rest = value;
+    while let Some(index) = rest.find('%') {
+        output.push_str(&rest[..index]);
+        rest = &rest[index + 1..];
+        if let Some(after) = rest.strip_prefix('%') {
+            output.push('%');
+            rest = after;
+            continue;
+        }
+        // `%\(([^)]+)\)s`
+        let (name, after) = rest
+            .strip_prefix('(')
+            .and_then(|body| body.split_once(')'))
+            .filter(|(name, _)| !name.is_empty())
+            .and_then(|(name, after)| Some((name, after.strip_prefix('s')?)))
+            .ok_or("'%' must be followed by '%' or '(name)s'; write '%%' for a percent sign")?;
+        let referenced = lookup(name)
+            .ok_or("a %(name)s reference names no option of this section or of [DEFAULT]")?;
+        if referenced.contains('%') {
+            interpolate(referenced, lookup, output, depth + 1)?;
+        } else {
+            output.push_str(referenced);
+        }
+        rest = after;
+    }
+    output.push_str(rest);
+    Ok(())
+}
+
+/// `ConfigParser.get` on the parsed file.
+fn read_ini(ini: &Ini, section: &str, key: &str) -> Result<Option<String>, &'static str> {
+    let Some(raw) = raw_value(ini, section, key) else {
+        return Ok(None);
+    };
+    let mut output = String::with_capacity(raw.len());
+    let lookup = |name: &str| raw_value(ini, section, name);
+    interpolate(raw, &lookup, &mut output, 1)?;
+    Ok(Some(output))
+}
+
+/// A built-in default, interpolated as the reference's defaults parser does. No default refers to
+/// another option.
+fn default_text(text: &str) -> Result<String, &'static str> {
+    let mut output = String::with_capacity(text.len());
+    interpolate(text, &|_| None, &mut output, 1)?;
+    Ok(output)
 }
 
 fn env_name(section: &str, key: &str) -> String {
@@ -316,36 +467,65 @@ fn old_section(section: &str, key: &str) -> Option<&'static str> {
 /// Order: env → `airflow.cfg` → defaults; sensitive options also read `_cmd`/`_secret` (see
 /// [`sensitive`]).
 ///
+/// When [`try_get`] fails, the reference raises, and any fallback would use another value, key or
+/// database than the one configured: the process ends with the message, unless
+/// [`serve_requests`] was called.
+///
 /// # Panics
-/// When the `_cmd`/`_secret` of a sensitive option cannot be resolved. The reference raises too,
-/// and any fallback would use another key or database than the one configured.
+/// When [`try_get`] fails after [`serve_requests`]: the request fails, not the server.
 pub fn get(section: &str, key: &str) -> Option<String> {
+    try_get(section, key).unwrap_or_else(|err| {
+        if SERVING.load(Ordering::Relaxed) {
+            panic!("{err}");
+        }
+        eprintln!("airflow: {err}");
+        std::process::exit(1);
+    })
+}
+
+static SERVING: AtomicBool = AtomicBool::new(false);
+
+/// From here on a value [`get`] cannot read panics. For a server that answers a panicking request
+/// with a 500.
+pub fn serve_requests() {
+    SERVING.store(true, Ordering::Relaxed);
+}
+
+/// [`get`] for a caller that reports the error: a `%` in `airflow.cfg` that cannot be
+/// interpolated, or the `_cmd`/`_secret` of a sensitive option that cannot be resolved.
+pub fn try_get(section: &str, key: &str) -> Result<Option<String>, String> {
     let section = section.to_lowercase();
     let key = key.to_lowercase();
     let section = section.as_str();
     let key = key.as_str();
     let configured = if SENSITIVE.contains(&(section, key)) {
-        lookup(section, key).unwrap_or_else(|err| panic!("{err}"))
+        lookup(section, key)?
     } else {
-        std::env::var(env_name(section, key))
-            .ok()
-            .or_else(|| file_value(section, key))
+        match std::env::var(env_name(section, key)) {
+            Ok(value) => Some(expand_env_var(&value)),
+            Err(_) => file_value(section, key)?,
+        }
     };
     if configured.is_some() {
-        return configured;
+        return Ok(configured);
     }
-    let option = defaults().get(section)?.get(key)?;
-    match option.get("default") {
+    let Some(option) = defaults().get(section).and_then(|options| options.get(key)) else {
+        return Ok(None);
+    };
+    Ok(Some(match option.get("default") {
         // Template placeholders of options the reference leaves empty by default.
         Some(serde_json::Value::String(text))
             if text == "{FERNET_KEY}" || text == "{JWT_SECRET_KEY}" =>
         {
-            Some(String::new())
+            String::new()
         }
-        Some(serde_json::Value::String(text)) => Some(expand(text)),
-        Some(serde_json::Value::Null) | None => Some(String::new()),
-        Some(other) => Some(other.to_string()),
-    }
+        Some(serde_json::Value::String(text)) => expand_env_var(&expand(
+            &default_text(text)
+                .map_err(|why| format!("bad default of [{section}] {key}: {why}"))?,
+        )),
+        Some(serde_json::Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    }))
 }
 
 /// The configured value of a sensitive option, `None` when only the default applies.
@@ -360,7 +540,7 @@ fn lookup(section: &str, key: &str) -> Result<Option<String>, String> {
     let env = |section: &str, name: &str| std::env::var(env_name(section, name)).ok();
     for section in names() {
         if let Some(value) = env(section, key) {
-            return Ok(Some(value));
+            return Ok(Some(expand_env_var(&value)));
         }
         if let Some(command) = env(section, &cmd_key) {
             return command_value(section, &cmd_key, &command).map(Some);
@@ -369,16 +549,18 @@ fn lookup(section: &str, key: &str) -> Result<Option<String>, String> {
             return Err(no_secrets_backend(section, &secret_key));
         }
     }
-    if let Some(value) = names().find_map(|section| file_value(section, key)) {
-        return Ok(Some(value));
+    for section in names() {
+        if let Some(value) = file_value(section, key)? {
+            return Ok(Some(value));
+        }
     }
     for section in names() {
-        if let Some(command) = file_value(section, &cmd_key) {
+        if let Some(command) = interpolated(section, &cmd_key)? {
             return command_value(section, &cmd_key, &command).map(Some);
         }
     }
     for section in names() {
-        if file_value(section, &secret_key).is_some() {
+        if raw_value(cfg_values(), section, &secret_key).is_some() {
             return Err(no_secrets_backend(section, &secret_key));
         }
     }
@@ -386,10 +568,14 @@ fn lookup(section: &str, key: &str) -> Result<Option<String>, String> {
 }
 
 /// A value from `airflow.cfg` only: no environment, no defaults.
-fn file_value(section: &str, key: &str) -> Option<String> {
-    cfg_values()
-        .get(&(section.to_string(), key.to_string()))
-        .map(|value| expand(value))
+fn file_value(section: &str, key: &str) -> Result<Option<String>, String> {
+    Ok(interpolated(section, key)?.map(|value| expand_env_var(&value)))
+}
+
+/// [`file_value`] before `$VAR` and `~` expansion, as a `_cmd` string is run.
+fn interpolated(section: &str, key: &str) -> Result<Option<String>, String> {
+    read_ini(cfg_values(), section, key)
+        .map_err(|why| format!("cannot read [{section}] {key} from airflow.cfg: {why}"))
 }
 
 /// Where [`get`] reads `[section] key` from: `"environment"`, `"airflow.cfg"` or `"default"`.
@@ -400,7 +586,7 @@ pub fn source(section: &str, key: &str) -> Option<&'static str> {
     if std::env::var(env_name(&section, &key)).is_ok() {
         return Some("environment");
     }
-    if file_value(&section, &key).is_some() {
+    if raw_value(cfg_values(), &section, &key).is_some() {
         return Some("airflow.cfg");
     }
     defaults().get(&section)?.get(&key)?;
@@ -657,7 +843,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -693,16 +879,10 @@ mod tests {
     fn ini_parser_keeps_sections_and_values() {
         let map = parse_ini(
             "[core]\nexecutor = CeleryExecutor\n# x = 1\n[smtp]\nsmtp_port = 25\n[rust_ui]\nmode = react\n",
-        );
-        assert_eq!(
-            map.get(&("core".to_string(), "executor".to_string())),
-            Some(&"CeleryExecutor".to_string())
-        );
-        assert_eq!(
-            map.get(&("rust_ui".to_string(), "mode".to_string())),
-            Some(&"react".to_string())
-        );
-        assert_eq!(map.len(), 3);
+        ).unwrap();
+        assert_eq!(raw_value(&map, "core", "executor"), Some("CeleryExecutor"));
+        assert_eq!(raw_value(&map, "rust_ui", "mode"), Some("react"));
+        assert_eq!(map.values().map(HashMap::len).sum::<usize>(), 3);
     }
 
     #[test]
@@ -906,41 +1086,170 @@ mod tests {
             .find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
     }
 
+    // Expected values and errors: CPython 3.13 `ConfigParser()` with the case-preserving
+    // `optionxform` of Airflow 3.4.1.
+    fn read(text: &str, key: &str) -> Result<Option<String>, &'static str> {
+        read_ini(&parse_ini(text).unwrap(), "s", key)
+    }
+
+    fn value(text: &str, key: &str) -> String {
+        read(text, key).unwrap().unwrap()
+    }
+
+    #[test]
+    fn values_and_delimiters_match_python_configparser() {
+        let text = "[s]\ncolon: a=b\nequals = c:d\nescaped = p%%40ss %%(asctime)s\nUpper = x\n";
+        assert_eq!(value(text, "colon"), "a=b");
+        assert_eq!(value(text, "equals"), "c:d");
+        assert_eq!(value(text, "escaped"), "p%40ss %(asctime)s");
+        assert_eq!(value(text, "Upper"), "x");
+        assert_eq!(read(text, "upper"), Ok(None));
+    }
+
+    #[test]
+    fn references_search_the_section_then_default() {
+        let text = "[DEFAULT]\nbase = d\nlocal = from-default\nlate = %(local)s\n\
+                    [s]\nlocal = l\nref = %(local)s/%(base)s\nnested = <%(ref)s>\n\
+                    pct = %%x\nvia = %(pct)s\nCamel = c\ncased = %(Camel)s\n\
+                    lines = a\n  b\njoined = %(lines)s\n[other]\nonly = o\n";
+        assert_eq!(value(text, "ref"), "l/d");
+        assert_eq!(value(text, "nested"), "<l/d>");
+        assert_eq!(value(text, "via"), "%x");
+        assert_eq!(value(text, "cased"), "c");
+        assert_eq!(value(text, "joined"), "a\nb");
+        // A `[DEFAULT]` value is an option of each section of the file and is expanded there.
+        assert_eq!(value(text, "base"), "d");
+        assert_eq!(value(text, "late"), "l");
+        let ini = parse_ini(text).unwrap();
+        assert_eq!(
+            read_ini(&ini, "other", "late"),
+            Ok(Some("from-default".into()))
+        );
+        assert_eq!(read_ini(&ini, "absent", "base"), Ok(None));
+        assert_eq!(
+            read_ini(
+                &parse_ini("[DEFAULT]\nx = 1\n[empty]\n").unwrap(),
+                "empty",
+                "x"
+            ),
+            Ok(Some("1".into()))
+        );
+    }
+
+    #[test]
+    fn bad_references_and_lone_percents_are_errors() {
+        for bad in [
+            "50%",
+            "a%b",
+            "%(x",
+            "%(x)",
+            "%(x)d",
+            "%()s",
+            "%(a))s",
+            "%(missing)s",
+            "%(camel)s",
+            "%(only)s",
+            "%(dags_folder)s",
+            "%(k)s",
+            "%(broken)s",
+        ] {
+            let text =
+                format!("[s]\nx = 1\nCamel = c\nbroken = 1%\nk = {bad}\n[other]\nonly = o\n");
+            assert!(read(&text, "k").is_err(), "{bad}");
+            // Only a read of the bad option fails.
+            assert_eq!(value(&text, "x"), "1");
+        }
+    }
+
+    #[test]
+    fn files_the_reference_refuses_are_errors() {
+        for bad in [
+            "x = 1\n[s]\n",
+            "[s]\njunk\n",
+            "[s]\n= 1\n",
+            "[]\n",
+            "[s]\nx = 1\nx = 2\n",
+            "[s]\n[t]\n[s]\n",
+            "[DEFAULT]\nx = 1\n[DEFAULT]\nx = 2\n",
+        ] {
+            assert!(parse_ini(bad).is_err(), "{bad:?}");
+        }
+        let text = "[DEFAULT]\na = 1\n[DEFAULT]\nb = 2\n[s] tail\n  x = 1\n  X = 2\ny = 3\n  [t]\n";
+        assert_eq!(value(text, "x"), "1");
+        assert_eq!(value(text, "X"), "2");
+        assert_eq!(value(text, "y"), "3\n[t]");
+        assert_eq!(value(text, "b"), "2");
+        assert_eq!(value("[s]\nk =\n  a\n\n\n  b\n\n", "k"), "\na\n\n\nb");
+    }
+
+    #[test]
+    fn variables_and_users_expand_like_posixpath() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(
+            expand_env_var("$HOME/a:${HOME}"),
+            format!("{home}/a:{home}")
+        );
+        assert_eq!(expand_env_var("~/a"), format!("{home}/a"));
+        for kept in [
+            "$NOT_SET_ANYWHERE ${NOT_SET_ANYWHERE} ${} $ ${x",
+            "a~b",
+            "~no-such-user/a",
+        ] {
+            assert_eq!(expand_env_var(kept), kept);
+        }
+        assert_eq!(passwd_home(Some("root")), Some(expand_env_var("~root")));
+    }
+
+    #[test]
+    fn references_nest_at_most_ten_deep() {
+        let chain = |length: usize| {
+            let mut text = "[s]\n".to_string();
+            for index in 0..length {
+                text.push_str(&format!("k{index} = %(k{})s\n", index + 1));
+            }
+            text.push_str(&format!("k{length} = end\n"));
+            read(&text, "k0")
+        };
+        assert_eq!(chain(10), Ok(Some("end".into())));
+        assert!(chain(11).is_err());
+    }
+
+    #[test]
+    fn every_built_in_default_and_the_seeded_file_interpolate() {
+        for (section, options) in defaults().as_object().unwrap() {
+            for (key, option) in options.as_object().unwrap() {
+                if let Some(text) = option["default"].as_str() {
+                    assert!(default_text(text).is_ok(), "[{section}] {key}");
+                }
+            }
+        }
+        let ini = parse_ini(&render_default_config("/opt/airflow", "f", "s", "j")).unwrap();
+        for (section, options) in &ini {
+            for key in options.keys() {
+                assert!(read_ini(&ini, section, key).is_ok(), "[{section}] {key}");
+            }
+        }
+        assert_eq!(
+            read_ini(&ini, "logging", "simple_log_format"),
+            Ok(Some("%(asctime)s %(levelname)s - %(message)s".into()))
+        );
+    }
+
     #[test]
     fn multiline_values_match_python_configparser() {
-        use super::parse_ini;
+        use super::{parse_ini, raw_value};
         // Cases from Python 3.13 configparser.ConfigParser() (Airflow 3.4.1 default).
         let ini = "[dag_processor]\ndag_bundle_config_list = [\n        {\n            \"name\": \"dags-folder\",\n            \"classpath\": \"airflow.dag_processing.bundles.local.LocalDagBundle\",\n            \"kwargs\": {}\n        }\n    ]\n\n[s_blank]\nkey = line1\n\n    line2\n\n[s_comment]\nkey = line1\n    # this is a comment\n    line2\n\n[s_eq]\nkey = line1\n    foo = bar\n\n[s_indent]\n    key = value\n";
-        let v = parse_ini(ini);
+        let v = parse_ini(ini).unwrap();
         assert_eq!(
-            v.get(&(
-                "dag_processor".to_string(),
-                "dag_bundle_config_list".to_string()
-            ))
-            .map(String::as_str),
+            raw_value(&v, "dag_processor", "dag_bundle_config_list"),
             Some(
                 "[\n{\n\"name\": \"dags-folder\",\n\"classpath\": \"airflow.dag_processing.bundles.local.LocalDagBundle\",\n\"kwargs\": {}\n}\n]"
             )
         );
-        assert_eq!(
-            v.get(&("s_blank".to_string(), "key".to_string()))
-                .map(String::as_str),
-            Some("line1\n\nline2")
-        );
-        assert_eq!(
-            v.get(&("s_comment".to_string(), "key".to_string()))
-                .map(String::as_str),
-            Some("line1\nline2")
-        );
-        assert_eq!(
-            v.get(&("s_eq".to_string(), "key".to_string()))
-                .map(String::as_str),
-            Some("line1\nfoo = bar")
-        );
-        assert_eq!(
-            v.get(&("s_indent".to_string(), "key".to_string()))
-                .map(String::as_str),
-            Some("value")
-        );
+        assert_eq!(raw_value(&v, "s_blank", "key"), Some("line1\n\nline2"));
+        assert_eq!(raw_value(&v, "s_comment", "key"), Some("line1\nline2"));
+        assert_eq!(raw_value(&v, "s_eq", "key"), Some("line1\nfoo = bar"));
+        assert_eq!(raw_value(&v, "s_indent", "key"), Some("value"));
     }
 }

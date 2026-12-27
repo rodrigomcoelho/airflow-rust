@@ -351,10 +351,13 @@ def build(root: Path, state: str) -> None:
             "initial": "initial",
             "edit_pyc": "initial",
             "edit_plain_zip": "edited",
+            "truncate_archive": "edited",
             "add": "third",
             "remove_member": "no_second",
         }[state]
         write_archive(archive_path, variant)
+        if state == "truncate_archive":
+            archive_path.write_bytes(archive_path.read_bytes()[:100])
     write_importers(root, state)
 
 
@@ -432,6 +435,10 @@ def check_state(state: str) -> dict:
     leaked = sorted(d for d in forbidden if d in dags)
     if leaked:
         raise SystemExit(f"{state}: imported forbidden dags {leaked}")
+    if state == "truncate_archive":
+        # 3.4.1 lists an unreadable archive as one definition, so its members are deactivated.
+        assert ("mixed", "archive.zip") in errors, sorted(errors)
+        assert dags["zip_good"]["is_stale"] and dags["zip_asset"]["is_stale"], dags
     if state != "remove_archive":
         assert dags["zip_good"]["relative_fileloc"] == "archive.zip/good.py", dags["zip_good"]
         assert dags["zip_good"]["fileloc"] == "/fixture/mixed/archive.zip/good.py", dags["zip_good"]
@@ -667,20 +674,21 @@ wait_log_count() {
 }
 
 # A/B every lifecycle state on a retained DB: reference lifecycle first, then native, then compare.
+STATES="initial edit_pyc edit_plain_zip truncate_archive add remove_member remove_archive"
 reset_scratch
-for state in initial edit_pyc edit_plain_zip add remove_member remove_archive; do
+for state in $STATES; do
   .venv/bin/python "$WORK/build_fixture.py" "$WORK" build "$WORK/fixture" "$state"
   run_reference "$WORK/ref-$state.log"
   dump_db "$WORK/ref-$state"
   .venv/bin/python "$WORK/runtime.py" "$WORK" check "$state"
 done
 reset_scratch
-for state in initial edit_pyc edit_plain_zip add remove_member remove_archive; do
+for state in $STATES; do
   .venv/bin/python "$WORK/build_fixture.py" "$WORK" build "$WORK/fixture" "$state"
   run_native_once "$WORK/native-$state.log"
   dump_db "$WORK/native-$state"
 done
-for state in initial edit_pyc edit_plain_zip add remove_member remove_archive; do
+for state in $STATES; do
   .venv/bin/python "$WORK/runtime.py" "$WORK" compare "$state"
 done
 
@@ -710,8 +718,9 @@ wait_sql "select count(*) from dag where bundle_name in ($BUNDLE_NAMES) and not 
 wait_sql "select count(*) from dag where dag_id='failing_ok' and not is_stale" 1 failing 15
 echo "daemon initial parse: 12 live dags"
 
-# A ZIP caught mid-copy (readable but corrupt directory) keeps its member definitions and Dags
-# live; the parse child records one archive import error, which does not touch member rows.
+# A ZIP caught mid-copy (unreadable directory): the parse child records one archive import error,
+# and the next listing (REFRESH_INTERVAL) deactivates the members, as 3.4.1 does (A/B state
+# truncate_archive). Their serialized rows and asset references stay, and they come back.
 asset_expression_before="$(psql_scratch "select asset_expression::text from dag where dag_id='zip_asset'")"
 asset_hash_before="$(psql_scratch "select dag_hash from serialized_dag where dag_id='zip_asset'")"
 case "$asset_expression_before" in
@@ -728,8 +737,7 @@ data = path.read_bytes()
 path.write_bytes(data[:100])
 PY
 wait_sql "select count(*) from import_error where bundle_name='mixed' and filename='archive.zip'" 1 "archive-truncated-error" 20
-wait_sql "select count(*) from dag where bundle_name='mixed' and dag_id in ('zip_good','zip_asset') and is_stale = false and has_import_errors = false" 2 "archive-truncated-live" 10
-wait_sql "select count(*) from dag where bundle_name='mixed' and is_stale" 0 "archive-truncated-none-stale" 10
+wait_sql "select count(*) from dag where bundle_name='mixed' and dag_id in ('zip_good','zip_asset') and is_stale and not has_import_errors" 2 "archive-truncated-members-stale" 20
 asset_expression_after="$(psql_scratch "select asset_expression::text from dag where dag_id='zip_asset'")"
 asset_hash_after="$(psql_scratch "select dag_hash from serialized_dag where dag_id='zip_asset'")"
 [ "$asset_expression_after" = "$asset_expression_before" ] || {
@@ -742,8 +750,8 @@ asset_hash_after="$(psql_scratch "select dag_hash from serialized_dag where dag_
 }
 cp "$WORK/archive.zip.full" "$WORK/fixture/mixed/archive.zip"
 wait_sql "select count(*) from import_error where bundle_name='mixed' and filename='archive.zip'" 0 "archive-restored" 20
-wait_sql "select is_stale::text from dag where dag_id='zip_asset'" false "archive-restored-live" 10
-echo "archive truncated: members live, asset references survived, import error only on archive"
+wait_sql "select count(*) from dag where bundle_name='mixed' and dag_id in ('zip_good','zip_asset') and not is_stale" 2 "archive-restored-live" 20
+echo "archive truncated: members stale until restored, asset references survived, import error only on archive"
 
 old_pyc_hash="$(psql_scratch "select dag_hash from serialized_dag where dag_id='zip_pyc'")"
 .venv/bin/python "$WORK/build_fixture.py" "$WORK" pyc "$WORK/fixture/mixed/pyc.zip" v2

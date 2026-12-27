@@ -35,6 +35,43 @@ pub(super) fn router() -> Router<Original> {
             get(route_1).fallback(original::proxy),
         )
         .route("/api/v2/version", get(route_0).fallback(original::proxy))
+        .route(
+            "/openapi.json",
+            get(route_openapi).fallback(original::proxy),
+        )
+        .route("/docs", get(route_swagger).fallback(original::proxy))
+        .route(
+            "/docs/oauth2-redirect",
+            get(route_oauth2_redirect).fallback(original::proxy),
+        )
+        .route("/redoc", get(route_redoc).fallback(original::proxy))
+}
+
+async fn route_openapi(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DOCS") {
+        return original::proxy(State(original), req).await;
+    }
+    api_docs::openapi()
+}
+
+/// With the pages switched off, the reference has no route and answers like any unknown path.
+async fn docs_page(original: Original, req: Request, page: fn() -> Response) -> Response {
+    if sent_to_original("AIRFLOW_DOCS") || !api_docs::pages_enabled() {
+        return original::proxy(State(original), req).await;
+    }
+    page()
+}
+
+async fn route_swagger(State(original): State<Original>, req: Request) -> Response {
+    docs_page(original, req, api_docs::swagger).await
+}
+
+async fn route_oauth2_redirect(State(original): State<Original>, req: Request) -> Response {
+    docs_page(original, req, api_docs::oauth2_redirect).await
+}
+
+async fn route_redoc(State(original): State<Original>, req: Request) -> Response {
+    docs_page(original, req, api_docs::redoc).await
 }
 
 async fn route_0(State(original): State<Original>, req: Request) -> Response {

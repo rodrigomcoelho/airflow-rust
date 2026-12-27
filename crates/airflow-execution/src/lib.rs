@@ -34,6 +34,20 @@ pub use port::{
     run_task_instance, successor, update_state,
 };
 pub use router::{refresh_from_config, router};
+
+/// The last step before serving: a request that panics, as on an `airflow.cfg` value that cannot
+/// be read, answers what the reference answers to an unhandled exception.
+pub fn answer_500_on_panic(app: axum::Router) -> axum::Router {
+    airflow_config::serve_requests();
+    app.layer(tower_http::catch_panic::CatchPanicLayer::custom(
+        |_: Box<dyn std::any::Any + Send>| {
+            axum::response::IntoResponse::into_response((
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+            ))
+        },
+    ))
+}
 pub use runtime::{
     SkipDownstreamPayload, TaskCoordinate, dag, dag_run, dag_run_state, dag_runs_count,
     previous_dag_run, previous_successful_dagrun, rendered_map_index, reschedule_start_date,
