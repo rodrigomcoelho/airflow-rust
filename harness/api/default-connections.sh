@@ -27,8 +27,9 @@ run() {
   sh scripts/db-reset.sh >/dev/null
   # One connection already there, one missing from the defaults, to prove neither is touched.
   psql_q "delete from connection;
-          insert into connection (conn_id, conn_type, host) values
-            ('http_default', 'mine', 'kept'), ('not_a_default', 'generic', null)" >/dev/null
+          insert into connection (conn_id, conn_type, host, is_encrypted, is_extra_encrypted) values
+            ('http_default', 'mine', 'kept', false, false),
+            ('not_a_default', 'generic', null, false, false)" >/dev/null
   {
     printf 'no token %s\n' "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$base/api/v2/connections/defaults")"
     for attempt in first again; do
