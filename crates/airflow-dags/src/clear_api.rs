@@ -768,14 +768,14 @@ pub fn bulk_clear_entities(url_dag_id: &str, bytes: &[u8]) -> Vec<String> {
 // Serialized Dag helpers
 // ---------------------------------------------------------------------------
 
-struct DagTasks {
+pub(crate) struct DagTasks {
     dag: Value,
     tasks: HashMap<String, Value>,
     order: Vec<String>,
 }
 
 impl DagTasks {
-    fn from_dag(dag: Value, client_defaults: Option<&Value>) -> Self {
+    pub(crate) fn from_dag(dag: Value, client_defaults: Option<&Value>) -> Self {
         let mut tasks = HashMap::new();
         let mut order = Vec::new();
         if let Some(items) = dag.get("tasks").and_then(Value::as_array) {
@@ -793,7 +793,7 @@ impl DagTasks {
         Self { dag, tasks, order }
     }
 
-    fn get(&self, task_id: &str) -> Option<&Value> {
+    pub(crate) fn get(&self, task_id: &str) -> Option<&Value> {
         self.tasks.get(task_id)
     }
 
@@ -886,7 +886,7 @@ fn task_operator_name(task: &Value) -> String {
         .unwrap_or_else(|| task_string(task, "task_type", ""))
 }
 
-fn task_retries(task: &Value) -> i32 {
+pub(crate) fn task_retries(task: &Value) -> i32 {
     task.get("retries")
         .and_then(|value| {
             value
@@ -1495,7 +1495,7 @@ pub(crate) async fn insert_successor(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn refresh_ti_fields(
+pub(crate) async fn refresh_ti_fields(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
     task: Option<&Value>,

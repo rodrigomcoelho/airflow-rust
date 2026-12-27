@@ -70,6 +70,18 @@ Commands and flag shapes that are not native start the Python CLI
 | CL-04 | `tasks`, most `dags` subcommands, `assets`, `backfill`, `providers`, `plugins`, `roles`, `teams`, `info`, `config lint/update` and others are not native | missing |
 | CL-05 | Several native commands accept only some flags; the rest go to Python | cosmetic |
 
+## Database connection (`crates/airflow-db`)
+
+`sslmode` follows libpq, with the differences below (TLS through `sqlx` and `rustls`).
+
+| ID | Missing compared with 3.4.1 | Severity |
+|---|---|---|
+| TLS-01 | With a root certificate file, `require`, `verify-ca` and `verify-full` also accept server certificates issued by the system CAs (libpq trusts only the file): `sqlx` adds the file to the system roots and has no option to replace them. With `verify-ca`, which ignores the host name, a certificate any public CA issued for another host passes | wrong |
+| TLS-02 | X.509 v1 server certificates are rejected: `require` and the verify modes fail, `prefer` falls back to clear text | missing |
+| TLS-03 | `verify-full` needs a subject alternative name; the common name is not used | missing |
+| TLS-04 | `allow` uses TLS when the server offers it | wrong |
+| TLS-05 | With `prefer` and an unverifiable certificate the connection stays encrypted | cosmetic |
+
 ## Configuration options Rust does not read
 
 | ID | Options | Effect |
