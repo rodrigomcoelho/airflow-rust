@@ -22,6 +22,7 @@ mod airflow_fab;
 mod airflow_ops;
 mod airflow_ui;
 mod airflow_version;
+mod fab_api;
 mod fab_login;
 pub mod permissions;
 mod routes;
