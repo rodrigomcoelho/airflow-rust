@@ -19,9 +19,6 @@ trap 'kill_own target/debug/run-original-stack; docker rm -f reference-child >/d
 # The original behind the front door is a second api-server started by it, as in the image, so it
 # gets the environment the front door gives its child.
 export RUST_ORIGINAL_COMMAND="sh harness/lib/reference-child.sh {port}"
-# A configured cache lifetime, shown by the configuration API of the original: turning its cache off
-# must not change what it says.
-export AIRFLOW__FAB__CACHE_TTL=45 AIRFLOW__API__EXPOSE_CONFIG=True
 (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/fab-manager-front.log 2>&1 &)
 for _ in $(seq 1 90); do
   code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
@@ -52,19 +49,6 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 [ "$code" = "401" ] || { echo "the original behind the front door did not answer" >&2; exit 1; }
-rm -f "$FALLBACK_LOG"
-
-for path in "config?section=fab" "config/section/fab/option/cache_ttl"; do
-  curl -sSf -H "Authorization: Bearer $(curl -sSf -H 'Content-Type: application/json' \
-    -d '{"username":"airflow","password":"airflow"}' http://localhost:18080/auth/token |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')" \
-    "http://localhost:18080/api/v2/$path" | python3 -c '
-import json, sys
-options = json.load(sys.stdin)["sections"][0]["options"]
-assert [o["value"] for o in options if o["key"] == "cache_ttl"] == ["45"], options'
-  echo "$path: cache_ttl 45"
-done
-grep -q '/api/v2/config?section=fab' "$FALLBACK_LOG"
 rm -f "$FALLBACK_LOG"
 
 run() {
@@ -235,17 +219,17 @@ proxied("carol")
 case("DELETE", users + "/carol")
 proxied("carol")
 
-# A role's permissions: 3.4.1 keeps a cached user's for `[fab] cache_ttl` seconds, the front door
-# applies them at once.
+# A role's permissions: neither evicts for them, so a cached user keeps them until a login (or
+# `[fab] cache_ttl`), which does evict.
 read = {"action": {"name": "can_read"}, "resource": {"name": "Connections"}}
 case("POST", roles, {"name": "conn", "actions": [read]})
 case("POST", users, dict(bob, username="dan", email="dan@x.org", roles=[{"name": "conn"}]))
 tokens["dan"] = login("dan", "pw")
 proxied("dan")
 case("PATCH", roles + "/conn", {"name": "conn", "actions": []})
-status = send("GET", "/ui/connections/hook_meta", token=tokens["dan"])[0]
-expected = 403 if BASE.endswith(":18080") else 200
-assert status == expected, ("after the role change", BASE, status)
+proxied("dan")
+login("dan", "pw")
+proxied("dan")
 case("DELETE", users + "/dan")
 case("DELETE", roles + "/conn")
 
@@ -264,7 +248,12 @@ echo "identical: $(grep -c -- '->' "$OUT/rust") requests"
 grep -q '^POST /fab/v1/users .*"username": "bob".* -> 200' "$OUT/rust"
 grep -q '^hook_meta carol 200' "$OUT/rust"
 grep -q '^hook_meta carol 403' "$OUT/rust"
-if grep -v '/ui/connections/hook_meta' "$FALLBACK_LOG" > "$OUT/fallbacks"; then
+[ "$(grep -c '^hook_meta dan 200' "$OUT/rust")" = 2 ]
+grep -q '^hook_meta dan 403' "$OUT/rust"
+# The eviction endpoint answers no client, whatever it sends.
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'x-rust-evict-key: guess' \
+  'http://localhost:18080/auth/rust/evict?users=1')" = 404 ]
+if grep -v '/ui/connections/hook_meta\|/auth/rust/evict' "$FALLBACK_LOG" > "$OUT/fallbacks"; then
   echo "the front door reached the original:" >&2
   cat "$OUT/fallbacks" >&2
   exit 1

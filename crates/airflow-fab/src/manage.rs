@@ -429,6 +429,7 @@ pub async fn update_user(
     }
     let response = user(&mut tx, id).await?;
     tx.commit().await?;
+    crate::evictions::PENDING.add(id, true);
     if password_changed && database_sessions {
         reset_user_sessions(id).await?;
     }
@@ -487,6 +488,7 @@ pub async fn delete_user(username: &str) -> Result<()> {
         sqlx::query(statement).bind(id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    crate::evictions::PENDING.add(id, true);
     Ok(())
 }
 

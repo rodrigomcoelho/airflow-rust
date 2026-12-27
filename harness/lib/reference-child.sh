@@ -5,5 +5,5 @@
 site="${PYTHONPATH%%:*}"
 exec docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml \
   run --rm -T --no-deps --name reference-child -p "127.0.0.1:$1:8080" \
-  -v "$site:$site:ro" -e PYTHONPATH -e AIRFLOW__FAB__CACHE_TTL -e AIRFLOW__API__EXPOSE_CONFIG \
+  -v "$site:$site:ro" -e PYTHONPATH -e RUST_ORIGINAL_EVICT_KEY \
   airflow-apiserver api-server
