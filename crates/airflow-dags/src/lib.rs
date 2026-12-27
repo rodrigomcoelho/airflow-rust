@@ -83,6 +83,7 @@ pub use dag_warnings::{
 };
 pub use dags_write::{
     CreateTaskInstancesError, create_task_instances, dag_has_unsupported_executor_config,
+    dag_trigger_needs_reference,
 };
 pub use dags_write::{RunKind, TriggeredBy, create_dag_run, patch_dag};
 pub use deadlines::create_for_run as create_run_deadlines;

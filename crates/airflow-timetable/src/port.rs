@@ -504,6 +504,19 @@ pub enum Timetable {
 }
 
 impl Timetable {
+    /// The data interval of a manual run at `at`. `None` for a plugin timetable: only its own
+    /// Python code can infer it.
+    pub fn manual_data_interval(
+        value: &Value,
+        at: DateTime<Utc>,
+    ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        match from_serialized(value) {
+            Ok(timetable) => Some(timetable.infer_manual_data_interval(at)),
+            Err(TimetableError::Unsupported(_)) => None,
+            Err(_) => Some((at, at)),
+        }
+    }
+
     /// Decode the `{"__type", "__var"}` value stored for a Dag's timetable.
     pub fn from_serialized(value: &Value) -> Result<Self, TimetableError> {
         from_serialized(value)
@@ -1712,6 +1725,15 @@ impl TzSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_timetable_has_no_native_data_interval() {
+        let plugin = serde_json::json!({ "__type": "my_plugin.MyTimetable", "__var": {} });
+        assert_eq!(
+            super::manual_data_interval(&plugin, chrono::Utc::now()),
+            None
+        );
+    }
 
     #[test]
     fn a_cron_backfill_enumerates_the_whole_window() {

@@ -46,6 +46,7 @@ The router is `crates/airflow-api-server/src/units/mod.rs`. A request reaches Py
   catch-all;
 - a list request carries a query parameter the native answer does not apply;
 - a handler meets a shape it does not support and defers;
+- a manual run or asset materialization targets a Dag with a plugin timetable;
 - `AIRFLOW__RUST_UI__MODE=react` (the React UI and its `/ui` data routes);
 - a `RUST_ORIGINAL_UNIT_*=original` switch is set.
 

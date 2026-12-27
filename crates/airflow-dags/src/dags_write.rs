@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use airflow_timetable::manual_data_interval;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -930,12 +931,25 @@ async fn insert_task_instances(
 }
 
 /// Whether the latest Dag version has a task whose `executor_config` encoding the native trigger
-/// cannot pickle; the API front door proxies that trigger before any write.
+/// cannot pickle; the API front door proxies that write before it starts.
 pub async fn dag_has_unsupported_executor_config(dag_id: &str) -> bool {
-    let Some(pool) = airflow_db::pool().await else {
-        return false;
-    };
-    let data = sqlx::query_scalar::<_, Value>(
+    latest_serialized(dag_id)
+        .await
+        .is_some_and(|data| crate::task_settings::unsupported_executor_config(&data).is_some())
+}
+
+/// Whether only the reference server can create a run of the Dag: an unsupported
+/// `executor_config`, or a plugin timetable to infer the data interval from.
+pub async fn dag_trigger_needs_reference(dag_id: &str) -> bool {
+    latest_serialized(dag_id).await.is_some_and(|data| {
+        crate::task_settings::unsupported_executor_config(&data).is_some()
+            || manual_data_interval(&data["dag"]["timetable"], Utc::now()).is_none()
+    })
+}
+
+async fn latest_serialized(dag_id: &str) -> Option<Value> {
+    let pool = airflow_db::pool().await?;
+    sqlx::query_scalar::<_, Value>(
         r#"
         select s.data
         from dag_version v
@@ -949,8 +963,7 @@ pub async fn dag_has_unsupported_executor_config(dag_id: &str) -> bool {
     .fetch_optional(pool)
     .await
     .ok()
-    .flatten();
-    data.is_some_and(|data| crate::task_settings::unsupported_executor_config(&data).is_some())
+    .flatten()
 }
 
 fn internal(err: impl std::fmt::Display) -> ApiError {
@@ -1042,17 +1055,6 @@ async fn display_name(pool: &PgPool, user_id: &str) -> Result<Option<String>, sq
                 .unwrap_or_default()
         )
     }))
-}
-
-fn manual_data_interval(
-    timetable: &Value,
-    logical_date: DateTime<Utc>,
-) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    Some(
-        airflow_timetable::from_serialized(timetable)
-            .map(|timetable| timetable.infer_manual_data_interval(logical_date))
-            .unwrap_or((logical_date, logical_date)),
-    )
 }
 
 pub async fn create_run(
@@ -1183,7 +1185,12 @@ pub async fn create_run(
         _ => match body.logical_date {
             Some(logical_date) => {
                 let (start, end) = manual_data_interval(&serialized["timetable"], logical_date)
-                    .unwrap_or((logical_date, logical_date));
+                    .ok_or_else(|| {
+                        ApiError::NotPorted(format!(
+                            "Dag '{dag_id}' uses a timetable this server does not implement; \
+                             its data interval cannot be inferred"
+                        ))
+                    })?;
                 (Some(start), Some(end))
             }
             None => (None, None),
@@ -1340,12 +1347,6 @@ pub async fn materializing_dags(asset_id: i32) -> Result<Vec<String>, ApiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_plugin_timetable_has_no_native_data_interval() {
-        let plugin = json!({ "__type": "my_plugin.MyTimetable", "__var": {} });
-        assert_eq!(manual_data_interval(&plugin, Utc::now()), None);
-    }
 
     #[test]
     fn run_ids_follow_the_two_patterns() {
