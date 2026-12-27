@@ -32,6 +32,13 @@ pub async fn dispatch(args: &[String]) -> Option<i32> {
     }
 }
 
+/// A write that failed in an import. Earlier entries are already saved, so this is an error and
+/// not "not ported", which would run the whole command again.
+pub(crate) fn write_failed(name: &str, err: impl std::fmt::Display) -> i32 {
+    eprintln!("Could not save {name}: {err}");
+    1
+}
+
 /// Render an Airflow rich table. Cell text goes through Rich markup parsing, as `Console.print` does.
 pub(crate) fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     let headers: Vec<String> = headers
