@@ -17,7 +17,7 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::Utc;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 /// Audience of workload tokens (`config_templates/config.yml:2457-2470`), distinct from the
@@ -311,6 +311,40 @@ pub async fn publish(url: &str, queue: &str, frame: &Value) -> Result<(), Publis
     redis::cmd("LPUSH")
         .arg(crate::keys::prefixed(queue))
         .arg(frame.to_string())
+        .query_async::<i64>(&mut connection)
+        .await?;
+    Ok(())
+}
+
+/// `app.control.revoke(task_id)`: a kombu pidbox broadcast telling every live worker to discard
+/// the task instead of running it. Running tasks are not terminated.
+pub async fn revoke(url: &str, task_id: &str) -> Result<(), PublishError> {
+    let client = crate::RedisTls::broker_client(url)?;
+    let db = client.get_connection_info().redis_settings().db();
+    let request = json!({
+        "method": "revoke",
+        "arguments": {"task_id": task_id, "terminate": false, "signal": "SIGTERM"},
+        "destination": null,
+        "pattern": null,
+        "matcher": null,
+    });
+    let envelope = json!({
+        "body": STANDARD.encode(request.to_string()),
+        "content-encoding": "utf-8",
+        "content-type": "application/json",
+        "headers": {"clock": 1, "expires": 0},
+        "properties": {
+            "delivery_mode": 1,
+            "delivery_info": {"exchange": "celery.pidbox", "routing_key": ""},
+            "priority": 0,
+            "body_encoding": "base64",
+            "delivery_tag": uuid::Uuid::new_v4().to_string(),
+        },
+    });
+    let mut connection = client.get_multiplexed_async_connection().await?;
+    redis::cmd("PUBLISH")
+        .arg(crate::keys::prefixed(&format!("/{db}.celery.pidbox")))
+        .arg(envelope.to_string())
         .query_async::<i64>(&mut connection)
         .await?;
     Ok(())

@@ -1,8 +1,8 @@
 //! Celery pidbox over Redis: the worker answers `ping` and the healthcheck sends one.
 //!
 //! `celery inspect ping` is a kombu pidbox broadcast on the `/<db>.celery.pidbox` fanout topic;
-//! replies go to `<oid>.reply.celery.pidbox`. Only `ping` is answered: `revoke`/`shutdown`/
-//! `active_queues` are not (W4 partial).
+//! replies go to `<oid>.reply.celery.pidbox`. `ping` is answered and `revoke` is applied (without
+//! `terminate`); `shutdown`/`active_queues` are not (W4 partial).
 
 use airflow_executor::{RedisTls, keys};
 use base64::Engine;
@@ -18,11 +18,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 type BoxError = Box<dyn Error>;
 
 /// Spawns the pidbox listener thread; a lost connection must not silence the healthcheck.
-pub fn spawn(url: &str, node: String) {
+pub fn spawn(url: &str, node: String, on_revoke: impl Fn(&str) + Send + 'static) {
     let url = url.to_string();
     std::thread::spawn(move || {
         loop {
-            if let Err(err) = listen(&url, &node) {
+            if let Err(err) = listen(&url, &node, &on_revoke) {
                 eprintln!("airflow-worker: pidbox reconnecting: {err}");
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -35,7 +35,7 @@ fn pidbox_topic(client: &redis::Client) -> String {
     keys::prefixed(&format!("/{db}.celery.pidbox"))
 }
 
-fn listen(url: &str, node: &str) -> Result<(), BoxError> {
+fn listen(url: &str, node: &str, on_revoke: &dyn Fn(&str)) -> Result<(), BoxError> {
     let client = RedisTls::broker_client(url)?;
     let topic = pidbox_topic(&client);
     let mut subscriber = client.get_connection()?;
@@ -48,7 +48,7 @@ fn listen(url: &str, node: &str) -> Result<(), BoxError> {
         let message = pubsub.get_message()?;
         let payload: String = message.get_payload()?;
         clock += 1;
-        if let Err(err) = answer(&mut publisher, &payload, node, clock) {
+        if let Err(err) = answer(&mut publisher, &payload, node, clock, on_revoke) {
             eprintln!("airflow-worker: pidbox message ignored: {err}");
         }
     }
@@ -98,10 +98,12 @@ fn answer(
     payload: &str,
     node: &str,
     clock: u64,
+    on_revoke: &dyn Fn(&str),
 ) -> Result<(), BoxError> {
     let envelope = parse_envelope(payload)?;
     let request = decode_body(&envelope)?;
-    if request.get("method").and_then(Value::as_str) != Some("ping") {
+    let method = request.get("method").and_then(Value::as_str);
+    if !matches!(method, Some("ping" | "revoke")) {
         return Ok(());
     }
     // `destination` is null for a broadcast and a list for `-d`; only answer when we are named.
@@ -110,6 +112,19 @@ fn answer(
             .iter()
             .any(|value| value.as_str() == Some(node))
     {
+        return Ok(());
+    }
+    if method == Some("revoke") {
+        // Celery takes one id or a list.
+        let ids = &request["arguments"]["task_id"];
+        for id in ids
+            .as_array()
+            .map_or(std::slice::from_ref(ids), Vec::as_slice)
+        {
+            if let Some(id) = id.as_str() {
+                on_revoke(id);
+            }
+        }
         return Ok(());
     }
     let reply_to = request.get("reply_to").ok_or("no reply_to")?;

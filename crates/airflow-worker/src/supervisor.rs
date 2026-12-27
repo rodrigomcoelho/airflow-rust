@@ -217,6 +217,7 @@ impl WorkerRuntime {
         &self,
         workload: &Value,
         on_started: &mut dyn FnMut(u32),
+        revoked: &dyn Fn() -> bool,
     ) -> Result<i32, TaskRunError> {
         let ti = workload
             .get("ti")
@@ -340,6 +341,14 @@ impl WorkerRuntime {
             logged_exit: false,
         };
 
+        // The scheduler took the attempt back before it started (`revoke_task`).
+        if revoked() {
+            monitor.kill(SIGKILL, false, Duration::from_secs(5), Some(SIGKILL));
+            if monitor.exit_code.is_some() {
+                guard.disarm();
+            }
+            return Err(TaskRunError::ignore("the task was revoked".to_string()));
+        }
         let run_response = shared.api.request(
             Method::PATCH,
             &["task-instances", &shared.ti_id, "run"],

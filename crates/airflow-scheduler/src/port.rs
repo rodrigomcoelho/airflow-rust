@@ -868,21 +868,13 @@ pub(crate) struct FailureGuard<'a> {
     pub log_event: Option<(&'a str, &'a str)>,
 }
 
-/// `handle_failure` for one attempt this scheduler owns (`SJR:1690-1830`): in one locked
-/// transaction, archive the attempt and open the next try (`up_for_retry`, so `retry_delay`
-/// applies) or fail it, then queue the dag-processor callback and write the log row.
-/// `expected` is the state set the caller read, and `guard` the attempt identity an executor
-/// event read before it: a row that changed since is left alone.
-pub(crate) async fn handle_attempt_failure(
-    pool: &PgPool,
+/// The attempt and everything its callback request carries, locked for the caller's write.
+async fn lock_attempt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
-    expected: &[&str],
-    msg: &str,
     heartbeat_timeout: Option<f64>,
-    guard: Option<FailureGuard<'_>>,
-) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let row = sqlx::query(
+) -> Result<Option<sqlx::postgres::PgRow>, sqlx::Error> {
+    sqlx::query(
         r#"
         select ti.id::text as id, ti.task_id, ti.dag_id, ti.run_id, ti.try_number, ti.max_tries,
                ti.state as ti_state, ti.working_set,
@@ -899,7 +891,7 @@ pub(crate) async fn handle_attempt_failure(
                d.relative_fileloc, d.bundle_name,
                dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
                dr.start_date, dr.end_date, dr.clear_number, dr.run_type, dr.state,
-               dr.bundle_version, dr.conf, dr.triggering_user_name, dr.partition_key,
+               dr.bundle_version, dr.created_dag_version_id::text as created_version, dr.conf, dr.triggering_user_name, dr.partition_key,
                dr.partition_date, n.content as note
           from task_instance ti
           join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id
@@ -911,8 +903,111 @@ pub(crate) async fn handle_attempt_failure(
     )
     .bind(id)
     .bind(heartbeat_timeout.unwrap_or(0.0))
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+/// Queues the dag-processor `TaskCallbackRequest` of a row read by [`lock_attempt`].
+async fn queue_task_callback(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: &sqlx::postgres::PgRow,
+    msg: &str,
+    callback_type: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let dag_id: String = row.get("dag_id");
+    let run_id: String = row.get("run_id");
+    let context_from_server = json!({
+        "dag_run": run_json(row, &dag_id, &run_id),
+        "max_tries": row.get::<i32, _>("max_tries"),
+        "variables": [],
+        "connections": [],
+        "xcom_keys_to_clear": [],
+    });
+    let request = json!({
+        "filepath": row.get::<Option<String>, _>("relative_fileloc").unwrap_or_default(),
+        "bundle_name": row.get::<Option<String>, _>("bundle_name"),
+        "bundle_version": row.get::<Option<String>, _>("bundle_version"),
+        "version_data": Value::Null,
+        "msg": msg,
+        "ti": ti_json(row),
+        "task_callback_type": callback_type,
+        "context_from_server": context_from_server,
+        "type": "TaskCallbackRequest",
+    });
+    let data = json!({
+        "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
+        "__type": "dict",
+    });
+    sqlx::query(
+        r#"
+        insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
+        values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
+        "#,
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(sqlx::types::Json(data))
+    .bind(row.get::<Option<String>, _>("bundle_name"))
+    .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// `task.has_on_failure_callback` in the Dag of the run (`get_dag_for_run`). A Dag that cannot be
+/// read is logged and has no callback, as in the reference.
+async fn has_failure_callback(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: &sqlx::postgres::PgRow,
+) -> Result<bool, sqlx::Error> {
+    let dag_id: String = row.get("dag_id");
+    let created: Option<String> = row.get("created_version");
+    let version = match created.filter(|_| row.get::<Option<String>, _>("bundle_version").is_some())
+    {
+        Some(version) => Some(version),
+        None => latest_dag_version(&mut **tx, &dag_id)
+            .await?
+            .map(|(version, _)| version),
+    };
+    let Some(version) = version else {
+        return Ok(false);
+    };
+    let document = match dag_document(&mut **tx, &dag_id, &version).await {
+        Ok(document) => document,
+        Err(SchedulerError::Database(error)) => return Err(error),
+        Err(error) => {
+            eprintln!("airflow-scheduler: failure callback not run: {error}");
+            return Ok(false);
+        }
+    };
+    let task_id: String = row.get("task_id");
+    let task = document.as_ref().and_then(|document| {
+        document["dag"]["tasks"]
+            .as_array()?
+            .iter()
+            .find(|task| task["__var"]["task_id"] == task_id.as_str())
+    });
+    // A mapped operator keeps the flag in its `partial_kwargs`.
+    Ok(task.is_some_and(|task| {
+        let var = &task["__var"];
+        var["has_on_failure_callback"] == true
+            || var["partial_kwargs"]["has_on_failure_callback"] == true
+    }))
+}
+
+/// `handle_failure` for one attempt this scheduler owns (`SJR:1690-1830`): in one locked
+/// transaction, archive the attempt and open the next try (`up_for_retry`, so `retry_delay`
+/// applies) or fail it, then queue the dag-processor callback and write the log row.
+/// `expected` is the state set the caller read, and `guard` the attempt identity an executor
+/// event read before it: a row that changed since is left alone.
+pub(crate) async fn handle_attempt_failure(
+    pool: &PgPool,
+    id: &str,
+    expected: &[&str],
+    msg: &str,
+    heartbeat_timeout: Option<f64>,
+    guard: Option<FailureGuard<'_>>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = lock_attempt(&mut tx, id, heartbeat_timeout).await?;
     let Some(row) = row else {
         return Ok(false);
     };
@@ -978,41 +1073,7 @@ pub(crate) async fn handle_attempt_failure(
     } else {
         "failed"
     };
-    let dag_id: String = row.get("dag_id");
-    let run_id: String = row.get("run_id");
-    let context_from_server = json!({
-        "dag_run": run_json(&row, &dag_id, &run_id),
-        "max_tries": max_tries,
-        "variables": [],
-        "connections": [],
-        "xcom_keys_to_clear": [],
-    });
-    let request = json!({
-        "filepath": row.get::<Option<String>, _>("relative_fileloc").unwrap_or_default(),
-        "bundle_name": row.get::<Option<String>, _>("bundle_name"),
-        "bundle_version": row.get::<Option<String>, _>("bundle_version"),
-        "version_data": Value::Null,
-        "msg": msg,
-        "ti": ti_json(&row),
-        "task_callback_type": callback_type,
-        "context_from_server": context_from_server,
-        "type": "TaskCallbackRequest",
-    });
-    let data = json!({
-        "__var": {"req_class": "TaskCallbackRequest", "req_data": request.to_string()},
-        "__type": "dict",
-    });
-    sqlx::query(
-        r#"
-        insert into callback (id, type, fetch_method, data, bundle_name, priority_weight, created_at)
-        values ($1::uuid, 'dag_processor', 'dag_attribute', $2, $3, 1, now())
-        "#,
-    )
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(sqlx::types::Json(data))
-    .bind(row.get::<Option<String>, _>("bundle_name"))
-    .execute(&mut *tx)
-    .await?;
+    queue_task_callback(&mut tx, &row, msg, Some(callback_type)).await?;
     // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
     sqlx::query(
         r#"
@@ -2024,7 +2085,7 @@ impl Scheduler {
     async fn check_stuck_queued(&self) -> Result<usize, SchedulerError> {
         let rows = sqlx::query(
             r#"
-            select ti.id::text as id, ti.dag_id, ti.run_id, ti.task_id
+            select ti.id::text as id, ti.external_executor_id
             from task_instance ti
             where ti.state = 'queued' and ti.working_set
               and ti.queued_by_job_id = $1
@@ -2038,6 +2099,9 @@ impl Scheduler {
         let mut actions = 0;
         for row in &rows {
             let id: String = row.get("id");
+            if let Some(external_id) = row.get::<Option<String>, _>("external_executor_id") {
+                self.revoke_task(&external_id).await;
+            }
             self.requeue_or_fail_stuck(
                 &id,
                 &format!(
@@ -2055,8 +2119,20 @@ impl Scheduler {
         Ok(actions)
     }
 
-    /// One queued attempt that will not run: requeue it `stuck_retries` times, then fail it. The
-    /// same path serves a task whose workload could not be published.
+    /// `executor.revoke_task` (`SJR:3505`), before the attempt is requeued or failed. As in the
+    /// reference a broker error is logged and the handling goes on.
+    async fn revoke_task(&self, external_id: &str) {
+        if let Some(executor) = &self.local_executor {
+            executor.revoke(external_id);
+        } else if let Some(url) = self.config.redis_url.as_deref()
+            && let Err(err) = airflow_executor::revoke(url, external_id).await
+        {
+            eprintln!("airflow-scheduler: cannot revoke {external_id}: {err}");
+        }
+    }
+
+    /// One queued attempt that will not run: requeue it `stuck_retries` times, then fail it and
+    /// queue its `on_failure_callback` (`SJR:3525-3603`).
     async fn requeue_or_fail_stuck(
         &self,
         id: &str,
@@ -2087,6 +2163,8 @@ impl Scheduler {
                 .await?;
             }
         } else {
+            let mut tx = self.pool.begin().await?;
+            let attempt = lock_attempt(&mut tx, id, None).await?;
             let updated = sqlx::query(
                 r#"
                 update task_instance
@@ -2099,9 +2177,16 @@ impl Scheduler {
                 "#,
             )
             .bind(id)
-            .execute(self.pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
+            if updated == 1
+                && let Some(row) = attempt
+                && has_failure_callback(&mut tx, &row).await?
+            {
+                queue_task_callback(&mut tx, &row, failed_extra, None).await?;
+            }
+            tx.commit().await?;
             if updated == 1 {
                 insert_event_for(
                     self.pool,

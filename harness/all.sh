@@ -391,6 +391,11 @@ callbacks_ab() {
     sh harness/dagproc/callbacks.sh --rust > /tmp/suite-callbacks-rust.txt &&
     diff -q /tmp/suite-callbacks-original.txt /tmp/suite-callbacks-rust.txt
 }
+scheduler_stuck_queued_ab() {
+  sh harness/scheduler/stuck-queued.sh original > /tmp/suite-scheduler-stuck-queued-original.txt &&
+    sh harness/scheduler/stuck-queued.sh --rust > /tmp/suite-scheduler-stuck-queued-rust.txt &&
+    diff /tmp/suite-scheduler-stuck-queued-original.txt /tmp/suite-scheduler-stuck-queued-rust.txt
+}
 scheduler_task_callbacks_ab() {
   sh harness/scheduler/task-callbacks.sh original > /tmp/suite-scheduler-task-callbacks-original.txt &&
     sh harness/scheduler/task-callbacks.sh --rust > /tmp/suite-scheduler-task-callbacks-rust.txt &&
@@ -426,6 +431,7 @@ step "scheduler/callbacks" scheduler_callbacks_ab
 step "scheduler/backfills" scheduler_backfills_ab
 step "scheduler/deadlines" scheduler_deadlines_ab
 step "scheduler/task-callbacks" scheduler_task_callbacks_ab
+step "scheduler/stuck-queued" scheduler_stuck_queued_ab
 step "scheduler/mapped" scheduler_mapped_ab
 step "auth" cargo test --manifest-path crates/airflow-auth/Cargo.toml
 step "daghash" cargo test --manifest-path crates/airflow-daghash/Cargo.toml
