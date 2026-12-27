@@ -10,6 +10,8 @@
 use dioxus::document::Title;
 use dioxus::prelude::*;
 
+use crate::plugins::iframe::deep_link;
+use crate::plugins::props::PluginParams;
 use crate::shell::{ErrorPage, ExtraMenuItem, use_shell};
 
 const SECURITY_CSS: &str = concat!(
@@ -33,13 +35,14 @@ pub(super) fn security_target<'a>(
 /// The framed entry point: the deep link from the splat, or the menu item's href.
 ///
 /// The splat is the frame's full pathname, base path included (`useIframeSync`), so it is not
-/// prefixed again.
+/// prefixed again. It comes from the address bar, so it is re-encoded like a plugin deep link and
+/// falls back to `href` when a browser would read it as another host (`sameOriginPath`).
 pub(super) fn initial_src(rest: &[String], href: &str) -> String {
-    if rest.is_empty() {
-        href.to_string()
-    } else {
-        format!("/{}", rest.join("/"))
-    }
+    let params = PluginParams {
+        splat: rest.to_vec(),
+        ..Default::default()
+    };
+    deep_link(&params).unwrap_or_else(|| href.to_string())
 }
 
 #[component]
@@ -55,7 +58,7 @@ pub(crate) fn SecurityPage(page: String, rest: Vec<String>) -> Element {
 
     let items = shell.data.read().extra_menu_items.clone();
     let target = security_target(&items, &page).cloned();
-    let deep_link = (!rest.is_empty()).then(|| initial_src(&rest, ""));
+    let entry = Some(initial_src(&rest, "")).filter(|path| !path.is_empty());
 
     rsx! {
         Title { "{title}" }
@@ -64,7 +67,7 @@ pub(crate) fn SecurityPage(page: String, rest: Vec<String>) -> Element {
             SecurityFrame {
                 base_path: format!("/security/{page}"),
                 src: initial_src(&rest, &airflow_ui_api::with_base(&target.href)),
-                deep_link,
+                deep_link: entry,
                 title: target.text.clone(),
             }
         } else {
@@ -208,6 +211,22 @@ mod tests {
             ),
             "/auth/users/edit/2"
         );
+    }
+
+    #[test]
+    fn the_splat_never_leaves_the_origin() {
+        let href = "/auth/users/list/";
+        for rest in [
+            &["", "other.test"][..],
+            &["/other.test"],
+            &["\\other.test"],
+            &["\t", "other.test"],
+        ] {
+            let rest: Vec<String> = rest.iter().map(|segment| segment.to_string()).collect();
+            let src = initial_src(&rest, href);
+            let browser_reads = src.replace(['\t', '\r', '\n'], "").replace('\\', "/");
+            assert!(!browser_reads.starts_with("//"), "{rest:?} gave {src:?}");
+        }
     }
 
     #[test]
