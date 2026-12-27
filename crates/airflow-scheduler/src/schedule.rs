@@ -2684,6 +2684,7 @@ mod tests {
             effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
             local_executor: None,
+            callbacks: Default::default(),
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };
@@ -2864,6 +2865,7 @@ mod tests {
             effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
             local_executor: None,
+            callbacks: Default::default(),
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };

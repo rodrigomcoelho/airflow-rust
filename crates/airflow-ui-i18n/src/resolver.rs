@@ -291,6 +291,10 @@ impl I18n {
         depth: usize,
     ) -> String {
         let interpolated = crate::interpolate::render(text, args, &self.formatter);
+        // i18next `skipOnVariables`: a `$t(` brought in by a value turns nesting off.
+        if interpolated.matches("$t(").count() > text.matches("$t(").count() {
+            return interpolated;
+        }
         self.nest(&interpolated, namespace, args, depth)
     }
 
@@ -570,6 +574,12 @@ mod tests {
             t("en", "nested_ns", &TranslateArgs::new()),
             "See Other value"
         );
+    }
+
+    #[test]
+    fn does_not_nest_translations_from_variable_values() {
+        let args = TranslateArgs::new().var("name", "$t(plain)");
+        assert_eq!(t("en", "greeting", &args), "Hello $t(plain)");
     }
 
     #[test]
