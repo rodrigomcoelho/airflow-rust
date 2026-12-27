@@ -283,7 +283,7 @@ pub async fn task_instance_logs(
 ) -> Result<String, ApiError> {
     let (region_id, region_index) =
         resolved_scope(dag_id, run_id, task_id, map_index, region).await?;
-    airflow_dags::logs::read(
+    let answer = airflow_dags::logs::read(
         dag_id,
         run_id,
         task_id,
@@ -294,7 +294,6 @@ pub async fn task_instance_logs(
         "",
     )
     .await
-    .map(|answer| answer.body)
     .map_err(|(status, body)| {
         let message = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
@@ -305,6 +304,10 @@ pub async fn task_instance_logs(
             })
             .unwrap_or_else(|| body.clone());
         ApiError::Response { status, message }
+    })?;
+    answer.text().await.map_err(|err| ApiError::Response {
+        status: 500,
+        message: err.to_string(),
     })
 }
 
