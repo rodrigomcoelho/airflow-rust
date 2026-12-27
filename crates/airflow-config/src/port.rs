@@ -907,6 +907,29 @@ mod tests {
     }
 
     #[test]
+    fn values_and_delimiters_match_python_configparser() {
+        use super::parse_ini;
+        // Python 3.13 `ConfigParser()`, with the case-preserving `optionxform` of Airflow 3.4.1.
+        let v =
+            parse_ini("[s]\ncolon: a=b\nequals = c:d\nescaped = p%%40ss %%(asctime)s\nUpper = x\n");
+        let get = |key: &str| {
+            v.get(&("s".to_string(), key.to_string()))
+                .map(String::as_str)
+        };
+        assert_eq!(get("colon"), Some("a=b"));
+        assert_eq!(get("equals"), Some("c:d"));
+        assert_eq!(get("escaped"), Some("p%40ss %(asctime)s"));
+        assert_eq!(get("Upper"), Some("x"));
+        assert_eq!(get("upper"), None);
+    }
+
+    #[test]
+    fn defaults_are_interpolated() {
+        let value = super::get("logging", "simple_log_format").unwrap_or_default();
+        assert!(!value.contains("%%"), "{value}");
+    }
+
+    #[test]
     fn multiline_values_match_python_configparser() {
         use super::parse_ini;
         // Cases from Python 3.13 configparser.ConfigParser() (Airflow 3.4.1 default).
