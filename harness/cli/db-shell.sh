@@ -19,6 +19,8 @@ cat > "$HOST_TMP/bin/psql" <<'SH'
 #!/bin/sh
 printf 'psql host=%s port=%s user=%s password=%s database=%s\n' \
   "$PGHOST" "$PGPORT" "$PGUSER" "$PGPASSWORD" "$PGDATABASE"
+# 3.4.1 `execute_interactive` drops what it has not read when the child exits.
+sleep 1
 SH
 chmod 755 "$HOST_TMP/bin/psql"
 

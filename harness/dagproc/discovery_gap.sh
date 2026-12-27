@@ -175,7 +175,8 @@ with DAG(
 ):
     EmptyOperator(task_id="task")
 PY
-docker run --rm -v "$WORK/pyc_src:/src:rw" --entrypoint python3.13 "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
+# The image's own user cannot write into a directory of the host user on Linux.
+docker run --rm --user "$(id -u):0" -v "$WORK/pyc_src:/src:rw" --entrypoint python3.13 "${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.1}" -c \
   'import py_compile; [py_compile.compile(f"/src/{v}.py", cfile=f"/src/{v}.pyc", doraise=True) for v in ("v1", "v2")]' >/dev/null
 
 cat > "$WORK/build_fixture.py" <<'PY'
