@@ -118,6 +118,10 @@ with DAG(
     )
     def _callback_marker(name):
         def _callback(context):
+            # Tasks of the other scenarios succeed in the worker and run this too, possibly
+            # after the next run has cleared the markers.
+            if context["dag_run"].conf.get("scenario") != context["task"].scenario:
+                return
             directory = Path(
                 os.environ.get("TRIGGER_FIXTURE_DIR", "/opt/airflow/logs/trigger_fixture")
             )
