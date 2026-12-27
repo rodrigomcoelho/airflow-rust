@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use sqlx::postgres::PgRow;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{PgConnection, Postgres, Row, Transaction};
 
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, LOCAL_EXECUTOR_PATH, resolve_executor_name};
 use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, token};
@@ -340,8 +340,8 @@ async fn pool_capacity(
 /// (`executor.slots_occupied`, `base_executor.py:812-815`; `core.parallelism` is per scheduler,
 /// `SJR:388,1340-1352`). After a restart the instances of the old job count for it until the
 /// orphan adoption hands them over, like 3.4.1's executor that starts empty.
-async fn occupied_slots(
-    tx: &mut Transaction<'_, Postgres>,
+pub(crate) async fn occupied_slots(
+    conn: &mut PgConnection,
     job_id: i32,
 ) -> Result<i64, SchedulerError> {
     let occupied: i64 = sqlx::query_scalar(
@@ -349,7 +349,7 @@ async fn occupied_slots(
          where state in ('queued', 'running') and working_set and queued_by_job_id = $1",
     )
     .bind(job_id)
-    .fetch_one(&mut **tx)
+    .fetch_one(conn)
     .await?;
     Ok(occupied)
 }
@@ -597,7 +597,8 @@ impl Scheduler {
             return Ok(None);
         };
         let occupied = occupied_slots(tx, self.job_id).await?;
-        let free_slots = self.config.parallel_slots - occupied;
+        let free_slots =
+            self.config.parallel_slots - occupied - crate::deadlines::running(&self.callbacks);
         let max_tis = if self.config.max_tis_per_query == 0 {
             free_slots
         } else {
@@ -1183,6 +1184,7 @@ mod tests {
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
                 .expect("valid executor config"),
             local_executor: None,
+            callbacks: Default::default(),
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         }

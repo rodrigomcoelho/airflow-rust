@@ -474,6 +474,8 @@ pub struct Scheduler {
     executors: Vec<ExecutorName>,
     /// LocalExecutor supervisor process, when configured.
     local_executor: Option<crate::local_executor::LocalExecutorSupervisor>,
+    /// The executor callbacks this scheduler runs.
+    pub(crate) callbacks: crate::deadlines::RunningCallbacks,
     /// Pool warnings already printed, so a pool that can never run is reported when its line
     /// changes instead of once per pass.
     pub(crate) warned_pool_lines: std::sync::Mutex<HashSet<String>>,
@@ -1127,6 +1129,7 @@ impl Scheduler {
             run_failures: std::sync::Mutex::new(HashMap::new()),
             effective: std::sync::Mutex::new(HashMap::new()),
             local_executor: None,
+            callbacks: Default::default(),
             executors: Vec::new(),
             warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
             last_pool_warning: std::sync::Mutex::new(None),
@@ -1213,6 +1216,7 @@ impl Scheduler {
             effective: std::sync::Mutex::new(HashMap::new()),
             executors,
             local_executor,
+            callbacks: Default::default(),
             warned_pool_lines: std::sync::Mutex::new(HashSet::new()),
             last_pool_warning: std::sync::Mutex::new(None),
         };
@@ -1225,6 +1229,15 @@ impl Scheduler {
         if let Some(executor) = &self.local_executor {
             executor.end(self.pool, self.job_id).await;
         }
+        // As `LocalExecutor.end`: the running callbacks finish. A second signal drops this
+        // future, and the set with them.
+        let mut callbacks = std::mem::take(
+            &mut *self
+                .callbacks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        while callbacks.join_next().await.is_some() {}
         self.finish_job().await
     }
 
@@ -1234,6 +1247,19 @@ impl Scheduler {
             executor.kill();
         }
         self.finish_job().await
+    }
+
+    /// `parallelism` minus the slots tasks and callbacks already hold.
+    async fn enqueue_executor_callbacks(&self) -> Result<usize, SchedulerError> {
+        let mut conn = self.pool.acquire().await?;
+        let occupied = queueing::occupied_slots(&mut conn, self.job_id).await?;
+        drop(conn);
+        let free_slots =
+            self.config.parallel_slots - occupied - crate::deadlines::running(&self.callbacks);
+        Ok(
+            crate::deadlines::process_executor_callbacks(self.pool, &self.callbacks, free_slots)
+                .await?,
+        )
     }
 
     async fn finish_job(&self) -> Result<(), SchedulerError> {
@@ -1371,7 +1397,7 @@ impl Scheduler {
             }
         }
         actions += crate::deadlines::process(self.pool).await?;
-        actions += crate::deadlines::process_executor_callbacks(self.pool).await?;
+        actions += self.enqueue_executor_callbacks().await?;
         actions += self.mark_backfills_complete().await?;
         let (queued_tis, unsent) = self.queue_scheduled().await?;
         actions += queued_tis;
@@ -2911,6 +2937,7 @@ mod tests {
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
                 .expect("valid executor config"),
             local_executor: None,
+            callbacks: Default::default(),
             warned_pool_lines: Mutex::new(HashSet::new()),
             last_pool_warning: Mutex::new(None),
         };
