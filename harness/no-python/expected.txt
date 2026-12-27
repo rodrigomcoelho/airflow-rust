@@ -98,10 +98,7 @@ cli users import
 cli users remove-role
 cli users reset-password
 cli variables import
-http GET /docs
-http GET /openapi.json
 http GET /pluginsv2/x
-http GET /redoc
 http GET /security/users/list/
 http GET /ui/assets
 http GET /ui/assets/{asset_id}/partitions

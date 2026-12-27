@@ -14,7 +14,11 @@ export FALLBACK_LOG=/tmp/fab-manager-fallback.log
 OUT="$(mktemp -d)"
 rm -f "$FALLBACK_LOG"
 kill_own target/debug/run-original-stack
-trap 'kill_own target/debug/run-original-stack; rm -rf "$OUT"; sh scripts/db-reset.sh >/dev/null' EXIT
+docker rm -f reference-child >/dev/null 2>&1 || true
+trap 'kill_own target/debug/run-original-stack; docker rm -f reference-child >/dev/null 2>&1; rm -rf "$OUT"; sh scripts/db-reset.sh >/dev/null' EXIT
+# The original behind the front door is a second api-server started by it, as in the image, so it
+# gets the environment the front door gives its child.
+export RUST_ORIGINAL_COMMAND="sh harness/lib/reference-child.sh {port}"
 (PORT=18080 RUST_FALLBACK_LOG="$FALLBACK_LOG" sh scripts/run-rust-server.sh > /tmp/fab-manager-front.log 2>&1 &)
 for _ in $(seq 1 90); do
   code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
@@ -37,6 +41,15 @@ rows() {
             join ab_view_menu vm on vm.id = pv.view_menu_id order by 1, 2, 3"
   psql_q "select count(*) from ab_permission_view"
 }
+
+# The second api-server takes a while to answer behind its published port.
+for _ in $(seq 1 90); do
+  code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://localhost:18080/ui/config || true)
+  [ "$code" = "401" ] && break
+  sleep 2
+done
+[ "$code" = "401" ] || { echo "the original behind the front door did not answer" >&2; exit 1; }
+rm -f "$FALLBACK_LOG"
 
 run() {
   sh scripts/db-reset.sh >/dev/null
@@ -171,6 +184,9 @@ case("PATCH", roles + "/r2", {})
 case("PATCH", roles + "/r2", {"name": "r2"})
 case("PATCH", roles + "/r2?update_mask=zz", {"name": "r2"})
 case("PATCH", roles + "/r2?update_mask=name", {"name": "r2", "actions": []})
+# Other attributes of the reference's model are accepted and select nothing.
+case("PATCH", roles + "/r2?update_mask=json,model_fields_set,__class__,_iter", {"name": "other", "actions": []})
+case("PATCH", roles + "/r2?update_mask=model_nope", {"name": "r2"})
 case("PATCH", roles + "/r2?update_mask=actions", {"name": "other", "actions": [read_jobs, read_jobs]})
 case("PATCH", roles + "/r2", {"name": "r1", "actions": []})
 case("PATCH", roles + "/r2", {"name": "r4", "actions": [delete_jobs, read_dags]})
@@ -183,6 +199,39 @@ case("GET", users + "/bob")
 case("DELETE", users + "/n")
 case("DELETE", users + "/BOB")
 case("DELETE", users + "/bob")
+
+# A route the Python api-server serves, also behind the front door. It caches the users it has seen;
+# a change made through either server must reach it at once.
+def proxied(who):
+    print("hook_meta", who, send("GET", "/ui/connections/hook_meta", token=tokens[who])[0])
+
+case("POST", users, dict(bob, username="carol", email="carol@x.org", roles=[{"name": "Op"}]))
+tokens["carol"] = login("carol", "pw")
+proxied("carol")
+case("PATCH", users + "/carol", {"roles": [{"name": "Viewer"}]})
+proxied("carol")
+case("PATCH", users + "/carol", {"roles": [{"name": "Op"}]})
+proxied("carol")
+case("PATCH", users + "/carol", {"password": "changed"})
+proxied("carol")
+tokens["carol"] = login("carol", "changed")
+proxied("carol")
+case("DELETE", users + "/carol")
+proxied("carol")
+
+# A role's permissions: 3.4.1 keeps a cached user's for `[fab] cache_ttl` seconds, the front door
+# applies them at once.
+read = {"action": {"name": "can_read"}, "resource": {"name": "Connections"}}
+case("POST", roles, {"name": "conn", "actions": [read]})
+case("POST", users, dict(bob, username="dan", email="dan@x.org", roles=[{"name": "conn"}]))
+tokens["dan"] = login("dan", "pw")
+proxied("dan")
+case("PATCH", roles + "/conn", {"name": "conn", "actions": []})
+status = send("GET", "/ui/connections/hook_meta", token=tokens["dan"])[0]
+expected = 403 if BASE.endswith(":18080") else 200
+assert status == expected, ("after the role change", BASE, status)
+case("DELETE", users + "/dan")
+case("DELETE", roles + "/conn")
 
 for body in [{"username": "airflow", "password": "airflow"}, {"username": "airflow", "password": "x"},
              {}, {"username": 1, "password": "a"}, [1], b"abc", b"null", b"", b"{"]:
@@ -197,4 +246,10 @@ run http://localhost:18080 "$OUT/rust"
 diff "$OUT/original" "$OUT/rust" || { echo "different" >&2; exit 1; }
 echo "identical: $(grep -c -- '->' "$OUT/rust") requests"
 grep -q '^POST /fab/v1/users .*"username": "bob".* -> 200' "$OUT/rust"
-[ ! -s "$FALLBACK_LOG" ] || { echo "the front door reached the original:" >&2; cat "$FALLBACK_LOG" >&2; exit 1; }
+grep -q '^hook_meta carol 200' "$OUT/rust"
+grep -q '^hook_meta carol 403' "$OUT/rust"
+if grep -v '/ui/connections/hook_meta' "$FALLBACK_LOG" > "$OUT/fallbacks"; then
+  echo "the front door reached the original:" >&2
+  cat "$OUT/fallbacks" >&2
+  exit 1
+fi

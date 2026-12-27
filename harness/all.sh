@@ -166,6 +166,13 @@ cli_admin_ab() {
     sh harness/cli/admin.sh --rust > /tmp/suite-cli-admin-rust.txt &&
     diff -q /tmp/suite-cli-admin-original.txt /tmp/suite-cli-admin-rust.txt
 }
+cli_config_interpolation_ab() {
+  sh harness/cli/config-interpolation.sh original > /tmp/suite-cli-config-interpolation-original.txt &&
+    sh harness/cli/config-interpolation.sh --rust > /tmp/suite-cli-config-interpolation-rust.txt &&
+    diff /tmp/suite-cli-config-interpolation-original.txt /tmp/suite-cli-config-interpolation-rust.txt &&
+    # Both sides failing every read would compare equal too.
+    grep -qx '### interp ten0 exit=0' /tmp/suite-cli-config-interpolation-rust.txt
+}
 engine_args_ab() {
   sh harness/db/engine-args.sh original > /tmp/suite-engine-args-original.txt &&
     sh harness/db/engine-args.sh --rust > /tmp/suite-engine-args-rust.txt &&
@@ -463,6 +470,7 @@ step "api/extra-links" extra_links_ab
 step "api/backfills" backfills_ab
 step "api/backfills-create" backfills_create_ab
 step "api/plugins" plugins_ab
+step "api/docs-pages" bash harness/api/docs-pages.sh
 step "api/deadlines" deadlines_ab
 step "api/xcom" xcom_ab
 step "api/list-filters" list_filters_ab
@@ -483,6 +491,7 @@ step "api/users" users_ab
 step "cli/fallback" cli_fallback_ab
 step "cli/admin" cli_admin_ab
 step "cli/db-shell" cli_db_shell_ab
+step "cli/config-interpolation" cli_config_interpolation_ab
 step "db/engine-args" engine_args_ab
 step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh

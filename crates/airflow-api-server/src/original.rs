@@ -87,6 +87,9 @@ impl Original {
             .args(std::env::args_os().skip(1))
             .env("PORT", port.to_string())
             .env_remove(FALLBACK_LOG)
+            // FAB caches users in the api-server's memory and evicts them only on its own writes,
+            // which the native routes now make: without the cache, none is stale.
+            .env("AIRFLOW__FAB__CACHE_TTL", "0")
             .stdin(Stdio::null());
         if crate::proxy::proxy_headers() {
             // The child only talks to the front door over loopback. When uvicorn's

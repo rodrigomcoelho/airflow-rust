@@ -17,6 +17,10 @@ use super::airflow_fab::{detail, json as reply};
 use super::fab_login::{self, FabApiConfig};
 use crate::original::{self, Original};
 
+/// What a role's `update_mask` may name: `actions`, or any attribute of the reference's `RoleBody`
+/// (`hasattr`, on pydantic 2.14 and Python 3.13). Only `name` and the pairs select anything.
+const ROLE_MASK_NAMES: &str = "actions __abstractmethods__ __annotations__ __class__ __class_getitem__ __class_vars__ __copy__ __deepcopy__ __delattr__ __dict__ __dir__ __doc__ __eq__ __fields__ __fields_set__ __firstlineno__ __format__ __ge__ __get_pydantic_core_schema__ __get_pydantic_json_schema__ __getattr__ __getattribute__ __getstate__ __gt__ __hash__ __init__ __init_subclass__ __iter__ __le__ __lt__ __module__ __ne__ __new__ __pretty__ __private_attributes__ __pydantic_complete__ __pydantic_computed_fields__ __pydantic_core_schema__ __pydantic_custom_init__ __pydantic_decorators__ __pydantic_extra__ __pydantic_extra_info__ __pydantic_fields__ __pydantic_fields_set__ __pydantic_generic_metadata__ __pydantic_init_subclass__ __pydantic_on_complete__ __pydantic_parent_namespace__ __pydantic_post_init__ __pydantic_private__ __pydantic_root_model__ __pydantic_serializer__ __pydantic_setattr_handlers__ __pydantic_validator__ __reduce__ __reduce_ex__ __replace__ __repr__ __repr_args__ __repr_name__ __repr_recursion__ __repr_str__ __rich_repr__ __setattr__ __setstate__ __signature__ __sizeof__ __slots__ __static_attributes__ __str__ __subclasshook__ __weakref__ _abc_impl _calculate_keys _copy_and_set_values _get_value _iter _setattr_handler construct copy dict from_orm json model_computed_fields model_config model_construct model_copy model_dump model_dump_json model_extra model_fields model_fields_set model_json_schema model_parametrized_name model_post_init model_rebuild model_validate model_validate_json model_validate_strings name parse_file parse_obj parse_raw permissions schema schema_json update_forward_refs validate";
+
 pub async fn handle(original: Original, req: Request) -> Response {
     let Some(config) = fab_login::api_config().await else {
         return original::proxy(State(original), req).await;
@@ -510,7 +514,7 @@ impl Call<'_> {
             let selected = mask_fields(mask);
             if let Some(field) = selected
                 .iter()
-                .find(|field| !["name", "permissions", "actions"].contains(field))
+                .find(|field| !ROLE_MASK_NAMES.split(' ').any(|name| name == **field))
             {
                 let message = format!("'{field}' in update_mask is unknown");
                 return reply(StatusCode::BAD_REQUEST, detail(&message));
