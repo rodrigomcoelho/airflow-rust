@@ -167,6 +167,48 @@ HITL="$C/dagRuns/n3/taskInstances"
   hit admin PATCH "$C/dagRuns/n2/taskInstances" '{"actions":[{"action":"delete","entities":[{"task_id":"flaky","map_index":0}]}]}'
   rows 'bulk task instances'
 
+  # A loop group, on a Dag written straight to the database (serialized by 3.4.1, nothing parses
+  # it). "All map indexes" reads Dag x run x task over every such entity, so body.step of run r2,
+  # which does not exist, pulls the loop rows of r1 into the batch of `m`.
+  psql_q "insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type, partition_mapper_info,
+                           max_active_tasks, max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            select 'bulk_regions', true, false, bundle_name, '/opt/airflow/dags/bulk_regions.py',
+                   'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false from dag where dag_id = 'canary';
+          insert into dag_version (id, version_number, dag_id, bundle_name, created_at, last_updated)
+            select '00000000-0000-4000-8000-000000000001', 1, dag_id, bundle_name, now(), now()
+              from dag where dag_id = 'bulk_regions';
+          insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash, dag_version_id)
+            values ('00000000-0000-4000-8000-000000000002', 'bulk_regions',
+                    '$(cat crates/airflow-dags/tests/fixtures/bulk_regions.json)', now(), now(),
+                    '0123456789abcdef0123456789abcdef', '00000000-0000-4000-8000-000000000001');
+          insert into dag_run (dag_id, run_id, run_type, run_after, state, conf, created_at, updated_at)
+            values ('bulk_regions', 'r1', 'manual', now(), 'success', '{}', now(), now());
+          insert into dynamic_region (id, dag_id, run_id, node_id, family_root_id, path, resumes_from_index, slot_key, created_at)
+            values ('00000000-0000-4000-8000-0000000000b1', 'bulk_regions', 'r1', 'm',
+                    '00000000-0000-4000-8000-0000000000b1', ''::bytea, 0, '\\xb1', now()),
+                   ('00000000-0000-4000-8000-0000000000b2', 'bulk_regions', 'r1', 'body',
+                    '00000000-0000-4000-8000-0000000000b2', ''::bytea, 0, '\\xb2', now());
+          insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool, pool_slots, state,
+                                     working_set, region_id, region_index, dag_version_id, queue, priority_weight,
+                                     hostname, unixname, task_display_name, custom_operator_name)
+            select gen_random_uuid(), task, 'bulk_regions', 'r1', 1, 0, 'default_pool', 1, 'success', true,
+                   region::uuid, n, '00000000-0000-4000-8000-000000000001', 'default', 1, '', '', task, '@task'
+              from (values ('m', '00000000-0000-4000-8000-0000000000b1', 0),
+                           ('body.step', '00000000-0000-4000-8000-0000000000b2', 0),
+                           ('body.step', '00000000-0000-4000-8000-0000000000b2', 1)) t(task, region, n)" >/dev/null
+  LOOP=/api/v2/dags/bulk_regions/dagRuns/r1/taskInstances
+  for action in delete update; do
+    for entities in '"body.step"' '{"task_id":"body.step","map_index":-1}' '"m",{"task_id":"body.step","dag_run_id":"r2"}'; do
+      hit admin PATCH "$LOOP" "{\"actions\":[{\"action\":\"$action\",\"entities\":[$entities]}]}"
+    done
+  done
+  psql_q "select 'loop|' || task_id || '|' || region_index from task_instance where dag_id = 'bulk_regions' order by 1"
+  psql_q "delete from dag_run where dag_id = 'bulk_regions';
+          delete from dynamic_region where dag_id = 'bulk_regions';
+          delete from serialized_dag where dag_id = 'bulk_regions';
+          delete from dag_version where dag_id = 'bulk_regions';
+          delete from dag where dag_id = 'bulk_regions'" >/dev/null
+
   echo '# delete task instance'
   hit viewer DELETE "$TI/consume"
   hit writer DELETE "/api/v2/dags/$OTHER/dagRuns/n1/taskInstances/consume"

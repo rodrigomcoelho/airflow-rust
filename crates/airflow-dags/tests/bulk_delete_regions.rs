@@ -79,7 +79,26 @@ async fn bulk_delete_matches_mapped_rows_and_refuses_loop_rows() {
         assert_eq!(result.errors.len(), 1, "{entity}: {result:?}");
         assert_eq!(result.errors[0].status_code, Some(409), "{entity}");
     }
+    // "All map indexes" reads dag x run x task over every such entity: `body.step` of run r2
+    // makes the loop rows of r1 part of the batch, and nothing in it is deleted.
+    let result = delete(r#""m",{"task_id":"body.step","dag_run_id":"r2"}"#).await;
+    assert_eq!(count("m").await, 2, "{result:?}");
+    assert_eq!(result.errors.len(), 1, "{result:?}");
+    assert_eq!(result.errors[0].status_code, Some(409));
+
     let result = delete(r#"{"task_id":"m","map_index":1}"#).await;
     assert_eq!(result.success, ["bulk_regions.r1.m[1]"], "{result:?}");
     assert_eq!(count("m").await, 1);
+
+    let authorized = HashMap::from([(("bulk_regions".to_string(), "PUT".to_string()), true)]);
+    let body = br#"{"actions":[{"action":"update","entities":[{"task_id":"m","note":"n"},
+        {"task_id":"body.step","dag_run_id":"r2","note":"n"}]}]}"#;
+    let actions = parse_bulk_task_instances(body).expect("body");
+    let envelope =
+        execute_bulk_task_instances(&pool, "bulk_regions", "r1", &actions, None, &authorized)
+            .await
+            .expect("bulk");
+    let errors = envelope.update.expect("update").errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].status_code, Some(409), "{errors:?}");
 }

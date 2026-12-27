@@ -1806,8 +1806,73 @@ fn ti_identifiers(
 
 const SENTINEL_REGION: &str = "00000000-0000-0000-0000-000000000000";
 
-/// The indexes of the live rows the public `map_index` names (`None`: all rows of the task), as
-/// `_categorize_task_instances` reads them. The inner error is the 409 of `_reject_unscoped_loop_tasks`.
+/// `_reject_unscoped_loop_tasks`' 409 if a `(dag_id, task_id, version)` row is inside a loop group.
+async fn loop_refusal(
+    pool: &PgPool,
+    rows: BTreeSet<(&str, &str, Option<&str>)>,
+) -> Result<Option<BulkActionError>, ApiError> {
+    for (dag_id, task_id, version) in rows {
+        let dag = match version {
+            Some(id) => crate::dependencies::serialized_by_version(pool, id)
+                .await
+                .map_err(ApiError::Internal)?,
+            None => None,
+        };
+        // Without the Dag a loop cannot be ruled out, so nothing is written.
+        let Some(dag) = dag else {
+            return Err(ApiError::Internal(format!(
+                "Serialized Dag data for '{dag_id}' is unavailable"
+            )));
+        };
+        if crate::task_coordinates::in_loop(&dag, task_id) {
+            return Ok(Some(loop_error()));
+        }
+    }
+    Ok(None)
+}
+
+fn loop_error() -> BulkActionError {
+    BulkActionError::new("Select region coordinates for loop task instances", 409)
+}
+
+/// The "all map indexes" batch of the reference: live rows of every requested Dag x run x task,
+/// a wider set than the requested keys. One loop row there refuses all of them.
+async fn reject_loop_batch(
+    pool: &PgPool,
+    keys: &BTreeSet<TiKey>,
+) -> Result<Option<BulkActionError>, ApiError> {
+    let (mut dags, mut runs, mut tasks) = (Vec::new(), Vec::new(), Vec::new());
+    for key in keys {
+        if let TiKey::All(dag_id, run_id, task_id) = key {
+            dags.push(dag_id.as_str());
+            runs.push(run_id.as_str());
+            tasks.push(task_id.as_str());
+        }
+    }
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "select distinct ti.dag_id, ti.task_id, \
+             coalesce(ti.dag_version_id, dr.created_dag_version_id)::text \
+         from task_instance ti join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
+         where ti.dag_id = any($1) and ti.run_id = any($2) and ti.task_id = any($3) \
+           and ti.working_set and ti.region_id <> $4::uuid",
+    )
+    .bind(dags)
+    .bind(runs)
+    .bind(tasks)
+    .bind(SENTINEL_REGION)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| ApiError::Internal(error.to_string()))?;
+    let rows = rows
+        .iter()
+        .map(|(dag, task, version)| (dag.as_str(), task.as_str(), version.as_deref()))
+        .collect();
+    loop_refusal(pool, rows).await
+}
+
+/// The indexes of the live rows the public `map_index` names (`None`: all rows of the task, after
+/// `reject_loop_batch`), as `_categorize_task_instances` reads them. The inner error is the 409 for
+/// loop rows.
 async fn live_rows(
     pool: &PgPool,
     dag_id: &str,
@@ -1833,35 +1898,17 @@ async fn live_rows(
     .fetch_all(pool)
     .await
     .map_err(internal)?;
-    let refusal = || {
-        Ok(Err(BulkActionError::new(
-            "Select region coordinates for loop task instances",
-            409,
-        )))
-    };
-    if map_index.is_some() && rows.len() > 1 {
-        return refusal();
-    }
-    let versions: BTreeSet<&Option<String>> = rows
-        .iter()
-        .filter(|(_, regional, _)| *regional)
-        .map(|(_, _, version)| version)
-        .collect();
-    for version in versions {
-        let dag = match version {
-            Some(id) => crate::dependencies::serialized_by_version(pool, id)
-                .await
-                .map_err(ApiError::Internal)?,
-            None => None,
-        };
-        // Without the Dag a loop cannot be ruled out, so nothing is written.
-        let Some(dag) = dag else {
-            return Err(ApiError::Internal(format!(
-                "Serialized Dag data for '{dag_id}' is unavailable"
-            )));
-        };
-        if crate::task_coordinates::in_loop(&dag, task_id) {
-            return refusal();
+    if map_index.is_some() {
+        if rows.len() > 1 {
+            return Ok(Err(loop_error()));
+        }
+        let regional = rows
+            .iter()
+            .filter(|(_, regional, _)| *regional)
+            .map(|(_, _, version)| (dag_id, task_id, version.as_deref()))
+            .collect();
+        if let Some(error) = loop_refusal(pool, regional).await? {
+            return Ok(Err(error));
         }
     }
     Ok(Ok(rows.into_iter().map(|(index, ..)| index).collect()))
@@ -2064,12 +2111,15 @@ pub async fn execute_bulk_task_instances(
             }
             // All map indexes.
             if !all_keys.is_empty() {
+                if let Some(error) = reject_loop_batch(pool, &all_keys).await? {
+                    action.action.result_mut(&mut envelope).errors.push(error);
+                    continue;
+                }
                 let mut failures = Vec::new();
                 for key in &all_keys {
                     let TiKey::All(dag_id, run_id, task_id) = key else {
                         continue;
                     };
-                    // A loop row is left to the patch, which refuses regions.
                     let rows = match live_rows(pool, dag_id, run_id, task_id, None).await? {
                         Ok(rows) => rows,
                         Err(error) => {
@@ -2211,6 +2261,10 @@ pub async fn execute_bulk_task_instances(
             }
             // Delete all map indexes.
             if !all_keys.is_empty() {
+                if let Some(error) = reject_loop_batch(pool, &all_keys).await? {
+                    action.action.result_mut(&mut envelope).errors.push(error);
+                    continue;
+                }
                 for key in &all_keys {
                     let TiKey::All(dag_id, run_id, task_id) = key else {
                         continue;
