@@ -8,6 +8,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -63,7 +64,6 @@ fi
 
 BASE=http://localhost:8080
 if [ "$MODE" = "--rust" ]; then
-  $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
   kill_own target/debug/run-original-stack
   PORT=18080 sh scripts/run-rust-server.sh > "$WORK/front.log" 2>&1 &
   FRONT=$!
@@ -74,6 +74,8 @@ if [ "$MODE" = "--rust" ]; then
   done
   [ "$code" = "200" ] || { echo "the front door did not become healthy" >&2; tail -30 "$WORK/front.log" >&2; exit 1; }
   BASE=http://localhost:18080
+  $COMPOSE stop airflow-scheduler >/dev/null
+  assert_stopped airflow-scheduler
   sh scripts/run-rust-scheduler.sh --num-runs 120 > "$WORK/scheduler.log" 2>&1 &
   SCHED=$!
 fi
@@ -108,6 +110,7 @@ echo "created|$(P "select string_agg(distinct task_id, ',' order by task_id) fro
 
 # Freeze the database: the clear below is the only writer from here on.
 if [ "$MODE" = "--rust" ]; then
+  assert_stopped airflow-scheduler
   kill "$SCHED" 2>/dev/null || true
   wait "$SCHED" 2>/dev/null || true
   SCHED=""
@@ -153,3 +156,4 @@ P "
     from task_instance
    where dag_id = '$PROBE' and run_id = '$RUN'
    order by task_id, try_number, id"
+assert_native

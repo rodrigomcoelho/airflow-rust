@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 
 pub mod api_error;
+pub mod batch;
 pub mod bulk;
 pub mod calendar_planned;
 pub mod clear;
@@ -45,6 +46,7 @@ pub mod task_settings;
 pub mod task_state_store;
 pub mod tasks;
 pub mod ti_mutation;
+pub mod timetable_child;
 pub mod verify_integrity;
 pub mod xcom_write;
 pub mod xcoms;

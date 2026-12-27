@@ -173,6 +173,11 @@ cli_config_interpolation_ab() {
     # Both sides failing every read would compare equal too.
     grep -qx '### interp ten0 exit=0' /tmp/suite-cli-config-interpolation-rust.txt
 }
+engine_args_ab() {
+  sh harness/db/engine-args.sh original > /tmp/suite-engine-args-original.txt &&
+    sh harness/db/engine-args.sh --rust > /tmp/suite-engine-args-rust.txt &&
+    diff /tmp/suite-engine-args-original.txt /tmp/suite-engine-args-rust.txt
+}
 cli_db_shell_ab() {
   sh harness/cli/db-shell.sh original > /tmp/suite-cli-db-shell-original.txt &&
     sh harness/cli/db-shell.sh --rust > /tmp/suite-cli-db-shell-rust.txt &&
@@ -468,6 +473,7 @@ step "api/plugins" plugins_ab
 step "api/deadlines" deadlines_ab
 step "api/xcom" xcom_ab
 step "api/list-filters" list_filters_ab
+step "api/batch-lists" bash harness/api/batch-lists.sh
 step "api/run-delete" run_delete_ab
 step "api/mapped-creation" mapped_creation_ab
 step "api/mutation-hook" mutation_hook_ab
@@ -483,6 +489,7 @@ step "cli/fallback" cli_fallback_ab
 step "cli/admin" cli_admin_ab
 step "cli/db-shell" cli_db_shell_ab
 step "cli/config-interpolation" cli_config_interpolation_ab
+step "db/engine-args" engine_args_ab
 step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab
@@ -502,6 +509,7 @@ step "api/compressed-dags" compressed_dags_ab
 step "api/compressed-dags-scale" sh harness/api/compressed-dags.sh --scale
 step "worker/redis-tls" sh harness/worker/redis-tls.sh
 step "worker/pidbox" sh harness/worker/pidbox.sh
+step "worker/preimport" sh harness/worker/preimport.sh
 step "worker/canary" worker_canary
 step "worker/local" sh harness/worker/local.sh
 step "worker/concurrency" sh harness/worker/concurrency.sh
@@ -531,6 +539,7 @@ step "scheduler/asset-runs" sh harness/scheduler/asset-runs.sh
 step "triggerer/deadline-callback" sh scripts/deadline_trigger_probe.sh
 step "scheduler/executor-callback" sh scripts/executor_trigger_probe.sh
 step "canary/all-native" all_native
+step "no-python/inventory" bash harness/no-python/run.sh
 step "schema-parity" bash scripts/check-schema-parity.sh
 if [ "$WITH_REPLAY" = "1" ]; then
   step "http-replay" http_replay

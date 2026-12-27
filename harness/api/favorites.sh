@@ -3,6 +3,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -47,3 +48,4 @@ detail() {
   post /api/v2/dags/canary/unfavorite
 } > /tmp/favorites-out.txt
 cat /tmp/favorites-out.txt
+assert_native

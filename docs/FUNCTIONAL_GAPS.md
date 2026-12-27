@@ -20,6 +20,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | EX-27 | A custom `PartitionMapper` class, or a `strftime`/`strptime` directive the port lacks, records the asset event but does not queue that consumer | missing |
 | EX-28 | `deferred` without `classpath` answers 400, the reference 422 | cosmetic |
 | EX-29 | Loop and nested regions in XCom reads, and regional restarting attempts, answer 501 | missing |
+| EX-30 | A manual run with a `logical_date` for a Dag with a plugin timetable answers 501 when `RUST_API_BACKFILL_CHILD` is not set (the shipped compose sets it) | missing |
 
 ## Worker and executors (`crates/airflow-worker`, `airflow-executor`)
 
@@ -36,6 +37,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | WK-14 | The worker starts no log server (`worker_log_server_port`) | missing |
 | WK-16 | `[workers] state_store_backend`, `missing_dag_retries` and `missing_dag_retry_delay` are not read by Rust | ignored |
 | WK-20 | Executor callbacks run on the scheduler host, not on workers | wrong |
+| WK-21 | The warm worker process imports Airflow's Dag parsing modules before plugins load: a plugin that changes the environment or patches a module at load time does not affect what those imports already read | wrong |
 
 ## Triggerer (`crates/airflow-triggerer`)
 
@@ -83,14 +85,18 @@ Commands and flag shapes that are not native start the Python CLI
 | TLS-05 | With `prefer` and an unverifiable certificate the connection stays encrypted | cosmetic |
 
 The shared pool reads `[database] sql_alchemy_pool_enabled`, `sql_alchemy_pool_size`,
-`sql_alchemy_max_overflow`, `sql_alchemy_pool_recycle` and `sql_alchemy_pool_pre_ping`.
+`sql_alchemy_max_overflow`, `sql_alchemy_pool_recycle` and `sql_alchemy_pool_pre_ping`. From
+`sql_alchemy_engine_args` it applies `pool_timeout`.
 
 | ID | Difference from 3.4.1 | Severity |
 |---|---|---|
 | POOL-01 | Connections above `sql_alchemy_pool_size` are closed after 10 idle minutes, not as soon as they are returned | cosmetic |
 | POOL-02 | "No limit" (`sql_alchemy_pool_size = 0`, `sql_alchemy_max_overflow = -1`, pooling disabled) means 1000 connections per process | cosmetic |
-| POOL-03 | `sql_alchemy_engine_args` is not read | ignored |
-| POOL-04 | An invalid pool value does not stop the process: every database access fails and logs it | wrong |
+| POOL-03 | `sql_alchemy_engine_args`: `pool_use_lifo`, `client_encoding`, `isolation_level: AUTOCOMMIT` and `execution_options` other than `isolation_level` are accepted, logged and not applied (the sqlx idle queue is FIFO; the Rust code needs UTF-8 and real transactions) | ignored |
+| POOL-07 | `sql_alchemy_engine_args` keys that only act inside Python (`insertmanyvalues_page_size`, `use_insertmanyvalues`, `executemany_mode`, `executemany_batch_page_size`, `json_serializer`, `json_deserializer`, `paramstyle`, `plugins`, `query_cache_size`, `hide_parameters`, `echo_pool`, `logging_name` and the other dialect options) are logged and not applied, and their values are not checked; `pool_reset_on_return` changes nothing because every transaction is ended by the code that opened it | cosmetic |
+| POOL-08 | `echo` prints the statements of the shared pool to stderr in the sqlx format, without parameters or BEGIN/COMMIT; Airflow prints to stdout | cosmetic |
+| POOL-06 | `pool_timeout` also covers opening a connection and is at least 1 s; `sql_alchemy_engine_args` applies to the Execution API too (3.4.1 gives its async engine none) | cosmetic |
+| POOL-04 | An invalid pool value stops the process at its first database access, not at import time | cosmetic |
 
 ## Configuration options Rust does not read
 

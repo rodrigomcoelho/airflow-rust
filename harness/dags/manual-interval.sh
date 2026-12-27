@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -54,4 +55,7 @@ check() {
 check example_bash_operator 2026-11-19T13:37:00Z
 check tutorial 2026-11-19T13:37:00Z
 check canary 2026-11-19T13:37:00Z
+# A plugin timetable: only its own Python code can infer the interval.
+check example_workday_timetable 2026-11-19T13:37:00Z
 echo "MANUAL INTERVAL MATCHES"
+assert_native

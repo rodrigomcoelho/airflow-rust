@@ -49,6 +49,15 @@ pub(super) fn router() -> Router<Original> {
                 .patch(route_bulk_dag_runs)
                 .fallback(original::proxy),
         )
+        // The static segment wins over `{dag_run_id}`, so a run called `list` keeps its methods.
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/list",
+            post(route_dag_runs_batch)
+                .get(route_17)
+                .patch(route_18)
+                .delete(route_65)
+                .fallback(original::proxy),
+        )
         .route("/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}", get(route_17).patch(route_18).delete(route_65).fallback(original::proxy))
         .route(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/wait",
@@ -112,6 +121,14 @@ pub(super) fn router() -> Router<Original> {
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
             get(route_9)
                 .patch(route_bulk_task_instances)
+                .fallback(original::proxy),
+        )
+        .route(
+            "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/list",
+            post(route_task_instances_batch)
+                .get(route_10)
+                .patch(route_13)
+                .delete(route_delete_ti)
                 .fallback(original::proxy),
         )
         .route(
@@ -1198,4 +1215,25 @@ async fn route_110(State(original): State<Original>, req: Request) -> Response {
         req,
     )
     .await
+}
+
+async fn route_dag_runs_batch(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let route = "POST /api/v2/dags/{dag_id}/dagRuns/list";
+    let params = path_params("/api/v2/dags/{dag_id}/dagRuns/list", req.uri().path());
+    airflow_dags::handle_batch(route, params, req).await
+}
+
+async fn route_task_instances_batch(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_DAGS") {
+        return original::proxy(State(original), req).await;
+    }
+    let route = "POST /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/list";
+    let params = path_params(
+        "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/list",
+        req.uri().path(),
+    );
+    airflow_dags::handle_batch(route, params, req).await
 }

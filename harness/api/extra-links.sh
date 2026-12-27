@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -85,3 +86,4 @@ RUN='/api/v2/dags/extra_links_probe/dagRuns/links_1/taskInstances'
   call bad-try "$RUN/linked/links?try_number=x"
 } > /tmp/extra-links-out.txt
 cat /tmp/extra-links-out.txt
+assert_native

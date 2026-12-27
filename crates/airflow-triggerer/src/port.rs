@@ -1535,7 +1535,7 @@ async fn handle_runner_line(
             if let Some(run) = state.lock().await.runs.get_mut(&id) {
                 run.events += 1;
             }
-            match payload {
+            let saved = match payload {
                 event::EventPayload::TaskEnd {
                     state: task_state,
                     xcoms,
@@ -1545,6 +1545,9 @@ async fn handle_runner_line(
                     dispatch_event(pool, id, &payload, legacy.as_ref(), legacy_error.as_deref())
                         .await
                 }
+            };
+            if !saved {
+                kill_runner(state).await;
             }
         }
         event::RunnerFrame::Callback { id, result } => {
@@ -1594,7 +1597,9 @@ async fn handle_runner_line(
                 // a second time.
                 run.failed = true;
             }
-            event_error(pool, id, &reason, &error).await;
+            if !event_error(pool, id, &reason, &error).await {
+                kill_runner(state).await;
+            }
         }
         event::RunnerFrame::Finished { id } => {
             // 3.4.1 uploads and closes the trigger log before it submits the event that
@@ -1636,6 +1641,19 @@ async fn handle_runner_line(
                 submit_failure(pool, job_id, id, None).await;
             }
         }
+    }
+}
+
+/// An event could not be saved. The reference's triggerer dies there, so every trigger runs
+/// again and repeats its events; killing the runner does the same through the exit handler. A
+/// watcher never finishes by itself and would otherwise never repeat the lost one.
+async fn kill_runner(state: &Arc<Mutex<State>>) {
+    if let Some(runner) = state.lock().await.runner.as_mut()
+        && !runner.planned
+        && let Some(kill) = runner.kill.take()
+    {
+        eprintln!("airflow-triggerer: restarting the runner to repeat the lost event");
+        let _ = kill.send(());
     }
 }
 
@@ -2004,11 +2022,11 @@ async fn fail_unresumable(
 }
 
 /// The runner could not encode an event: fail its task through `__fail__` with its reason.
-async fn event_error(pool: &PgPool, trigger_id: i32, reason: &str, error: &str) {
+async fn event_error(pool: &PgPool, trigger_id: i32, reason: &str, error: &str) -> bool {
     retry_operation("the event error", trigger_id, || async {
         event_error_once(pool, trigger_id, reason, error).await
     })
-    .await;
+    .await
 }
 
 async fn event_error_once(
@@ -2078,12 +2096,10 @@ async fn fail_with(
 
 const MAX_EVENT_ATTEMPTS: u32 = 3;
 
-/// Run one database operation for a trigger, retrying a bounded number of times, and report the
-/// outcome. When every attempt fails the trigger row stays assigned to this triggerer and the
-/// run is not marked done here: the runner reports the trigger finished, the assignment loop sees
-/// the row again and creates the trigger anew, so the event is retried by re-running the trigger
-/// rather than leaving the task deferred forever. Nothing is committed on a failed attempt.
-async fn retry_operation<E, F, Fut>(what: &str, trigger_id: i32, mut operation: F)
+/// Run one database operation for a trigger, retrying a bounded number of times. `false` when
+/// every attempt failed: nothing is committed by a failed attempt, and the caller restarts the
+/// runner so that the event happens again.
+async fn retry_operation<E, F, Fut>(what: &str, trigger_id: i32, mut operation: F) -> bool
 where
     E: std::fmt::Display,
     F: FnMut() -> Fut,
@@ -2091,7 +2107,7 @@ where
 {
     for attempt in 1..=MAX_EVENT_ATTEMPTS {
         match operation().await {
-            Ok(()) => return,
+            Ok(()) => return true,
             Err(err) if attempt < MAX_EVENT_ATTEMPTS => {
                 eprintln!(
                     "airflow-triggerer: {what} for trigger {trigger_id} failed, retrying: {err}"
@@ -2103,15 +2119,14 @@ where
             }
         }
     }
+    false
 }
 
 /// `Trigger.submit_event` (`models/trigger.py:303-350`) for a normal event: resume every
 /// deferred TI with the payload in `next_kwargs["event"]` and, for a trigger that watches
 /// assets, register one asset event per watched asset. A task trigger keeps one transaction
 /// per task instance; a watcher event is one transaction (the reference's single session), so a
-/// failed asset registration rolls the resumes back and the whole event is retried. After the
-/// last retry the event is dropped for this run, but the trigger row stays assigned and is
-/// started again, which re-yields it. A stored `next_kwargs` that cannot be decoded or
+/// failed asset registration rolls the resumes back and the whole event is retried. A stored `next_kwargs` that cannot be decoded or
 /// re-encoded fails that task through `__fail__` instead of being left deferred.
 async fn dispatch_event(
     pool: &PgPool,
@@ -2119,11 +2134,11 @@ async fn dispatch_event(
     payload: &Value,
     legacy: Option<&Value>,
     legacy_error: Option<&str>,
-) {
+) -> bool {
     retry_operation("the event", trigger_id, || async {
         dispatch_event_once(pool, trigger_id, payload, legacy, legacy_error).await
     })
-    .await;
+    .await
 }
 
 async fn dispatch_event_once(
@@ -2477,11 +2492,11 @@ async fn finish_task(
     task_state: &str,
     xcoms: &Value,
     xcoms_error: Option<&str>,
-) {
+) -> bool {
     retry_operation("the task end", trigger_id, || async {
         finish_task_once(pool, trigger_id, task_state, xcoms, xcoms_error).await
     })
-    .await;
+    .await
 }
 
 async fn finish_task_once(
@@ -3705,6 +3720,55 @@ mod tests {
         assert!(state.runs.is_empty());
         assert!(!state.suppressed.contains(&7));
         assert!(state.finished.finished_after(7, 0));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_TRIGGERER_DSN"]
+    async fn an_event_that_cannot_be_saved_restarts_the_runner() {
+        let dsn = std::env::var("AIRFLOW_TRIGGERER_DSN").expect("AIRFLOW_TRIGGERER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&dsn).await;
+        let pool = scratch.pool();
+        sqlx::raw_sql(
+            r#"
+            insert into asset (id, name, uri, "group", extra, created_at, updated_at)
+                 values (1, 'a', 's3://a', 'asset', '{}', now(), now());
+            insert into trigger (id, classpath, kwargs, created_date) values (1, 't.T', '{}', now());
+            insert into asset_watcher (asset_id, trigger_id, name) values (1, 1, 'w');
+            create function refuse() returns trigger language plpgsql as
+                $$ begin raise exception 'refused'; end $$;
+            create trigger refuse before insert on asset_event
+                for each row execute function refuse();
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        let (kill, mut killed) = oneshot::channel();
+        let state = Arc::new(Mutex::new(State {
+            runner: Some(RunnerHandle {
+                outbox: mpsc::unbounded_channel().0,
+                log_task: tokio::spawn(async {}),
+                kill: Some(kill),
+                last_message: Instant::now(),
+                handled: 0,
+                planned: false,
+                planned_at: None,
+            }),
+            runs: HashMap::new(),
+            suppressed: HashSet::new(),
+            finished: FinishedSince::default(),
+            last_heartbeat: None,
+        }));
+        // A watcher never finishes, so nothing else would run it again and repeat the event.
+        handle_runner_line(
+            pool,
+            1,
+            &state,
+            &TriggerLogs::start(),
+            r#"{"type":"event","id":1,"mro":[],"payload":1}"#,
+        )
+        .await;
+        assert!(killed.try_recv().is_ok(), "the event is lost");
     }
 
     #[tokio::test]

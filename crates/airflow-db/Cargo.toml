@@ -19,6 +19,7 @@ test-support = []
 airflow-config = { workspace = true }
 airflow-daghash = { workspace = true }
 flate2 = { workspace = true }
+log = "0.4"
 tokio = { workspace = true, features = ["sync", "rt", "time"] }
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "chrono", "json"] }
 chrono = { workspace = true }
