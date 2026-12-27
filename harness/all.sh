@@ -463,6 +463,7 @@ step "api/extra-links" extra_links_ab
 step "api/backfills" backfills_ab
 step "api/backfills-create" backfills_create_ab
 step "api/plugins" plugins_ab
+step "api/docs-pages" bash harness/api/docs-pages.sh
 step "api/deadlines" deadlines_ab
 step "api/xcom" xcom_ab
 step "api/list-filters" list_filters_ab
