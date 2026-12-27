@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -628,3 +629,4 @@ PY
     '' 3 asset_events 3 'f6_evt_canary|f6_evt_hidden|f6_evt_shared_hidden'
 } >> "$F6_OUT"
 cat "$F6_OUT"
+assert_native

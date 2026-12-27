@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -89,3 +90,4 @@ B="/api/v2/assets/$ASSET/state-store"
   call GET '/api/v2/assets/x/state-store'
 } > /tmp/asset-state-store-out.txt
 cat /tmp/asset-state-store-out.txt
+assert_native

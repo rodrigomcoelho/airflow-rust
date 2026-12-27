@@ -6,6 +6,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -124,3 +125,4 @@ stream() {
   psql_q "select count(*) from log where event like '%wait%'"
 } > /tmp/wait-out.txt
 cat /tmp/wait-out.txt
+assert_native

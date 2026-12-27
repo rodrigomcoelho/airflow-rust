@@ -3,6 +3,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -76,3 +77,4 @@ hit() {
   hit viewer '/api/v2/importErrors?filename_pattern=can' "$VIEWER"
 } > /tmp/ops-reads-out.txt
 cat /tmp/ops-reads-out.txt
+assert_native

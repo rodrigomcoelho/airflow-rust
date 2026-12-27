@@ -20,6 +20,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -113,7 +114,7 @@ P "update dag set is_paused = false where dag_id in $DAGS" >/dev/null
 # restart a scheduler stopped before it.
 if [ "$MODE" = "--rust" ]; then
   kill_own target/debug/run-original-stack
-  (PORT=18080 RUST_FALLBACK_LOG=/tmp/mapped-sched-fallback.log sh scripts/run-rust-server.sh \
+  (PORT=18080 sh scripts/run-rust-server.sh \
     > /tmp/mapped-sched-front.log 2>&1 &)
   for _ in $(seq 1 150); do
     code=$(curl -s -o /dev/null -m 1 -w '%{http_code}' http://localhost:18080/api/v2/version || true)
@@ -318,3 +319,4 @@ dump "$RUNTIME_DAG" "$RUNTIME_RUN"
 for probe in "${INDEX_PROBES[@]}"; do
   dump "${probe%%:*}" "${probe##*:}"
 done
+assert_native

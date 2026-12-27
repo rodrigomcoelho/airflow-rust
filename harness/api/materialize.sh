@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -74,3 +75,4 @@ BODY2='{"dag_run_id":"mat_2","logical_date":"2026-11-20T00:00:00Z","run_after":"
 sed -e "s|/assets/$ASSET/|/assets/<asset>/|g" \
     -e "s/\"asset_id\": $ASSET/\"asset_id\": <asset>/g" /tmp/materialize-out.txt
 printf 'asset=%s dag=%s multi=%s\n' '<asset>' "$DAG" "${MULTI:-none}"
+assert_native

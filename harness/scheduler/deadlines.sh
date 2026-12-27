@@ -5,6 +5,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -45,7 +46,8 @@ if [ "$MODE" = "--rust" ]; then
   done
   [ "$code" = "200" ] || { echo "the front door did not become healthy" >&2; exit 1; }
   BASE="http://localhost:18080"
-  $COMPOSE stop airflow-scheduler >/dev/null
+  $COMPOSE stop airflow-scheduler airflow-triggerer >/dev/null
+  assert_stopped airflow-scheduler airflow-triggerer
   pkill -f "airflow-scheduler" 2>/dev/null || true
   (sh scripts/run-rust-scheduler.sh > /tmp/deadlines-scheduler.log 2>&1 &)
   sleep 3
@@ -73,6 +75,7 @@ create() {
     sleep 2
   done
   $COMPOSE stop airflow-triggerer >/dev/null 2>&1 || true
+  [ "$MODE" != "--rust" ] || assert_stopped airflow-scheduler airflow-triggerer
   pkill -f "airflow-scheduler" 2>/dev/null || true
   $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
 
@@ -131,3 +134,4 @@ print("deadline=" + str(deadline.get("id") is not None) + "/" + json.dumps(scrub
 PY
 } > /tmp/deadlines-scheduler-out.txt
 cat /tmp/deadlines-scheduler-out.txt
+assert_native

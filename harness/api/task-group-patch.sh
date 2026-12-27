@@ -4,6 +4,7 @@
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
+. harness/lib/reference.sh
 . harness/lib/host-env.sh
 . harness/lib/own-processes.sh
 
@@ -120,3 +121,4 @@ BASE_PATH="/api/v2/dags/task_group_probe/dagRuns/group_1/taskGroupInstances"
           from log where event = 'patch_task_group_instances' order by id"
 } > /tmp/group-out.txt
 cat /tmp/group-out.txt
+assert_native
