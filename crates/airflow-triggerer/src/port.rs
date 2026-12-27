@@ -1431,13 +1431,15 @@ fn spawn_reader(
         let mut lines = BufReader::new(stdout).lines();
         let mut stderr_task = tokio::spawn(async move {
             let mut stderr = BufReader::new(stderr);
-            let mut line = String::new();
+            let mut bytes = Vec::new();
             let mut tail = String::new();
             loop {
-                line.clear();
-                match stderr.read_line(&mut line).await {
+                bytes.clear();
+                match stderr.read_until(b'\n', &mut bytes).await {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
+                        // Trigger code writes here too: stopping at a stray byte breaks its pipe.
+                        let line = String::from_utf8_lossy(&bytes);
                         eprint!("{line}");
                         if tail.len() < 16 * 1024 {
                             tail.push_str(&line);
@@ -2689,6 +2691,33 @@ async fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_byte_that_is_not_utf8_does_not_end_the_runner_stderr() {
+        let mut child = tokio::process::Command::new("sh")
+            .args([
+                "-c",
+                r"printf 'caf\351\n' >&2; sleep 1; echo after >&2 || exit 4; exit 3",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh");
+        let stdout = child.stdout.take().expect("stdout");
+        let stderr = child.stderr.take().expect("stderr");
+        let (_kill, kill_rx) = oneshot::channel();
+        let (sender, mut events) = mpsc::unbounded_channel();
+        spawn_reader(child, stdout, stderr, kill_rx, sender);
+        let Some(RunnerEvent::Exit { status, stderr }) = events.recv().await else {
+            panic!("the runner prints nothing on stdout");
+        };
+        assert_eq!(
+            status,
+            Some(3),
+            "the second write must not hit a closed pipe"
+        );
+        assert_eq!(stderr, "caf\u{fffd}\nafter\n");
+    }
 
     const KEY: &str = "LZaaFd1p1G6jnPLo8wcHUL83XNEd278L8gg_F-wo0p4=";
     const OTHER: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
