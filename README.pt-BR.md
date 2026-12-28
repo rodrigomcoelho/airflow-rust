@@ -6,31 +6,95 @@ O Apache Airflow 3.4.1 reescrito em Rust.
 
 O repositório implementa o stack definido pelo compose quickstart do Apache Airflow 3.4.1:
 api-server (API v2, UI e `/execution/`), CLI, schema do PostgreSQL, autenticação, scheduler,
-dag-processor, worker e triggerer. Todo serviço de longa duração é um binário Rust. **DAGs e tasks
-continuam em Python**: o parsing das DAGs e a execução das tasks rodam no CPython da imagem 3.4.1,
-que continua fazendo parte do stack. As releases usam o SemVer do projeto (veja
+dag-processor, worker e triggerer. Os serviços de longa duração são binários Rust. **DAGs e tasks
+continuam em Python**, no CPython da imagem 3.4.1. A meta é que o Python rode só código do usuário;
+**isso ainda não foi alcançado**, veja [Status](#status). As releases usam o SemVer do projeto (veja
 [Versões e releases](#versões-e-releases)); as imagens de release são publicadas em
 `ghcr.io/rodrigomcoelho/airflow-rust` para linux/amd64 e linux/arm64.
 
 ## Status
 
-O contrato observável é testado contra o Apache Airflow 3.4.1: 387/387 casos HTTP gravados com 0%
-de fallback, 183/183 casos de CLI gravados (subcomandos não portados são reproduzidos pela CLI
-Python) e 73/73 goldens do harness. A UI é a do Airflow 3.4.1, servida pelo api-server; a partir
-da próxima release a UI padrão é a reescrita em Rust (Dioxus), com a UI React como escape hatch.
-Estado, decisões e gaps aceitos estão em [`docs/MAP.md`](docs/MAP.md) e
-[`docs/DECISIONS.md`](docs/DECISIONS.md).
+Esta seção e a de [Desempenho](#desempenho-preliminar) descrevem o branch `main`. O
+[Início rápido](#início-rápido) instala a última release, `0.2.0` (2026-12-21), que é mais antiga e
+depende mais de Python.
 
-| Parte | Implementação |
-| --- | --- |
-| api-server (API v2, UI, `/execution/`, autenticação) | Front door em Rust; o api-server Python roda no container como fallback para rotas fora do corpus gravado |
-| scheduler | Rust |
-| dag-processor | Gerenciador Rust; um filho CPython importa e faz o parse dos arquivos de DAG |
-| worker | Worker Rust; um filho CPython executa cada task |
-| triggerer | Gerenciador Rust; um filho CPython executa cada trigger |
-| CLI | Binário Rust para os comandos que o stack usa |
-| init (`db migrate`, usuário admin) | Rust; a criação única do `config/airflow.cfg` usa a CLI Python 3.4.1 |
-| DAGs e tasks | Python, código `airflow.sdk` sem alteração |
+O comportamento é comparado com o Apache Airflow 3.4.1 pelos scripts em [`harness/`](harness/), que
+rodam os dois stacks e comparam os resultados; há um workflow noturno configurado para rodar todos.
+Uma comparação que passa cobre o que ela envia, não toda entrada possível. O que ainda falta está em
+[`docs/FUNCTIONAL_GAPS.md`](docs/FUNCTIONAL_GAPS.md) e
+[`docs/FUNCTIONAL_GAPS_SCHEDULER.md`](docs/FUNCTIONAL_GAPS_SCHEDULER.md), por exemplo:
+
+- não há KubernetesExecutor, e só um Celery ou um `LocalExecutor`;
+- o worker não envia eventos do Celery e responde apenas `ping`, então o Flower não o enxerga;
+- a Execution API só suporta `jwt_secret` com HS512;
+- com um arquivo de certificado raiz do banco, os modos TLS `require` e `verify-*` também confiam
+  nas CAs do sistema.
+
+| Parte | Rust | Python que ainda roda |
+| --- | --- | --- |
+| api-server (API v2, UI, `/execution/`, autenticação) | front door | o api-server original, iniciado ao lado, responde o que não é nativo; filhos pequenos para links de plugins, configuração, secrets backends e timetables de plugins |
+| scheduler | loop de agendamento | filhos para callbacks de executor e para o hook de mutação de task instance |
+| dag-processor | gerenciador | um filho importa, faz o parse e serializa os arquivos de DAG e roda os callbacks deles |
+| worker | worker e supervisor | o task runner do Airflow, um fork por task; um supervisor Python completo com log remoto, OpenTelemetry e algumas outras configurações |
+| triggerer | gerenciador | um runner que hospeda os triggers |
+| CLI | comandos comuns | todo o resto roda `python -m airflow` |
+| init (`airflow.cfg`, `db migrate`, usuário admin) | nativo | nenhum |
+
+A sondagem de inventário [`harness/no-python/run.sh`](harness/no-python/run.sh) envia uma requisição
+mínima por operação e comando e registra quais ainda chegam ao Python
+([lista](harness/no-python/expected.txt)):
+
+- **HTTP:** 39 de 190 operações. 33 são rotas de dados `/ui` usadas pela UI React (a sondagem roda
+  em modo React). As outras seis são o patch em lote de DAG runs e de task instances,
+  `POST /api/v2/assets/events`, `POST /api/v2/connections/enqueue-test`, `/security/users/list/`
+  e `/pluginsv2`.
+- **CLI:** 100 de 132 comandos, chamados com os argumentos mínimos. Alguns deles são nativos com as
+  flags usuais (veja [CLI](#cli)).
+
+A sondagem não vê proxies que dependem de dados, flags ou configuração (por exemplo deployments
+multi-team ou outro auth manager). Os detalhes, nem todos atualizados até o último commit, estão em
+[`docs/PYTHON_FALLBACKS.md`](docs/PYTHON_FALLBACKS.md). Plano e decisões:
+[`docs/MAP.md`](docs/MAP.md) e [`docs/DECISIONS.md`](docs/DECISIONS.md).
+
+## Desempenho (preliminar)
+
+### Contra o Apache Airflow 3.4.1
+
+Stack Rust no commit `e836fc0f` (2026-12-26) contra o original, em um Mac arm64 (VM do Docker com
+4 vCPU e 8 GiB), mesmas DAGs e configuração, um stack por vez,
+`dag_file_processor_timeout` elevado para 1800 s nos dois. Harness: [`harness/bench`](harness/bench/README.md).
+
+| Métrica | 143 DAGs: Airflow | 143 DAGs: Rust | 1199 DAGs: Airflow | 1199 DAGs: Rust |
+|---|---:|---:|---:|---:|
+| Memória estável, todos os serviços (MiB) | ~1775 | ~869 | ~1701 | ~761 |
+| Parse a frio (s) | 27,7 | 9,4 | 73,7 | 20,6 |
+| Edição de arquivo de DAG percebida, p50 (s) | 0,76 | 0,92 | não medido | não medido |
+| Arquivo de DAG adicionado / removido (s) | 1,51 / 2,01 | 0,55 / 1,04 | não medido | não medido |
+| Vazão (tasks/s, 240 tasks) | 12,1 | 10,6 | 7,9 | 9,8 |
+| Memória do dag processor (MiB) | 226 | 269 | 254 | 285 |
+
+Leia com cuidado: 143 DAGs é a mediana de 3 execuções, 1199 DAGs é uma única execução, havia outros
+programas rodando na máquina e a vazão variou muito entre execuções. Na execução com 1199 DAGs o
+worker Rust mediu 3 MiB, contra 118 MiB com 143 DAGs, então esse total de memória do Rust
+provavelmente está baixo demais. A UI e a API sob carga não foram medidas. **O stack Rust foi pior
+para perceber um arquivo editado, na memória do dag processor e na vazão com 143 DAGs.**
+
+O benchmark é anterior a várias mudanças que já estão no `main` (entre elas o pré-import do worker
+abaixo) e não foi repetido depois delas.
+
+### Pré-import no worker (Rust antes e depois)
+
+Não é uma comparação com o Airflow. Commit `46ed0bb8` contra `eb78799e`, apenas arm64, 3
+repetições intercaladas, 16 tasks concorrentes (trivial / pandas / hook do BigQuery):
+
+| Worker Rust | Antes | Depois |
+|---|---|---|
+| Memória privada por task (MiB) | 61 / 97 / 159 | 29 / 73 / 113 |
+| Total do worker (MiB) | 1096 / 1672 / 2673 | 601 / 1303 / 1954 |
+| Tempo por task (ms) | 259 / 371 / 586 | 49 / 163 / 317 |
+| Zygote ocioso, privada (MiB) | 106 | 123 |
+
+x86 e outros operators não foram medidos. Essa mudança não está na release `0.2.0`.
 
 ## Início rápido
 
@@ -106,24 +170,15 @@ docker compose up -d
 docker compose ps   # espere até os sete serviços ficarem healthy
 ```
 
-### UI Rust (experimental)
+### UI web
 
-A imagem entrega duas UIs. A partir da próxima release o padrão é a UI Rust (Dioxus); a imagem
-`v0.1.1` usada pelo início rápido acima ainda usa React por padrão, então adicione
-`AIRFLOW__RUST_UI__MODE=rust` ao `.env` e recrie o api-server para usá-la lá:
+A imagem entrega duas UIs. A padrão, também na `0.2.0`, é a reescrita em Rust (Dioxus). Ela cobre as
+82 rotas de página do router do Airflow 3.4.1. Outros caminhos (páginas de segurança do FAB,
+`/pluginsv2` legado, URLs top-level desconhecidas) e deployments multi-team com um auth manager
+diferente de `SimpleAuthManager` continuam no fallback Python/React; `core.multi_team` com
+`SimpleAuthManager` roda nativamente na UI Rust.
 
-```bash
-printf '%s\n' AIRFLOW__RUST_UI__MODE=rust >> .env
-docker compose up -d --force-recreate airflow-apiserver
-```
-
-A UI Rust cobre as 82 rotas de página do router do Airflow 3.4.1. Caminhos não owned (páginas HTML
-do FAB em `/auth/*`, iframe de segurança, `/pluginsv2` legado, URLs top-level desconhecidas) e
-deployments multi-team com FAB ou qualquer auth manager diferente de `SimpleAuthManager` continuam
-no fallback Python/React; `core.multi_team` com `SimpleAuthManager` roda nativamente na UI Rust.
-
-Para voltar à UI React numa release que usa Rust por padrão, defina o modo como `react` e recrie o
-api-server (sem rebuild):
+Para usar a UI React, defina o modo como `react` e recrie o api-server (sem rebuild):
 
 ```bash
 printf '%s\n' AIRFLOW__RUST_UI__MODE=react >> .env
@@ -195,9 +250,9 @@ versão do Apache Airflow é metadado de compatibilidade, não a versão do proj
 e `GET /api/v2/version` continuam reportando `3.4.1` por paridade, e o mesmo valor aparece na label
 `io.github.rodrigomcoelho.airflow-rust.airflow-version` da imagem.
 
-| rust-airflow | Apache Airflow | Status |
-| --- | --- | --- |
-| `0.1.x` | `3.4.1` | suportado |
+| rust-airflow | Apache Airflow |
+| --- | --- |
+| `0.1.x`, `0.2.x` (última: `0.2.0`) | `3.4.1` |
 
 As imagens de release são publicadas para linux/amd64 e linux/arm64 em
 `ghcr.io/rodrigomcoelho/airflow-rust`:
@@ -278,10 +333,26 @@ docker compose exec airflow-apiserver airflow dags list
 docker compose run --rm airflow-cli airflow dags list
 ```
 
-`version`, `config`, `db migrate`, `dags list`, `pools|connections|variables list`, `users create`,
-`jobs check`, `scheduler`, `triggerer`, `dag-processor` e `celery worker` são nativos. Em um
-checkout de desenvolvimento, subcomandos não portados são encaminhados para a CLI Python do stack
-de referência; o stack empacotado implementa os comandos acima.
+No `main`, `version`, `config list`/`get-value`, `dags list`, `pools`, `variables`, `connections`,
+`jobs check`, `users create`/`list`/`delete`, `db migrate`/`check`/`check-migrations`/`reset`/
+`shell`, `scheduler`, `triggerer`, `dag-processor` e `celery worker` são nativos, mas não em todo
+formato (`celery worker` aceita apenas `-q` e `-n`). O restante roda `python -m airflow` na imagem,
+ou `scripts/run-original-cli.sh` em um checkout de desenvolvimento.
+
+## Scheduler
+
+O scheduler nativo cobre o subconjunto inventariado em
+[`docs/FUNCTIONAL_GAPS_SCHEDULER.md`](docs/FUNCTIONAL_GAPS_SCHEDULER.md); um recurso de DAG que ele
+ainda não executa deixa uma linha `scheduler unsupported feature` em `dag_warning` em vez de falhar
+em silêncio. Para rodar o scheduler de referência 3.4.1 no lugar, pare o nativo e suba o serviço de
+referência do stack (checkout de desenvolvimento):
+
+```bash
+docker compose -p airflow-original -f compose.reference.yaml -f compose.harness.yaml up -d airflow-scheduler
+```
+
+O `scripts/run-original-stack.sh` sobe todo o stack de referência do mesmo jeito; apague antes os
+avisos `scheduler unsupported feature` (veja `docs/FUNCTIONAL_GAPS_SCHEDULER.md`).
 
 ## Problemas comuns
 
@@ -301,12 +372,12 @@ de referência; o stack empacotado implementa os comandos acima.
 
 ## Desenvolvimento
 
-O port é verificado por replay e goldens contra o Apache Airflow 3.4.1 congelado (tag 3.4.1). Um
+O port é verificado por comparações, replay e goldens contra o Apache Airflow 3.4.1 congelado (tag 3.4.1). Um
 gate completo precisa do stack de referência na porta 8080 (projeto compose `airflow-original`) e
 do `.venv` do repositório (o ambiente Python 3.4.1 usado pelos scripts):
 
 ```bash
-sh harness/all.sh            # 73 goldens; cada harness reseta o DB
+sh harness/all.sh            # todos os passos; cada harness reseta o DB
 sh harness/all.sh --replay   # também os corpora HTTP e CLI gravados (lento)
 ```
 
@@ -318,19 +389,20 @@ cargo test --workspace --locked
 cargo test -p airflow-auth
 ```
 
+Antes de enviar, rode `cargo fmt --all` e `cargo clippy --workspace --all-targets --locked -- -D warnings`; a CI roda os dois em todo pull request e no `main`. Um push em um pull request que só muda documentação ou scripts de harness pula os jobs pesados quando o mesmo código já passou (`.github/actions/light-change`).
+
 Estado e decisões: [`docs/MAP.md`](docs/MAP.md) e [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## Arquivos do compose
 
-Cinco arquivos: o stack de referência, o stack com a imagem publicada, um overlay de build local e
-dois overlays de harness. O `docker-compose.yaml` é o que você roda.
+Cinco arquivos: o stack Rust publicado, o stack de referência, um overlay de build local e dois
+overlays de harness. O `docker-compose.yaml` é o que os usuários rodam.
 
 ### `docker-compose.yaml`
 
-O stack Rust, com a tag da imagem fixada na release que publica o arquivo. Os mesmos
-serviços, portas, volumes e ambiente Airflow do stack de referência, com healthchecks equivalentes;
-todo serviço de longa duração é um binário Rust e o Python fica no parsing de DAGs, na execução de
-tasks e na criação única do `airflow.cfg`. É o stack que você roda:
+O stack Rust, com a tag da imagem fixada na release que publica o arquivo. Os mesmos serviços,
+portas e volumes do stack de referência, com healthchecks equivalentes; os serviços de longa duração
+são binários Rust, com os processos Python listados em [Status](#status). É o stack que você roda:
 
 ```bash
 docker compose -p airflow-rust -f docker-compose.yaml up -d

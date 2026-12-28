@@ -86,13 +86,13 @@ mod tests {
 
     /// W1 live gate: the same envelope travels through the real Redis and decodes.
     #[test]
-    #[ignore = "needs the harness Redis on 16379"]
+    #[ignore = "needs a scratch Redis on 16390"]
     fn consumes_the_frame_from_redis() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../harness/executor/reference-frame.json"
         ))
         .expect("fixture");
-        let client = redis::Client::open("redis://localhost:16379/0").expect("client");
+        let client = redis::Client::open("redis://localhost:16390/0").expect("client");
         let mut connection = client.get_connection().expect("connection");
         let queue = format!("rust-worker-test-{}", std::process::id());
         let _: i64 = redis::cmd("LPUSH")
