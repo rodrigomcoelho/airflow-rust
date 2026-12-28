@@ -3086,8 +3086,8 @@ mod tests {
     async fn two_schedulers_do_not_exceed_max_active_runs() {
         let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
         let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
-        let one = scheduler_on(scratch.dsn()).await;
-        let two = scheduler_on(scratch.dsn()).await;
+        let one = scheduler_on(&scratch.dsn()).await;
+        let two = scheduler_on(&scratch.dsn()).await;
         let pool = one.pool;
         sqlx::raw_sql(
             r#"
@@ -3135,7 +3135,7 @@ mod tests {
     async fn a_state_change_and_its_log_row_are_written_together() {
         let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
         let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
-        let mut scheduler = scheduler_on(scratch.dsn()).await;
+        let mut scheduler = scheduler_on(&scratch.dsn()).await;
         let pool = scheduler.pool;
         sqlx::raw_sql(
             r#"
