@@ -51,7 +51,8 @@ struct BundleState {
     retry_at: Option<Instant>,
     failures: u32,
     in_flight: bool,
-    /// The previous call for this bundle was killed; the next one must clean up after it.
+    /// The next call may clear leftover git locks: it is the first one of this process (a crash
+    /// may have left them) or the previous one was killed.
     recover: bool,
     logged_unrecorded_version: bool,
     last_error: Option<String>,
@@ -172,7 +173,13 @@ impl BundleRefreshes {
             if airflow_bundle::is_local(spec) {
                 continue;
             }
-            let state = self.states.entry(spec.name.clone()).or_default();
+            let state = self
+                .states
+                .entry(spec.name.clone())
+                .or_insert_with(|| BundleState {
+                    recover: true,
+                    ..Default::default()
+                });
             if let Some(interval) = spec.refresh_interval
                 && interval > 0.0
             {
@@ -285,9 +292,7 @@ impl BundleRefreshes {
                     }
                 }
                 Err(message) => {
-                    if finished.killed {
-                        state.recover = true;
-                    }
+                    state.recover = finished.killed;
                     state.failures += 1;
                     // Back off from a fixed base, not from refresh_interval: a broken remote is
                     // retried soon enough to recover, and a long interval does not turn one
@@ -633,7 +638,7 @@ done
     }
 
     #[tokio::test]
-    async fn a_bundle_error_keeps_the_child_and_asks_for_no_recovery() {
+    async fn a_bundle_error_keeps_the_child_and_only_the_first_call_recovers() {
         let dir = temp_dir("provider");
         let marker = dir.join("spawns");
         let child = fake_child(
@@ -643,6 +648,7 @@ done
 printf '{{"ok":true,"ready":true}}\n'
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in *'"recover":true'*) echo recover >> {0} ;; *) echo plain >> {0} ;; esac
   printf '{{"ok":false,"error":"git down","id":%s}}\n' "$id"
 done
 "#,
@@ -650,21 +656,29 @@ done
             ),
         );
         let mut refreshes = refreshes(child);
-        refreshes.tick(&[spec("one", false), spec("two", false)]);
-        let started = Instant::now();
-        while !["one", "two"]
-            .iter()
-            .all(|name| refreshes.states.get(*name).is_some_and(|s| s.failures > 0))
-            && started.elapsed() < Duration::from_secs(10)
-        {
-            refreshes.collect();
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut git = spec("git", false);
+        git.refresh_interval = Some(0.05);
+        for attempt in 1..=2 {
+            refreshes.tick(std::slice::from_ref(&git));
+            let started = Instant::now();
+            while refreshes.states["git"].failures < attempt
+                && started.elapsed() < Duration::from_secs(10)
+            {
+                refreshes.collect();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let state = refreshes.states.get_mut("git").expect("state");
+            state.retry_at = None;
+            state.last_attempt = Some(Instant::now() - Duration::from_secs(10));
         }
-        let state = refreshes.states.get("one").expect("state");
+        let state = &refreshes.states["git"];
         assert_eq!(state.last_error.as_deref(), Some("git down"));
-        assert!(!state.recover, "nothing was interrupted: the locks stay");
-        let spawns = fs::read_to_string(&marker).unwrap_or_default();
-        assert_eq!(spawns.lines().count(), 1, "the child is still sane");
+        let calls = fs::read_to_string(&marker).unwrap_or_default();
+        // One "spawn": the child is still sane after a bundle error.
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["spawn", "recover", "plain"]
+        );
     }
 
     #[tokio::test]
