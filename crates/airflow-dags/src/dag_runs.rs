@@ -1077,13 +1077,16 @@ async fn wait_results(
     run_id: &str,
     result_task_ids: Option<&[String]>,
 ) -> Result<serde_json::Map<String, serde_json::Value>, sqlx::Error> {
-    let base = r#"
+    let base = format!(
+        r#"
         select ti.task_id, ti.region_id::text as region_id, ti.region_index as map_index, x.value
-        from xcom_v2 x
+        from {} x
         join task_instance ti on ti.id = x.task_instance_id
         where ti.dag_id = $1 and ti.run_id = $2 and ti.working_set
           and x.key = 'return_value'
-    "#;
+    "#,
+        airflow_db::xcom::ROWS
+    );
     let rows = match result_task_ids {
         Some(ids) => {
             sqlx::query(sqlx::AssertSqlSafe(format!(
