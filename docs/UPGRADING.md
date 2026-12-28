@@ -34,6 +34,24 @@ These steps are for the Docker Compose stack of the [quick start](../README.md#q
    0.3.0 also adds TLS for Postgres. If your database URL sets `sslmode`, read TLS-01 to TLS-05 in
    [`FUNCTIONAL_GAPS.md`](FUNCTIONAL_GAPS.md).
 
+### Dynamic task mapping
+
+No mapped task (`.expand()`) runs on 0.2.0, over a list or over an XCom result. It fails with
+`can't resolve task-mapping argument without expanding`. It works on 0.3.0. A run that is still
+waiting on the task before the mapped one continues after the upgrade. To run a failed one again,
+clear its failed tasks on 0.3.0.
+
+### If you set `LocalExecutor`
+
+0.2.0 has no `LocalExecutor`: with that setting it still sends tasks to Celery, so they need the
+worker. Without a worker they stay `queued`; after the upgrade, 0.3.0 ran them about 5 minutes
+later.
+
+On 0.3.0 the scheduler runs the tasks, and the compose file gives it only Docker's 10 seconds to
+stop, so a running task is killed. Add `stop_grace_period: 5m` to `airflow-scheduler` (longer than
+your longest task) and stop it first, while the API server is still up:
+`docker compose stop airflow-scheduler`.
+
 ### Upgrade
 
 Replace the compose file together with the image. Apply your own changes to the new file again.
@@ -59,10 +77,15 @@ The database schema revision is the same in both versions, so 0.2.0 can run on t
 0.3.0 used.
 
 1. Pause your Dags and **wait until every Dag run has finished**, apart from runs that only wait on
-   a deferred task. 0.2.0 cannot run mapped task instances that 0.3.0 created: they stay `queued`
-   and the worker logs `regional task instances are not ported`. If this happens, mark the Dag run
-   as failed.
+   a deferred task that is not mapped. Two kinds of task stay `queued` on 0.2.0. If this happens,
+   mark the Dag run as failed.
+   - A mapped task instance that 0.3.0 created, also a deferred one. The worker logs
+     `regional task instances are not ported`.
+   - The retry of a task that was killed while running, after the heartbeat timeout. The API server
+     logs `error occurred while decoding column "unixname"`. 0.2.0 does this also without an
+     upgrade.
 2. Restore the old files and restart. This replaces your current `docker-compose.yaml` and `.env`.
+   With `LocalExecutor`, stop the scheduler first, as above. 0.2.0 needs the Celery worker.
 
    ```bash
    docker compose stop              # the 0.3.0 worker finishes its running tasks first
@@ -82,16 +105,23 @@ docker compose exec -T postgres pg_restore -U airflow -d airflow < airflow-0.2.0
 docker compose up -d
 ```
 
-Mapped tasks over an XCom result (`task.expand(x=upstream())`) fail on 0.2.0 with
-`can't resolve task-mapping argument without expanding`. They work on 0.3.0 and fail again after a
-rollback.
+Mapped tasks fail again after a rollback (see above).
 
 ### What was tested
 
-On 2026-12-28, on arm64, with the published 0.2.0 compose file and image and an image built from
-`main` at 6432925d: upgrade with a running task and two deferred tasks, the old compose file with
-the new image, rollback without restoring the database, and restore of the dump. Connections,
-variables, pools, users, `airflow.cfg`, run history and task logs were kept.
+On 2026-12-28, with the published 0.2.0 compose file and image and images built from `main`:
 
-Not tested: amd64, the `LocalExecutor`, plugins, custom providers, TLS, an external database, the
-FAB screens in the browser, and the published 0.3.0 image.
+- arm64, `main` at 6432925d: upgrade with a running task and two deferred tasks, the old compose
+  file with the new image, rollback without restoring the database, and restore of the dump.
+  Connections, variables, pools, users, `airflow.cfg`, run history and task logs were kept.
+- arm64, `main` at 98a8a1f0: upgrade with mapped tasks waiting on their upstream task; plugins
+  (task listener, macro, operator link, operator with its own trigger) and the `common.sql` and
+  `http` providers before the upgrade, after it and after a rollback; `LocalExecutor`.
+- amd64, `main` at 98a8a1f0: upgrade with running and deferred tasks, rollback without restore, and
+  restore of the dump.
+
+On both versions, a Dag with a timetable from a plugin gets no scheduled runs, and Dag run listener
+hooks (`on_dag_run_success` and the others) are not called.
+
+Not tested: TLS, an external database, other custom providers, the FAB screens in the browser, a
+long soak, and the published 0.3.0 image.
