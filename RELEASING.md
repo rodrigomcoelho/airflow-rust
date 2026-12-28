@@ -220,6 +220,31 @@ tree, quickstart, signature and digest checks.
   the same number until a tag exists and overwrites the image tag with the current release PR tree.
   Set the input explicitly only to skip a number on purpose.
 
+## Release checklist
+
+Do not merge the release PR before every step below is done. Merging it cannot be undone: it creates
+the tag and the GitHub Release.
+
+1. Merge what belongs in the release, including the upgrade notes
+   ([`docs/UPGRADING.md`](docs/UPGRADING.md)) and both READMEs.
+2. Freeze `main`: merge nothing until the promotion has finished.
+3. Update the release PR so that it contains the head of `main`.
+4. Require the full parity run (`parity-harness.yml` with `all=true`) and CI to be green on that
+   commit.
+5. Cut a release candidate.
+6. With the candidate image: upgrade from the previous release, roll back, and soak for at least
+   4 hours.
+7. Squash-merge the release PR and check the promotion.
+
+A fix found on the way goes to `main`, and the checklist restarts at step 3.
+
+## Patch releases
+
+- A bug in security, data, tasks, or a service that does not start gets a patch release within
+  24 hours. Other fixes are released weekly.
+- Every patch goes through a release candidate with `main` frozen.
+- The fix PR updates the documentation and both READMEs.
+
 ## Local validation
 
 ```bash

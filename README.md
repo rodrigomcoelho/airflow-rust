@@ -293,6 +293,9 @@ cosign verify ghcr.io/rodrigomcoelho/airflow-rust:0.1.0 \
 
 The process, the promotion check and the maintainer steps are in [`RELEASING.md`](RELEASING.md).
 
+Before you upgrade an existing installation, read
+[Upgrading and rolling back](docs/UPGRADING.md).
+
 ## Build from source
 
 Use this path from a repository checkout when you want to build the image locally (including for
