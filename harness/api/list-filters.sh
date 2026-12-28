@@ -515,6 +515,10 @@ psql_q "insert into task_instance
     listed "/api/v2/assets/events?$query"
   done
 } >> /tmp/list-filters-out.txt
+if grep -q 'rows=.*archived_only' /tmp/list-filters-out.txt; then
+  echo "an archived attempt's XCom was listed" >&2
+  exit 1
+fi
 FELL_BACK='task_group_id|exclude_internal_keys|map_index|xcomEntries|dagVersions|assets/events'
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] && grep -E "$FELL_BACK" "$FALLBACK_LOG" >/dev/null; then
   echo "a native list fell back to the original:" >&2
