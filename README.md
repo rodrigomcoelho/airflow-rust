@@ -25,6 +25,8 @@ comparisons cover what they send, not every input. What is still missing is in
 [`docs/FUNCTIONAL_GAPS_SCHEDULER.md`](docs/FUNCTIONAL_GAPS_SCHEDULER.md), for example:
 
 - no KubernetesExecutor, and only one Celery or one `LocalExecutor`;
+- a Dag with a timetable from a plugin gets no scheduled runs;
+- the scheduler calls no Dag run listener hooks (`on_dag_run_success` and the others);
 - the worker sends no Celery events and answers only `ping`, so Flower does not see it;
 - the Execution API supports only an HS512 `jwt_secret`;
 - with a database root certificate file, the `require` and `verify-*` TLS modes also trust the

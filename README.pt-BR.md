@@ -25,6 +25,8 @@ Uma comparação que passa cobre o que ela envia, não toda entrada possível. O
 [`docs/FUNCTIONAL_GAPS_SCHEDULER.md`](docs/FUNCTIONAL_GAPS_SCHEDULER.md), por exemplo:
 
 - não há KubernetesExecutor, e só um Celery ou um `LocalExecutor`;
+- um Dag com timetable de um plugin não recebe execuções agendadas;
+- o scheduler não chama os hooks de listener de Dag run (`on_dag_run_success` e os demais);
 - o worker não envia eventos do Celery e responde apenas `ping`, então o Flower não o enxerga;
 - a Execution API só suporta `jwt_secret` com HS512;
 - com um arquivo de certificado raiz do banco, os modos TLS `require` e `verify-*` também confiam

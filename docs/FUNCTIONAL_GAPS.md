@@ -39,6 +39,13 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | WK-20 | Executor callbacks run on the scheduler host, not on workers | wrong |
 | WK-21 | The warm worker process imports Airflow's Dag parsing modules before plugins load: a plugin that changes the environment or patches a module at load time does not affect what those imports already read | wrong |
 
+## Plugins in the scheduler (`crates/airflow-scheduler`)
+
+| ID | Missing compared with 3.4.1 | Severity |
+|---|---|---|
+| PL-01 | A Dag with a timetable from a plugin gets no scheduled runs; the scheduler log says `skipping <dag_id>: timetable not ported` | missing |
+| PL-02 | Dag run listener hooks (`on_dag_run_running`, `on_dag_run_success`, `on_dag_run_failed`) are not called when the scheduler starts or finishes a run | ignored |
+
 ## Triggerer (`crates/airflow-triggerer`)
 
 | ID | Missing compared with 3.4.1 | Severity |
