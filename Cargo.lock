@@ -76,6 +76,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures-core",
+ "libc",
  "md-5",
  "reqwest 0.13.5",
  "serde",
