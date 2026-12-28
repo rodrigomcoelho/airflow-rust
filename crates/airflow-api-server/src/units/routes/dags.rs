@@ -683,9 +683,7 @@ async fn route_66(State(original): State<Original>, req: Request) -> Response {
 }
 
 async fn route_xcom_post(State(original): State<Original>, req: Request) -> Response {
-    if write_needs_original("AIRFLOW_DAGS", &req)
-        || ::airflow_dags::xcom_write::has_legacy_rows().await
-    {
+    if write_needs_original("AIRFLOW_DAGS", &req) {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
@@ -700,9 +698,7 @@ async fn route_xcom_post(State(original): State<Original>, req: Request) -> Resp
 }
 
 async fn route_xcom_patch(State(original): State<Original>, req: Request) -> Response {
-    if write_needs_original("AIRFLOW_DAGS", &req)
-        || ::airflow_dags::xcom_write::has_legacy_rows().await
-    {
+    if write_needs_original("AIRFLOW_DAGS", &req) {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(
@@ -717,7 +713,7 @@ async fn route_xcom_patch(State(original): State<Original>, req: Request) -> Res
 }
 
 async fn route_xcom_delete(State(original): State<Original>, req: Request) -> Response {
-    if sent_to_original("AIRFLOW_DAGS") || ::airflow_dags::xcom_write::has_legacy_rows().await {
+    if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
     airflow_dags::handle(

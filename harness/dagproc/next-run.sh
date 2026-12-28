@@ -83,7 +83,7 @@ import pathlib
 import sys
 
 work = pathlib.Path(sys.argv[1])
-manifests = sorted((work / "next").glob("*/*-manifest.json"))
+manifests = sorted((work / "next").glob("*/*/*-manifest.json"))
 if len(manifests) != 1:
     raise SystemExit(f"expected one next-runs manifest, got {manifests}")
 manifest = json.loads(manifests[0].read_text())
