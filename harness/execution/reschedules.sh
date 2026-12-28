@@ -36,9 +36,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
+code=$(curl -sS -o /tmp/reschedules-create -w '%{http_code}' -X POST \
+  -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
   -d '{"dag_run_id":"resched_1","logical_date":"2026-11-19T00:00:00Z"}' \
-  "$BASE/api/v2/dags/canary/dagRuns"
+  "$BASE/api/v2/dags/canary/dagRuns")
+[ "$code" = "200" ] || { echo "cannot create fixture dag run (HTTP $code): $(cat /tmp/reschedules-create)" >&2; exit 1; }
 for _ in $(seq 1 60); do
   [ "$(psql_q "select count(*) from task_instance where dag_id='canary' and run_id='resched_1' and working_set")" -ge 5 ] && break
   sleep 1
@@ -46,6 +48,7 @@ done
 $COMPOSE stop airflow-scheduler airflow-worker >/dev/null
 TI=$(psql_q "select id from task_instance where dag_id='canary' and run_id='resched_1' and task_id='bash' and working_set")
 OTHER=$(psql_q "select id from task_instance where dag_id='canary' and run_id='resched_1' and task_id='produce' and working_set")
+[ -n "$TI" ] && [ -n "$OTHER" ] || { echo "fixture task instances not found (bash [$TI], produce [$OTHER])" >&2; exit 1; }
 MISSING=$(uuidgen | tr 'A-Z' 'a-z')
 TOKEN=$(mint "$TI")
 OTHER_TOKEN=$(mint "$OTHER")
