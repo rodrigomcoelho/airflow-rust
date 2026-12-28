@@ -896,6 +896,8 @@ impl Scheduler {
             ids.push(candidate.id.clone());
         }
         let mut broker_down = false;
+        // The batch is already `queued`: a database error must not strand the unpublished rest.
+        let mut first_error: Option<SchedulerError> = None;
         let mut last_heartbeat = std::time::Instant::now();
         for (((value, label), queue), id) in frames.iter().zip(labels).zip(queues).zip(ids) {
             // Once one publish has used up its retries, do not pay the full cost for the rest of
@@ -916,38 +918,55 @@ impl Scheduler {
                 Err(err) => {
                     broker_down = true;
                     eprintln!("airflow-scheduler: cannot publish {label}: {err}");
-                    // 3.4.1's `_handle_executor_events` logs the mismatch before turning the
-                    // executor's FAILED event into `handle_failure`.
-                    let executor = airflow_config::get("core", "executor")
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or_else(|| "CeleryExecutor".to_string());
-                    insert_event_for(
-                        self.pool,
-                        &id,
-                        "state mismatch",
-                        &format!(
-                            "Executor {executor} reported that the task instance {label} finished with state failed, but the task instance's state attribute is queued. Learn more: https://airflow.apache.org/docs/apache-airflow/stable/troubleshooting.html#task-state-changed-externally"
-                        ),
-                    )
-                    .await?;
-                    crate::port::handle_attempt_failure(
-                        self.pool,
-                        &id,
-                        &["queued"],
-                        &format!("Task could not be published to the broker ({err})."),
-                        None,
-                        None,
-                    )
-                    .await?;
+                    if let Err(error) = self.fail_unpublished(&id, &label, &err).await {
+                        eprintln!("airflow-scheduler: cannot fail {label}: {error}");
+                        first_error.get_or_insert(error);
+                    }
                 }
             }
             // The publish attempts can take seconds; keep the scheduler job alive meanwhile, but
             // do not pay an UPDATE on the job row for every task of a batch.
             if last_heartbeat.elapsed().as_secs_f64() >= self.heartbeat_secs() {
-                self.heartbeat().await?;
+                if let Err(error) = self.heartbeat().await {
+                    eprintln!("airflow-scheduler: heartbeat failed: {error}");
+                    first_error.get_or_insert(error);
+                }
                 last_heartbeat = std::time::Instant::now();
             }
         }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// A queued task instance whose publish used up its retries.
+    async fn fail_unpublished(
+        &self,
+        id: &str,
+        label: &str,
+        err: &str,
+    ) -> Result<(), SchedulerError> {
+        // 3.4.1's `_handle_executor_events` logs the mismatch before turning the
+        // executor's FAILED event into `handle_failure`.
+        let executor = airflow_config::get("core", "executor")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "CeleryExecutor".to_string());
+        insert_event_for(
+            self.pool,
+            id,
+            "state mismatch",
+            &format!(
+                "Executor {executor} reported that the task instance {label} finished with state failed, but the task instance's state attribute is queued. Learn more: https://airflow.apache.org/docs/apache-airflow/stable/troubleshooting.html#task-state-changed-externally"
+            ),
+        )
+        .await?;
+        crate::port::handle_attempt_failure(
+            self.pool,
+            id,
+            &["queued"],
+            &format!("Task could not be published to the broker ({err})."),
+            None,
+            None,
+        )
+        .await?;
         Ok(())
     }
 
