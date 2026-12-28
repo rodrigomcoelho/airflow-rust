@@ -48,8 +48,11 @@ binaries=$(
 cargo build -p airflow-worker --locked
 PATH="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug:$PATH"
 
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+# No airflow.cfg of the machine: only what the tests themselves set, plus the JWT signing key.
+AIRFLOW_HOME=$(mktemp -d)
+export AIRFLOW_HOME AIRFLOW__API__SECRET_KEY=test-only
+log=$AIRFLOW_HOME/test.log
+trap 'rm -rf "$AIRFLOW_HOME"' EXIT
 ran=0 skipped=0 failed=() used=" "
 while IFS=$'\t' read -r dir exe; do
   names=$(cd "$dir" && "$exe" --list --ignored 2>/dev/null | sed -n 's/: test$//p')
