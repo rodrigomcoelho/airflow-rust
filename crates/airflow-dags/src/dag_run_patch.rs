@@ -364,29 +364,25 @@ pub async fn patch(
             .await
             .map_err(internal)?;
     }
+    let mut hooks = None;
     if fields.contains("state")
         && let Some(state) = body.state
     {
         // `patch_dag_run_state` notifies `success` and `failed`; `queued` is silent.
-        let notify = state != "queued" && airflow_db::listeners::enabled();
-        let killed = if notify {
-            running_task_instances(pool, &mut tx, dag_id, run_id)
+        if state != "queued" && airflow_db::listeners::enabled() {
+            let killed = running_task_instances(pool, &mut tx, dag_id, run_id)
                 .await
-                .map_err(internal)?
-        } else {
-            Vec::new()
-        };
+                .map_err(internal)?;
+            hooks = Some((state, killed));
+        }
         apply_state(&mut tx, dag_id, run_id, current.as_deref(), state)
             .await
             .map_err(internal)?;
-        if notify {
-            let note = fields.contains("note").then_some(body.note.as_deref());
-            airflow_db::listeners::dag_run(&mut tx, run_pk, state, note, &killed)
-                .await
-                .map_err(internal)?;
-        }
     }
     tx.commit().await.map_err(internal)?;
+    if let Some((state, killed)) = hooks {
+        airflow_db::listeners::dag_run(run_pk, state, &killed).await;
+    }
 
     crate::dag_runs::run(pool, dag_id, run_id)
         .await

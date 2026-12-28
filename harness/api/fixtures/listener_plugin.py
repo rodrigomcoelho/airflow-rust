@@ -7,12 +7,27 @@ from sqlalchemy import text
 from airflow import settings
 from airflow.listeners import hookimpl
 from airflow.plugins_manager import AirflowPlugin
+from airflow.utils.session import create_session
 
 
 def seen(query, **params):
     """What a second connection reads: the old value while the write is not committed."""
     with settings.engine.connect() as connection:
         return connection.execute(text(query), params).scalar()
+
+
+def own_write(ti_id):
+    """Writes the notified row on a second connection; the reference holds its lock."""
+    try:
+        with create_session() as session:
+            session.execute(text("set local lock_timeout = '3s'"))
+            session.execute(
+                text("update task_instance set hostname = 'listener' where id = :id"),
+                {"id": ti_id},
+            )
+    except Exception as error:
+        return type(error).__name__
+    return "written"
 
 
 def record(hook, **fields):
@@ -54,10 +69,12 @@ class Listener:
     @hookimpl
     def on_task_instance_success(self, previous_state, task_instance):
         task("on_task_instance_success", previous_state, task_instance)
+        record("own_write", result=own_write(task_instance.id))
 
     @hookimpl
     def on_task_instance_failed(self, previous_state, task_instance, error):
         task("on_task_instance_failed", previous_state, task_instance, error=str(error))
+        task_instance.note = "note from the listener"
 
     @hookimpl
     def on_task_instance_skipped(self, previous_state, task_instance):
@@ -71,6 +88,7 @@ class Listener:
     @hookimpl
     def on_dag_run_failed(self, dag_run, msg):
         run("on_dag_run_failed", dag_run, msg)
+        dag_run.note = "run note from the listener"
 
     @hookimpl
     def on_asset_changed(self, asset):

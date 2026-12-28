@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Plugin listeners of API writes, A/B: the same manual state changes and asset event go to the
-# original and to the front door, and a listener plugin records what it was given and what another
-# database connection saw while it ran. The front door must call nothing on the original.
+# original and to the front door, and a listener plugin records what it was given and writes the
+# rows it was notified about. The front door must call nothing on the original. Two differences
+# are asserted: it calls the hooks after its commit, so a second connection sees the new values
+# (`committed`), and a listener's own write of such a row succeeds instead of waiting on the lock.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -55,8 +57,10 @@ side() {
   : > "$RECORD"
   send() {
     printf '%s %s %s ' "$1" "$2" "$3"
-    curl -sS -o /dev/null -w '%{http_code}\n' -X "$1" -H "Authorization: Bearer $token" \
+    curl -sS -o "$TMP/body" -w '%{http_code} ' -X "$1" -H "Authorization: Bearer $token" \
       -H 'Content-Type: application/json' -d "$3" "$base$2"
+    # The notes the response carries include what a listener set on its object.
+    python3 -c 'import json, re, sys; print(re.findall(r"\"note\": ?(\"[^\"]*\"|null)", open(sys.argv[1]).read()))' "$TMP/body"
   }
   {
     send PATCH /api/v2/dags/canary/dagRuns/l1 '{"state":"success","note":"run note"}'
@@ -71,6 +75,11 @@ side() {
     echo '--- listeners'
     # The bundled example listener shares the log; only the harness plugin writes the record.
     cat "$RECORD"
+    echo '--- rows'
+    psql_q "select 'ti', run_id, task_id, t.state, n.content from task_instance t
+            join task_instance_note n on n.ti_id = t.id where dag_id = 'canary' order by 2, 3"
+    psql_q "select 'run', run_id, d.state, n.content from dag_run d
+            join dag_run_note n on n.dag_run_id = d.id where dag_id = 'canary' order by 2"
   } > "$out"
 }
 
@@ -89,6 +98,11 @@ side http://localhost:18080 "$TMP/rust"
 
 cat "$TMP/original"
 grep -q '"hook": "on_dag_run_failed"' "$TMP/original" || { echo "FAIL: the original recorded no hook" >&2; exit 1; }
-diff "$TMP/original" "$TMP/rust" || { echo "FAIL: listeners differ" >&2; exit 1; }
+same() { sed -E 's/, "committed": [^,}]+//; s/("own_write", "result": )"[^"]*"/\1-/' "$1"; }
+diff <(same "$TMP/original") <(same "$TMP/rust") || { echo "FAIL: listeners differ" >&2; exit 1; }
+grep -q '"result": "OperationalError"' "$TMP/original" && ! grep -q '"result": "written"' "$TMP/original" ||
+  { echo "FAIL: the original's own write did not wait on the lock" >&2; exit 1; }
+grep -q '"result": "written"' "$TMP/rust" && ! grep -q '"result": "OperationalError"' "$TMP/rust" ||
+  { echo "FAIL: the front door's own write stalled" >&2; exit 1; }
 [ ! -s "$FALLBACK_LOG" ] || { echo "FAIL: proxied:"; cat "$FALLBACK_LOG"; exit 1; }
-echo "PASS: $(grep -c '"hook"' "$TMP/rust") listener calls match, nothing proxied"
+echo "PASS: $(grep -c '"hook": "on_' "$TMP/rust") listener calls match, nothing proxied"

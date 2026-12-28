@@ -54,12 +54,19 @@ The router is `crates/airflow-api-server/src/units/mod.rs`. A request reaches Py
 - `AIRFLOW__RUST_UI__MODE=react` (the React UI and its `/ui` data routes);
 - a `RUST_ORIGINAL_UNIT_*=original` switch is set.
 
-Plugin listeners of API writes run in `listener_child.py`, before the commit, as in 3.4.1. Unlike
-3.4.1: the listener cannot see the open transaction, so it gets the committed object with the
-changed columns laid over it (a relationship it loads itself shows committed rows); a listener that
-writes the rows the request holds waits until the 120 s timeout; one child runs the hooks of one
-request at a time, apart from the serving process, so a listener's in-memory state is not shared
-with other plugin code.
+Plugin listeners of API writes run in `listener_child.py`, after the commit and before the
+response. A listener's changes to the object it was given are committed and show in the response,
+and its errors are only logged, as in 3.4.1. Unlike 3.4.1, which calls them before its commit:
+
+- another connection already sees the new values, and an earlier entity of a bulk request is
+  committed;
+- a listener's changes are a second transaction: if it fails, the request still succeeds (3.4.1
+  answers an error and writes nothing), and a server that dies in between loses the hook;
+- a listener that writes the notified rows on its own session succeeds (3.4.1 waits on its own
+  lock);
+- one child runs the hooks of one request at a time, apart from the serving process, so a
+  listener's in-memory state is not shared with other plugin code; a hook is abandoned after 120 s, so a listener
+  that calls this API back to fire another hook waits that long.
 
 `RUST_FALLBACK_LOG` records each proxied request and each CLI fallback, not child processes.
 

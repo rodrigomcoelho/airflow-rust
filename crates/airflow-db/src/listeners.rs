@@ -1,8 +1,8 @@
 //! Plugin listeners of the writes the API serves (`_emit_state_listener_hooks`,
 //! `patch_dag_run_state`, `register_asset_change`). Rust calls one long-lived Python child
-//! (`RUST_API_LISTENER_CHILD`) before it commits, as the reference does. The child cannot see the
-//! open transaction, so it gets the changed columns and lays them over the committed row. A
-//! listener error or a dead child is logged and never fails the request.
+//! (`RUST_API_LISTENER_CHILD`) after it commits and before it builds the response. The reference
+//! calls them before its commit; here no row lock is held, so a listener that writes the same rows
+//! cannot stall the request. A listener error or a dead child is logged and never fails it.
 
 use std::process::Stdio;
 use std::sync::OnceLock;
@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sqlx::{Postgres, Transaction};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
@@ -45,46 +44,18 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// The task instance hooks of a manual state change; `note` is set when the request changed it.
-pub async fn task_instances(
-    tx: &mut Transaction<'_, Postgres>,
-    ids: &[String],
-    state: &str,
-    note: Option<Option<&str>>,
-) -> Result<(), sqlx::Error> {
-    if !enabled() || ids.is_empty() {
-        return Ok(());
+/// The task instance hooks of a manual state change.
+pub async fn task_instances(ids: &[String], state: &str) {
+    if enabled() && !ids.is_empty() {
+        send(&json!({ "task_instances": ids, "state": state })).await;
     }
-    let mut request = json!({ "task_instances": rows(tx, ids).await?, "state": state });
-    if let Some(note) = note {
-        request["note"] = json!(note);
-    }
-    send(&request).await;
-    Ok(())
 }
 
 /// The hooks of a Dag run set to `success` or `failed`: its killed task instances, then the run.
-pub async fn dag_run(
-    tx: &mut Transaction<'_, Postgres>,
-    id: i32,
-    state: &str,
-    note: Option<Option<&str>>,
-    killed: &[String],
-) -> Result<(), sqlx::Error> {
-    let run: Value = sqlx::query_scalar(
-        "select to_jsonb(r) from (select id, state, end_date, updated_at from dag_run \
-         where id = $1) r",
-    )
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await?;
-    let mut request =
-        json!({ "dag_run": run, "task_instances": rows(tx, killed).await?, "state": state });
-    if let Some(note) = note {
-        request["run_note"] = json!(note);
+pub async fn dag_run(id: i32, state: &str, killed: &[String]) {
+    if enabled() {
+        send(&json!({ "dag_run": id, "task_instances": killed, "state": state })).await;
     }
-    send(&request).await;
-    Ok(())
 }
 
 /// `on_asset_changed` and `on_asset_event_emitted` of an event posted to the REST API.
@@ -95,20 +66,6 @@ pub async fn asset_event(asset_id: i32, extra: &Value, partition_key: Option<&st
         }}))
         .await;
     }
-}
-
-async fn rows(
-    tx: &mut Transaction<'_, Postgres>,
-    ids: &[String],
-) -> Result<Vec<Value>, sqlx::Error> {
-    sqlx::query_scalar(
-        "select to_jsonb(t) from (select id, state, start_date, end_date, duration, updated_at \
-         from task_instance where id = any($1::uuid[])) t \
-         order by array_position($1::uuid[], t.id)",
-    )
-    .bind(ids)
-    .fetch_all(&mut **tx)
-    .await
 }
 
 async fn send(request: &Value) {
