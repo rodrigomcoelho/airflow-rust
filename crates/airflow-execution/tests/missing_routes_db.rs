@@ -21,7 +21,8 @@ async fn seed(pool: &PgPool) {
                                             commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted)
         values ('{CT}'::uuid, 'tok', 'conn_x', 'pending', 'generic', now(), now(), true, false, false, false)
         on conflict (id) do nothing;
-        insert into connection (conn_id, conn_type) values ('conn_x', 'generic') on conflict do nothing;
+        insert into connection (conn_id, conn_type, is_encrypted, is_extra_encrypted)
+        values ('conn_x', 'generic', false, false) on conflict do nothing;
         "#
     )))
     .execute(pool)
@@ -121,7 +122,9 @@ async fn commit_update_does_not_change_team_name() {
     let id = "00000000-0000-4000-8000-0000000000c3";
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"
-        insert into connection (conn_id, conn_type, team_name) values ('conn_team', 'generic', 'team_a')
+        insert into team (name) values ('team_a'), ('team_b') on conflict do nothing;
+        insert into connection (conn_id, conn_type, team_name, is_encrypted, is_extra_encrypted)
+        values ('conn_team', 'generic', 'team_a', false, false)
         on conflict do nothing;
         insert into connection_test_request (id, token, connection_id, state, conn_type, created_at, updated_at,
                                             commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted, team_name)
