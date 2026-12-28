@@ -3165,6 +3165,8 @@ mod tests {
         let id = "00000000-0000-4000-8000-0000000000cc";
         let state = "select state from task_instance where working_set";
 
+        // Every case runs; what went wrong is reported together.
+        let mut wrong = Vec::new();
         for retries in [2, 0] {
             scheduler.config.stuck_retries = retries;
             scheduler
@@ -3175,7 +3177,13 @@ mod tests {
                 .fetch_one(pool)
                 .await
                 .expect("state");
-            assert_eq!(now, "queued", "stuck_retries {retries}");
+            if now != "queued" {
+                wrong.push(format!("stuck_retries {retries}: the task is {now}"));
+                sqlx::query("update task_instance set state = 'queued' where working_set")
+                    .execute(pool)
+                    .await
+                    .expect("reset");
+            }
         }
 
         scheduler
@@ -3187,6 +3195,9 @@ mod tests {
                 .fetch_one(pool)
                 .await
                 .expect("dag");
-        assert!(draining, "the drain is not finalized without its log row");
+        if !draining {
+            wrong.push("the drain was finalized without its log row".to_string());
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
