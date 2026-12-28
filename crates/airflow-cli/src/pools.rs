@@ -373,8 +373,9 @@ async fn import(args: &[String]) -> Option<i32> {
         valid.push((name.clone(), input));
     }
     for (_, input) in &valid {
-        if upsert_pool(input).await.is_err() {
-            return None;
+        // Earlier pools are saved: falling back would run the import a second time.
+        if let Err(err) = upsert_pool(input).await {
+            return Some(crate::write_failed(&input.name, err));
         }
     }
     if !failed.is_empty() {

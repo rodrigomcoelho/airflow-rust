@@ -860,6 +860,46 @@ grep -qx parse "$WORK/modes.log" || { echo "parse request missing" >&2; exit 1; 
 wait_sql "select count(*) from dag where bundle_name='mixed' and not is_stale" 6 "builtin-parsed" 10
 echo "built-in importers: 1 spawn for parse, 0 discovery requests, 2 runs in ${elapsed}s"
 
+# Built-in importers only, one long-running daemon: an archive that turns unreadable after it was
+# listed deactivates its members, as 3.4.1 does.
+.venv/bin/python "$WORK/build_fixture.py" "$WORK" build "$WORK/fixture" initial
+reset_scratch
+for state in initial truncate_archive; do
+  .venv/bin/python "$WORK/build_fixture.py" "$WORK" build "$WORK/fixture" "$state"
+  BUNDLES="$BUNDLES_BUILTIN" GLOBAL_IMPORTERS="" run_reference "$WORK/ref-builtin-$state.log"
+done
+dump_db "$WORK/ref-builtin_truncate"
+.venv/bin/python "$WORK/build_fixture.py" "$WORK" build "$WORK/fixture" initial
+reset_scratch
+rm -rf "$WORK/work" "$WORK/spawns.log" "$WORK/modes.log" "$WORK/pool_down"
+mkdir -p "$WORK/work"
+env \
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="$PG_URL_HOST" \
+  AIRFLOW__CORE__LOAD_EXAMPLES=false \
+  AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL=0 \
+  AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST="$BUNDLES_BUILTIN" \
+  GLOBAL_IMPORTERS="" \
+  AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL=1 \
+  AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL=3600 \
+  RUST_DAGPROC_BUNDLE_ROOT_MAP="$ROOT_MAP" \
+  RUST_DAGPROC_CHILD="$WORK/child-wrapper.sh" \
+  RUST_DAGPROC_WORKDIR="$WORK/work" \
+  RUST_DAGPROC_CHILD_WORK=/work/work \
+  CHILD_BUNDLES="$BUNDLES_BUILTIN" \
+  target/debug/airflow-dagproc > "$WORK/daemon.log" 2>&1 &
+NATIVE_PID=$!
+wait_sql "select count(*) from dag where bundle_name='mixed' and not is_stale" 6 "builtin-daemon-initial" 60
+.venv/bin/python "$WORK/build_fixture.py" "$WORK" build "$WORK/fixture" truncate_archive
+wait_sql "select count(*) from import_error where bundle_name='mixed' and filename='archive.zip'" 1 "builtin-truncated-error" 30
+wait_sql "select description from dag where dag_id='zip_pyc'" "pyc v2" "builtin-truncated-pyc" 30
+wait_sql "select description from dag where dag_id='mixed_plain_a'" "plain a edited" "builtin-truncated-plain" 30
+wait_sql "select count(*) from dag where bundle_name='mixed' and dag_id in ('zip_good','zip_asset','zip_second') and is_stale" 3 "builtin-truncated-members-stale" 30
+dump_db "$WORK/native-builtin_truncate"
+.venv/bin/python "$WORK/runtime.py" "$WORK" compare builtin_truncate
+kill "$NATIVE_PID" 2>/dev/null || true
+wait "$NATIVE_PID" 2>/dev/null || true
+NATIVE_PID=""
+
 # Custom might_contain_dag_callable decides archive members too (Python listing path).
 .venv/bin/python "$WORK/build_fixture.py" "$WORK" build "$WORK/fixture" initial
 reset_scratch
