@@ -76,7 +76,7 @@ while IFS=$'\t' read -r dir exe; do
       AIRFLOW_TRIGGERER_DSN="$db" AIRFLOW_UI_DSN="$db" AIRFLOW_UPGRADE_DSN="$db" \
       DAGSERIALIZED_DSN="$db" DAGWRITE_DSN="$db" \
       RUST_SCHEDULER_REDIS_URL=redis://localhost:16390/5 \
-      AIRFLOW_SCHEDULER_REDIS=redis://localhost:16390/7 \
+      AIRFLOW_SCHEDULER_REDIS=redis://localhost:16390/0 \
       RUST_WORKER_REDIS_URL=redis://localhost:16390/5 \
       "$exe" --exact "$name" --ignored --nocapture) >"$log" 2>&1 </dev/null; then
       echo "ok   $name"
