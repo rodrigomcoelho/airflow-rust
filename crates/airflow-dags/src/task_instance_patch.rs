@@ -15,8 +15,8 @@
 //! `include_future`/`include_past` (enumerating sibling runs needs the Dag timetable).
 //!
 //! Known gaps, marked at the code: the response is read back with the shared list helper, so
-//! archived attempts of the task and the reference's `region_index` answer order are not kept, and
-//! listeners are not fired.
+//! archived attempts of the task and the reference's `region_index` answer order are not kept.
+//! Plugin listeners are called through `airflow_db::listeners`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -748,6 +748,7 @@ pub async fn patch(
     }
 
     let mut response_ids = selected.clone();
+    let mut hooks = None;
     let mut tx = pool.begin().await.map_err(internal)?;
     sqlx::query("select id from dag_run where dag_id = $1 and run_id = $2 for update")
         .bind(dag_id)
@@ -806,6 +807,7 @@ pub async fn patch(
         )
         .await
         .map_err(internal)?;
+        hooks = Some(state);
     }
     if dry_run {
         // The reference reloads the rows after the uncommitted change, so the response is the
@@ -817,6 +819,9 @@ pub async fn patch(
         return Ok(collection.to_json());
     }
     tx.commit().await.map_err(internal)?;
+    if let Some(state) = hooks {
+        airflow_db::listeners::task_instances(&response_ids, state).await;
+    }
 
     let collection = crate::task_instances::by_ids(pool, &selected)
         .await
@@ -1051,7 +1056,7 @@ pub async fn patch_task_group(
                 .map_err(internal)?;
         }
     }
-    let mut state_applied = false;
+    let mut state_applied = None;
     if fields.contains("new_state")
         && let Some(state) = body.new_state
     {
@@ -1084,7 +1089,7 @@ pub async fn patch_task_group(
             clear_failed_downstream(&mut tx, dag_id, run_id, &group_tasks, &tasks, &dag_tasks)
                 .await
                 .map_err(internal)?;
-            state_applied = true;
+            state_applied = Some(state);
         }
     }
     if dry_run {
@@ -1092,12 +1097,15 @@ pub async fn patch_task_group(
     } else {
         tx.commit().await.map_err(internal)?;
     }
+    if let Some(state) = state_applied {
+        airflow_db::listeners::task_instances(&response_ids, state).await;
+    }
 
     let collection = crate::task_instances::by_ids(pool, &response_ids)
         .await
         .map_err(internal)?;
     let text = collection.to_json();
-    if notes_applied && !state_applied && !created_notes.is_empty() {
+    if notes_applied && state_applied.is_none() && !created_notes.is_empty() {
         return Ok(stale_created_notes(&text, &created_notes));
     }
     Ok(text)

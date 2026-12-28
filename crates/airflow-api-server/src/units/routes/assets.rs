@@ -175,7 +175,29 @@ async fn route_asset_events_create(State(original): State<Original>, req: Reques
     if write_needs_original("AIRFLOW_ASSETS", &req) || has_write_hooks().await {
         return original::proxy(State(original), req).await;
     }
+    // A custom partition mapper only runs for an event with a partition key.
+    let req = if ::airflow_dags::metadata::custom_partition_mappers().await {
+        match without_partition_key(req).await {
+            Ok(req) => req,
+            Err(req) => return original::proxy(State(original), *req).await,
+        }
+    } else {
+        req
+    };
     airflow_assets::handle("POST /api/v2/assets/events", HashMap::new(), req).await
+}
+
+/// `Err` when the JSON body names a `partition_key`.
+async fn without_partition_key(req: Request) -> Result<Request, Box<Request>> {
+    let (parts, body) = req.into_parts();
+    // The native handler's own limit is far below this; an unreadable body reaches it empty.
+    let bytes = axum::body::to_bytes(body, 16 << 20)
+        .await
+        .unwrap_or_default();
+    let named = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .is_ok_and(|body| !body["partition_key"].is_null());
+    let req = Request::from_parts(parts, axum::body::Body::from(bytes));
+    if named { Err(Box::new(req)) } else { Ok(req) }
 }
 
 async fn route_80(State(original): State<Original>, req: Request) -> Response {
