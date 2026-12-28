@@ -325,6 +325,7 @@ pub async fn bulk_variables(body: VariableBulkBody) -> Result<VariableBulkRespon
     Ok(VariableBulkResponse {
         create: create.map(Into::into),
         delete: delete.map(Into::into),
+        ..Default::default()
     })
 }
 
