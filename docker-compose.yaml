@@ -123,6 +123,9 @@ services:
     <<: *rust-common
     entrypoint: []
     command: ["/usr/local/bin/airflow-scheduler"]
+    # With LocalExecutor the tasks run in this container: SIGTERM waits for them, and docker's
+    # default 10 s would SIGKILL them. Raise this above the longest task.
+    stop_grace_period: 5m
     healthcheck:
       test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
       interval: 30s
@@ -132,6 +135,9 @@ services:
     restart: always
     depends_on:
       <<: *rust-common-depends-on
+      # Also the stop order: draining tasks report to the api-server, so it stops after this.
+      airflow-apiserver:
+        condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
 
