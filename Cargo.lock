@@ -67,7 +67,6 @@ dependencies = [
  "airflow-execution",
  "airflow-fab",
  "airflow-ops",
- "airflow-scheduler",
  "airflow-triggerer",
  "airflow-ui",
  "airflow-ui-i18n",
