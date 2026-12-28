@@ -1802,6 +1802,10 @@ extração do `clear_selected` (incluindo `deadline_time` recalculado no `touch_
 Abertos: o reprocess-of-existing-finished-run fora do motor de clear compartilhado (follow-up) e as
 rows de `Deadline` de um run (o bloco do deadline segue adiado).
 
+Divergence: the reference checks for an active backfill with no lock, so two concurrent creates for
+one Dag can both succeed there; here one of them answers 409 (`harness/api/backfills-create.sh`
+asserts both).
+
 ## ADR-097: A serialização dos deadline alerts é nativa
 
 Status: accepted (2026-11-25)
