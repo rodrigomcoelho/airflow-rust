@@ -2391,6 +2391,7 @@ impl Scheduler {
             if updated > 0 {
                 *current += 1;
                 started += 1;
+                airflow_db::listeners::scheduler_dag_run(row.get("id"), "running", "started").await;
             }
         }
         Ok(started)
