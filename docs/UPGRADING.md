@@ -47,10 +47,10 @@ clear its failed tasks on 0.3.0.
 worker. Without a worker they stay `queued`; after the upgrade, 0.3.0 ran them about 5 minutes
 later.
 
-On 0.3.0 the scheduler runs the tasks, and the compose file gives it only Docker's 10 seconds to
-stop, so a running task is killed. Add `stop_grace_period: 5m` to `airflow-scheduler` (longer than
-your longest task) and stop it first, while the API server is still up:
-`docker compose stop airflow-scheduler`.
+On 0.3.0 the scheduler runs the tasks. The compose file gives it 5 minutes to finish them on
+`docker compose stop` or `down`, and stops it before the API server. Raise `stop_grace_period` above
+your longest task. If you keep your own compose file, add both: `stop_grace_period` on
+`airflow-scheduler`, and a `depends_on` for a healthy `airflow-apiserver`.
 
 ### Upgrade
 
@@ -66,8 +66,12 @@ docker compose ps                # wait until the services are healthy
 
 Then unpause your Dags.
 
+On 0.3.0, a later `docker compose up -d` that recreates the services still fails the tasks that are
+running, because the old API server is removed before they finish. Stop the services that run tasks
+first: `docker compose stop airflow-scheduler airflow-worker`.
+
 Do not keep the 0.2.0 compose file with the 0.3.0 image. The services start and look healthy, but
-the worker gets 10 seconds instead of 5 minutes to finish its tasks on a stop, and the API server
+the worker and the scheduler get 10 seconds instead of 5 minutes to finish their tasks on a stop, and the API server
 has no `RUST_API_BACKFILL_CHILD`, so a manual run with a `logical_date` of a Dag with a plugin
 timetable answers 501.
 
@@ -85,7 +89,7 @@ The database schema revision is the same in both versions, so 0.2.0 can run on t
      logs `error occurred while decoding column "unixname"`. 0.2.0 does this also without an
      upgrade.
 2. Restore the old files and restart. This replaces your current `docker-compose.yaml` and `.env`.
-   With `LocalExecutor`, stop the scheduler first, as above. 0.2.0 needs the Celery worker.
+   With `LocalExecutor`, note that 0.2.0 needs the Celery worker.
 
    ```bash
    docker compose stop              # the 0.3.0 worker finishes its running tasks first
@@ -121,7 +125,7 @@ On 2026-12-28, with the published 0.2.0 compose file and image and images built 
   restore of the dump.
 
 On both versions, a Dag with a timetable from a plugin gets no scheduled runs, and Dag run listener
-hooks (`on_dag_run_success` and the others) are not called.
+hooks (`on_dag_run_success` and the others) are not called by the scheduler.
 
 Not tested: TLS, an external database, other custom providers, the FAB screens in the browser, a
 long soak, and the published 0.3.0 image.
