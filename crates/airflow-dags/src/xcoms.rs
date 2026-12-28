@@ -95,7 +95,7 @@ pub fn parse_xcom_params(query: &str) -> Result<XcomListParams, ListError> {
     let mut errors = parsed.validation;
     let mut clauses = Vec::new();
 
-    let mut number = |name: &'static str, minimum, errors: &mut Vec<_>| {
+    let number = |name: &'static str, minimum, errors: &mut Vec<_>| {
         let raw = last(name)?;
         match int_param(name, raw, minimum) {
             Ok(value) => Some(i32::try_from(value).unwrap_or(i32::MAX)),
@@ -236,45 +236,6 @@ impl XcomCollection {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("XcomCollection always serialises")
     }
-}
-
-pub fn parse_xcom_params(query: &str) -> Result<XcomListParams, ListError> {
-    let parsed = parse_params_query(
-        query,
-        &ORDER_FIELDS,
-        &["map_index", "exclude_internal_keys", "teams"],
-    )?;
-    let mut errors = parsed.validation;
-    let pairs = query_pairs(query);
-    let mut map_index = None;
-    if let Some(raw) = query_last(&pairs, "map_index") {
-        match raw.parse::<i32>() {
-            Ok(value) if value >= -1 => map_index = Some(value),
-            Ok(_) => errors.push(crate::query::greater_than_equal("map_index", raw, -1)),
-            Err(_) => errors.push(crate::query::int_parsing("map_index", raw)),
-        }
-    }
-    let exclude_internal_keys = match query_last(&pairs, "exclude_internal_keys") {
-        None => false,
-        Some(raw) => match bool_value(raw) {
-            Some(value) => value,
-            None => {
-                errors.push(bool_parsing("exclude_internal_keys", raw));
-                false
-            }
-        },
-    };
-    if !errors.is_empty() {
-        return Err(validation_error(errors));
-    }
-    if let Some(name) = parsed.order_error {
-        return Err(ListError::Disallowed(name));
-    }
-    Ok(XcomListParams {
-        list: parsed.params,
-        map_index,
-        exclude_internal_keys,
-    })
 }
 
 fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
