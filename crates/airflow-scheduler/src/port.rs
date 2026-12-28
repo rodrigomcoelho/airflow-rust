@@ -3068,4 +3068,125 @@ mod tests {
         let names = executors("MyAlias:CeleryExecutor", false);
         assert_eq!(default_executor(&names).display_name(), "MyAlias");
     }
+
+    async fn scheduler_on(dsn: &str) -> Scheduler {
+        // The scheduler connects through `airflow_db::pool()`, which reads this setting.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", dsn)
+        };
+        let mut config = SchedulerConfig::from_config().expect("config");
+        config.redis_url = None;
+        Scheduler::start(config).await.expect("scheduler start")
+    }
+
+    /// Two schedulers pass over the same queued runs at once: `max_active_runs` holds.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn two_schedulers_do_not_exceed_max_active_runs() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        let one = scheduler_on(scratch.dsn()).await;
+        let two = scheduler_on(scratch.dsn()).await;
+        let pool = one.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks, max_active_runs,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('capped', false, false, 'dags-folder', '/opt/airflow/dags/capped.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 1, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            select nextval('dag_run_id_seq'), 'capped', 'r' || n, 'manual',
+                   now() - make_interval(mins => 10 - n), 'queued',
+                   now() - make_interval(mins => 10 - n)
+              from generate_series(1, 3) n;
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+
+        // Holds the first candidate so both passes are inside the section together.
+        let mut hold = pool.begin().await.expect("begin");
+        sqlx::query("select 1 from dag_run where run_id = 'r1' for update")
+            .execute(&mut *hold)
+            .await
+            .expect("hold");
+        let (first, second, ()) =
+            tokio::join!(one.start_queued_runs(), two.start_queued_runs(), async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                hold.commit().await.expect("release");
+            });
+        assert_eq!(first.expect("first") + second.expect("second"), 1);
+        let running: i64 =
+            sqlx::query_scalar("select count(*) from dag_run where state = 'running'")
+                .fetch_one(pool)
+                .await
+                .expect("running");
+        assert_eq!(running, 1);
+    }
+
+    /// The log row is the record of what was done (and the stuck counter): a state change does not
+    /// survive without it.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_state_change_and_its_log_row_are_written_together() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        let mut scheduler = scheduler_on(scratch.dsn()).await;
+        let pool = scheduler.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_draining, is_stale, bundle_name, fileloc,
+                             timetable_type, partition_mapper_info, max_active_tasks,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('stuck', false, false, false, 'dags-folder', '/opt/airflow/dags/stuck.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false),
+                   ('drained', false, true, false, 'dags-folder', '/opt/airflow/dags/drained.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            values (nextval('dag_run_id_seq'), 'stuck', 'r', 'manual', now(), 'running', now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, state, working_set)
+            values ('00000000-0000-4000-8000-0000000000cc'::uuid, 't', 'stuck', 'r', 1, 0,
+                    'default_pool', 1, 'default', 'queued', true);
+            create function refuse_log() returns trigger language plpgsql
+                as 'begin raise exception ''log refused''; end';
+            create trigger refuse_log before insert on log
+                for each row execute function refuse_log();
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        let id = "00000000-0000-4000-8000-0000000000cc";
+        let state = "select state from task_instance where working_set";
+
+        for retries in [2, 0] {
+            scheduler.config.stuck_retries = retries;
+            scheduler
+                .requeue_or_fail_stuck(id, "requeued", "failed")
+                .await
+                .expect_err("the log row is refused");
+            let now: String = sqlx::query_scalar(state)
+                .fetch_one(pool)
+                .await
+                .expect("state");
+            assert_eq!(now, "queued", "stuck_retries {retries}");
+        }
+
+        scheduler
+            .finalize_draining_dags()
+            .await
+            .expect_err("the log row is refused");
+        let draining: bool =
+            sqlx::query_scalar("select is_draining from dag where dag_id = 'drained'")
+                .fetch_one(pool)
+                .await
+                .expect("dag");
+        assert!(draining, "the drain is not finalized without its log row");
+    }
 }
