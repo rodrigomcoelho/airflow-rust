@@ -41,7 +41,9 @@ cleanup() {
   rm -f dags/backfill_partition_probe.py dags/backfill_reprocess_probe.py dags/backfill_asset_custom_probe.py \
         dags/backfill_defaults_probe.py dags/backfill_executor_probe.py
   psql_q "drop trigger if exists backfill_race_probe on dag_run;
-          drop function if exists backfill_race_probe()" >/dev/null 2>&1 || true
+          drop function if exists backfill_race_probe();
+          drop trigger if exists backfill_slow_insert on backfill;
+          drop function if exists backfill_slow_insert()" >/dev/null 2>&1 || true
   $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -174,7 +176,7 @@ call() {
   call reverse POST /api/v2/backfills \
     '{"dag_id":"example_branch_operator","from_date":"2026-11-01T00:00:00Z","to_date":"2026-11-03T00:00:00Z","run_backwards":true,"max_active_runs":2}'
   call future POST /api/v2/backfills \
-    '{"dag_id":"example_branch_labels","from_date":"2027-01-01T00:00:00Z","to_date":"2027-01-02T00:00:00Z"}'
+    '{"dag_id":"example_branch_labels","from_date":"2099-01-01T00:00:00Z","to_date":"2099-01-02T00:00:00Z"}'
   call from-after-to POST /api/v2/backfills \
     '{"dag_id":"example_branch_labels","from_date":"2026-11-03T00:00:00Z","to_date":"2026-11-02T00:00:00Z"}'
   call no-runs POST /api/v2/backfills \
@@ -245,7 +247,17 @@ create trigger backfill_race_probe before insert on dag_run
     '{"dag_id":"example_branch_datetime_operator_2","from_date":"2026-11-01T00:00:00Z","to_date":"2026-11-02T00:00:00Z","max_active_runs":0}'
   call missing-field POST /api/v2/backfills '{"from_date":"2026-11-01T00:00:00Z","to_date":"2026-11-02T00:00:00Z"}'
 
-  # Two concurrent creates for one Dag: the per-Dag advisory lock leaves one winner.
+  # Two concurrent creates for one Dag. The reference counts the active backfills and then inserts
+  # with no lock, so both can win; the native create holds a per-Dag advisory lock, so one does.
+  # The slow insert keeps the first create uncommitted until the second has checked.
+  psql_q "create or replace function backfill_slow_insert() returns trigger language plpgsql as \$\$
+begin
+  perform pg_sleep(5);
+  return NEW;
+end \$\$;
+create trigger backfill_slow_insert before insert on backfill
+  for each row when (NEW.dag_id = 'example_branch_datetime_operator_2')
+  execute function backfill_slow_insert()" >/dev/null
   curl -sS -o /tmp/backfills-par1.json -w '%{http_code}' -X POST \
     -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
     -d '{"dag_id":"example_branch_datetime_operator_2","from_date":"2026-11-01T00:00:00Z","to_date":"2026-11-02T00:00:00Z"}' \
@@ -258,19 +270,26 @@ create trigger backfill_race_probe before insert on dag_run
   par2=$!
   wait "$par1" "$par2"
   par_statuses=$(printf '%s\n' "$(cat /tmp/backfills-par1.status)" "$(cat /tmp/backfills-par2.status)" | sort | tr '\n' ' ' | sed 's/ $//')
-  printf '### parallel-create\nstatuses=%s\n' "$par_statuses"
-  if [ "$par_statuses" != "200 409" ]; then
-    echo "parallel backfill creates did not yield one 200 and one 409" >&2
+  psql_q "drop trigger backfill_slow_insert on backfill;
+          drop function backfill_slow_insert()" >/dev/null
+  if [ "$MODE" = "--rust" ]; then expected="200 409"; active_expected=1
+  else expected="200 200"; active_expected=2; fi
+  active=$(psql_q "select count(*) from backfill
+                    where dag_id='example_branch_datetime_operator_2' and completed_at is null")
+  if [ "$par_statuses" != "$expected" ] || [ "$active" != "$active_expected" ]; then
+    echo "parallel backfill creates: got $par_statuses with $active active, expected $expected with $active_expected" >&2
     exit 1
   fi
-  if [ "$(cat /tmp/backfills-par1.status)" = "409" ]; then
-    par_body=/tmp/backfills-par1.json
+  if [ "$MODE" = "--rust" ]; then
+    grep -q 'There is already a running backfill for dag example_branch_datetime_operator_2' \
+      /tmp/backfills-par1.json /tmp/backfills-par2.json || { echo "unexpected 409 body" >&2; exit 1; }
   else
-    par_body=/tmp/backfills-par2.json
+    # Drop the reference's duplicate, so that the counts below compare one winner on both sides.
+    dup="(select max(id) from backfill where dag_id='example_branch_datetime_operator_2')"
+    psql_q "delete from dag_run where backfill_id = $dup; delete from backfill where id = $dup" >/dev/null
+    # Later responses print backfill ids: give the duplicate's one back.
+    psql_q "select setval(pg_get_serial_sequence('backfill', 'id'), max(id)) from backfill" >/dev/null
   fi
-  .venv/bin/python -m json.tool "$par_body" | sed -E 's/"(created_at|updated_at)": "[^"]*"/"\1": "<ts>"/'
-  psql_q "select 'active|' || count(*) from backfill
-           where dag_id='example_branch_datetime_operator_2' and completed_at is null"
 
   if [ "$MODE" = "--rust" ] && [ -s "$CHILD_LOG" ]; then
     echo "built-in timetable requests spawned the timetable child" >&2
