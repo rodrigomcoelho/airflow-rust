@@ -197,7 +197,7 @@ enqueued() {
 }
 
 blank() {
-  sed -E 's/"token":"[^"]*"/"token":"T"/g; s/"created_at":"[^"]*"/"created_at":"C"/g'
+  sed -E 's/"token":"[^"]*"/"token":"T"/g; s/token: `[^`]*`/token: `T`/g; s/"created_at":"[^"]*"/"created_at":"C"/g'
 }
 
 ADMIN="$(login root rootpw)"
