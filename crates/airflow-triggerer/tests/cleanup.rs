@@ -23,7 +23,8 @@ async fn clean_unused_detaches_null_state_rows_and_keeps_referenced_triggers() {
         create table task_instance (
             id uuid primary key,
             state varchar(20),
-            trigger_id integer
+            trigger_id integer,
+            updated_at timestamptz
         );
         create table asset_watcher (id integer primary key, trigger_id integer);
         create table callback (id integer primary key, trigger_id integer);

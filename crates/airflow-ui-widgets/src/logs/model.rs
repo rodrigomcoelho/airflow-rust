@@ -1079,61 +1079,41 @@ pub struct HighlightSegment {
 
 /// Splits `text` around every case-insensitive occurrence of `query`.
 pub fn split_by_search_query(text: &str, query: &str) -> Vec<HighlightSegment> {
-    if query.is_empty() {
-        return vec![HighlightSegment {
-            highlight: false,
-            text: text.to_string(),
-        }];
-    }
-    let haystack: Vec<char> = text.to_lowercase().chars().collect();
-    let needle: Vec<char> = query.to_lowercase().chars().collect();
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return vec![HighlightSegment {
-            highlight: false,
-            text: text.to_string(),
-        }];
-    }
+    let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    // Each lowercased char keeps the byte range of its source: `İ` lowercases to two chars.
+    let haystack: Vec<(char, usize, usize)> = text
+        .char_indices()
+        .flat_map(|(at, c)| {
+            c.to_lowercase()
+                .map(move |lower| (lower, at, at + c.len_utf8()))
+        })
+        .collect();
+    let segment = |highlight, text: &str| HighlightSegment {
+        highlight,
+        text: text.to_string(),
+    };
     let mut segments = Vec::new();
     let mut last = 0;
     let mut index = 0;
-    while index + needle.len() <= haystack.len() {
-        if haystack[index..index + needle.len()] == needle {
-            if index > last {
-                segments.push(HighlightSegment {
-                    highlight: false,
-                    text: chars_slice(text, last, index),
-                });
+    while !needle.is_empty() && index + needle.len() <= haystack.len() {
+        let window = &haystack[index..index + needle.len()];
+        let start = window[0].1;
+        if start >= last && window.iter().map(|c| c.0).eq(needle.iter().copied()) {
+            let end = window[needle.len() - 1].2;
+            if start > last {
+                segments.push(segment(false, &text[last..start]));
             }
-            segments.push(HighlightSegment {
-                highlight: true,
-                text: chars_slice(text, index, index + needle.len()),
-            });
-            last = index + needle.len();
-            index = last;
+            segments.push(segment(true, &text[start..end]));
+            last = end;
+            index += needle.len();
         } else {
             index += 1;
         }
     }
-    if last < text.chars().count() {
-        segments.push(HighlightSegment {
-            highlight: false,
-            text: chars_slice(text, last, text.chars().count()),
-        });
-    }
-    if segments.is_empty() {
-        segments.push(HighlightSegment {
-            highlight: false,
-            text: text.to_string(),
-        });
+    if last < text.len() || segments.is_empty() {
+        segments.push(segment(false, &text[last..]));
     }
     segments
-}
-
-fn chars_slice(text: &str, start: usize, end: usize) -> String {
-    text.chars()
-        .skip(start)
-        .take(end.saturating_sub(start))
-        .collect()
 }
 
 /// One visible row and its original index.
@@ -1610,6 +1590,16 @@ mod tests {
             identity.filename(),
             "logs_canary_scheduled__1_extract_-1_2.txt"
         );
+    }
+
+    #[test]
+    fn highlight_stays_on_the_match_after_a_character_that_grows_when_lowercased() {
+        let segments = split_by_search_query("İİ error here", "error");
+        let parts: Vec<_> = segments
+            .iter()
+            .map(|segment| (segment.text.as_str(), segment.highlight))
+            .collect();
+        assert_eq!(parts, [("İİ ", false), ("error", true), (" here", false)]);
     }
 
     #[test]
