@@ -2501,7 +2501,8 @@ mod tests {
                 retry_reason varchar(100),
                 start_date timestamptz,
                 end_date timestamptz,
-                duration double precision
+                duration double precision,
+                updated_at timestamptz
             );
             insert into task_instance (id, state) values
                 ('00000000-0000-0000-0000-000000000001', 'success'),
