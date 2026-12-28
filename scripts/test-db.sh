@@ -70,12 +70,13 @@ while IFS=$'\t' read -r dir exe; do
     db="$server/citest_run"
     ran=$((ran + 1))
     if (cd "$dir" && env \
-      AIRFLOW_ASSETS_DSN="$db" AIRFLOW_DAGPROC_DSN="$db" AIRFLOW_DAGROW_DSN="$db" \
+      AIRFLOW_ASSETS_DSN="$db" AIRFLOW_CLI_DSN="$db" AIRFLOW_DAGPROC_DSN="$db" AIRFLOW_DAGROW_DSN="$db" \
       AIRFLOW_DAGS_DSN="$db" AIRFLOW_DB_DSN="$db" AIRFLOW_EXECUTION_DSN="$db" \
       AIRFLOW_EXECUTOR_DSN="$db" AIRFLOW_HEALTH_DSN="$db" AIRFLOW_SCHEDULER_DSN="$db" \
       AIRFLOW_TRIGGERER_DSN="$db" AIRFLOW_UI_DSN="$db" AIRFLOW_UPGRADE_DSN="$db" \
       DAGSERIALIZED_DSN="$db" DAGWRITE_DSN="$db" \
       RUST_SCHEDULER_REDIS_URL=redis://localhost:16390/5 \
+      AIRFLOW_SCHEDULER_REDIS=redis://localhost:16390/7 \
       RUST_WORKER_REDIS_URL=redis://localhost:16390/5 \
       "$exe" --exact "$name" --ignored --nocapture) >"$log" 2>&1 </dev/null; then
       echo "ok   $name"
