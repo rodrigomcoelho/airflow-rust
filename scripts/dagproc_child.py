@@ -1524,8 +1524,9 @@ def _ensure_bundle(bundle) -> None:
 def bundle_refresh(bundle_name: str, recover: bool = False) -> dict:
     """Initialize or refresh one configured bundle and report its path and version.
 
-    ``recover`` is set by the manager when the previous call for this bundle was killed (a
-    timeout): the leftover git locks are cleared and the bundle is rebuilt once.
+    ``recover`` is set by the manager on its first call for this bundle (a crash of an earlier
+    process may have left git locks) and after a killed call (a timeout). Only if the bundle
+    then fails are the leftover locks cleared and the bundle rebuilt once.
     """
     from airflow.dag_processing.bundles.base import unpack_bundle_version
 
@@ -1535,7 +1536,7 @@ def bundle_refresh(bundle_name: str, recover: bool = False) -> dict:
     except BaseException:
         if not recover:
             raise
-        print(f"bundle {bundle_name}: recovering after an interrupted call", file=sys.stderr)
+        print(f"bundle {bundle_name}: clearing leftover git locks after a failed call", file=sys.stderr)
         _clear_interrupted_bundle_state(bundle)
         _BUNDLE_CACHE.pop((bundle_name, None), None)
         bundle = _cached_bundle(bundle_name)
