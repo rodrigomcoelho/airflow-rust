@@ -34,7 +34,7 @@ comparisons cover what they send, not every input. What is still missing is in
 
 | Part | Rust | Python that still runs |
 | --- | --- | --- |
-| api-server (API v2, UI, `/execution/`, auth) | front door | the original api-server, started next to it, answers what is not native; small children for plugin links, config, secrets backends and plugin timetables |
+| api-server (API v2, UI, `/execution/`, auth) | front door | the original api-server, started next to it, answers what is not native; small children for plugin links, config, secrets backends, plugin timetables and plugin listeners (called after the commit) |
 | scheduler | scheduling loop | children for executor callbacks and the task instance mutation hook |
 | dag-processor | manager | a child imports, parses and serializes Dag files and runs their callbacks |
 | worker | worker and supervisor | Airflow's task runner, one fork per task; a full Python supervisor with remote logging, OpenTelemetry and a few other settings |
@@ -46,10 +46,9 @@ The inventory probe [`harness/no-python/run.sh`](harness/no-python/run.sh) sends
 per operation and command and records which ones still reach Python
 ([list](harness/no-python/expected.txt)):
 
-- **HTTP:** 39 of 190 operations. 33 are `/ui` data routes used by the React UI (the probe runs in
-  React mode). The other six are the bulk patch of Dag runs and of task instances,
-  `POST /api/v2/assets/events`, `POST /api/v2/connections/enqueue-test`, `/security/users/list/`
-  and `/pluginsv2`.
+- **HTTP:** 36 of 190 operations. 33 are `/ui` data routes used by the React UI (the probe runs in
+  React mode). The other three are `POST /api/v2/connections/enqueue-test`, `/security/users/list/` and
+  `/pluginsv2`.
 - **CLI:** 100 of 132 commands, as called with minimal arguments. Some of them are native with their
   usual flags (see [CLI](#cli)).
 
@@ -295,6 +294,9 @@ cosign verify ghcr.io/rodrigomcoelho/airflow-rust:0.1.0 \
 ```
 
 The process, the promotion check and the maintainer steps are in [`RELEASING.md`](RELEASING.md).
+
+Before you upgrade an existing installation, read
+[Upgrading and rolling back](docs/UPGRADING.md).
 
 ## Build from source
 

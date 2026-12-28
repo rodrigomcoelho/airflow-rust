@@ -1562,6 +1562,7 @@ pub async fn create_asset_event(
         return Ok(None);
     };
     tx.commit().await?;
+    airflow_db::listeners::asset_event(asset_id, extra, partition_key).await;
     Ok(Some(CreatedAssetEvent {
         id: event.id,
         asset_id,

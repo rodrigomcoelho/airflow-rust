@@ -34,7 +34,7 @@ Uma comparação que passa cobre o que ela envia, não toda entrada possível. O
 
 | Parte | Rust | Python que ainda roda |
 | --- | --- | --- |
-| api-server (API v2, UI, `/execution/`, autenticação) | front door | o api-server original, iniciado ao lado, responde o que não é nativo; filhos pequenos para links de plugins, configuração, secrets backends e timetables de plugins |
+| api-server (API v2, UI, `/execution/`, autenticação) | front door | o api-server original, iniciado ao lado, responde o que não é nativo; filhos pequenos para links de plugins, configuração, secrets backends, timetables de plugins e listeners de plugins (chamados depois do commit) |
 | scheduler | loop de agendamento | filhos para callbacks de executor e para o hook de mutação de task instance |
 | dag-processor | gerenciador | um filho importa, faz o parse e serializa os arquivos de DAG e roda os callbacks deles |
 | worker | worker e supervisor | o task runner do Airflow, um fork por task; um supervisor Python completo com log remoto, OpenTelemetry e algumas outras configurações |
@@ -46,10 +46,9 @@ A sondagem de inventário [`harness/no-python/run.sh`](harness/no-python/run.sh)
 mínima por operação e comando e registra quais ainda chegam ao Python
 ([lista](harness/no-python/expected.txt)):
 
-- **HTTP:** 39 de 190 operações. 33 são rotas de dados `/ui` usadas pela UI React (a sondagem roda
-  em modo React). As outras seis são o patch em lote de DAG runs e de task instances,
-  `POST /api/v2/assets/events`, `POST /api/v2/connections/enqueue-test`, `/security/users/list/`
-  e `/pluginsv2`.
+- **HTTP:** 36 de 190 operações. 33 são rotas de dados `/ui` usadas pela UI React (a sondagem roda
+  em modo React). As outras três são `POST /api/v2/connections/enqueue-test`, `/security/users/list/` e
+  `/pluginsv2`.
 - **CLI:** 100 de 132 comandos, chamados com os argumentos mínimos. Alguns deles são nativos com as
   flags usuais (veja [CLI](#cli)).
 
@@ -295,6 +294,9 @@ cosign verify ghcr.io/rodrigomcoelho/airflow-rust:0.1.0 \
 ```
 
 O processo, a checagem de promoção e os passos do mantenedor estão em [`RELEASING.md`](RELEASING.md).
+
+Antes de atualizar uma instalação existente, leia
+[Upgrading and rolling back](docs/UPGRADING.md) (em inglês): atualização e rollback.
 
 ## Compilar a partir do código-fonte
 
