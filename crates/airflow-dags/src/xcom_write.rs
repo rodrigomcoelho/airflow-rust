@@ -318,18 +318,6 @@ async fn db() -> Result<&'static PgPool, ApiError> {
         .map_err(ApiError::Internal)
 }
 
-/// Pre-3.4 XCom rows live in `xcom_v1`; the reference reads both stores, while this port only
-/// handles `xcom_v2`, so a database with legacy rows keeps using the reference for writes.
-pub async fn has_legacy_rows() -> bool {
-    let Some(pool) = airflow_db::pool().await else {
-        return true;
-    };
-    sqlx::query_scalar::<_, bool>("select exists(select 1 from xcom_v1)")
-        .fetch_one(pool)
-        .await
-        .unwrap_or(true)
-}
-
 async fn resolve(
     dag_id: &str,
     run_id: &str,
@@ -393,9 +381,10 @@ async fn xcom_row(
     resolved: &crate::task_coordinates::ResolvedScope,
     key: &str,
 ) -> Result<Option<(String, Option<i32>)>, ApiError> {
+    let rows = airflow_db::xcom::ROWS;
     let sql = format!(
         "select x.task_instance_id::text as ti_id, x.mapped_length \
-           from xcom_v2 x join task_instance t on t.id = x.task_instance_id \
+           from {rows} x join task_instance t on t.id = x.task_instance_id \
           where t.dag_id = $1 and t.run_id = $2 and t.task_id = $3 and {PRODUCER_PREDICATE} \
             and x.key = $6 \
           order by x.timestamp desc limit 1"
@@ -602,16 +591,13 @@ pub async fn update(
             "The XCom with key: `{key}` with mentioned task instance doesn't exist."
         )));
     };
-    sqlx::query(
-        "update xcom_v2 set value = $2, \"timestamp\" = now(), dag_result = false \
-         where task_instance_id = $1::uuid and key = $3",
-    )
-    .bind(&ti_id)
-    .bind(&body.value)
-    .bind(key)
-    .execute(pool)
-    .await
-    .map_err(|err| ApiError::Internal(err.to_string()))?;
+    sqlx::query(sqlx::AssertSqlSafe(airflow_db::xcom::update_sql()))
+        .bind(&ti_id)
+        .bind(&body.value)
+        .bind(key)
+        .execute(pool)
+        .await
+        .map_err(|err| ApiError::Internal(err.to_string()))?;
     response(dag_id, run_id, task_id, key, &resolved).await
 }
 
@@ -633,7 +619,7 @@ pub async fn delete(
             "The XCom with key: `{key}` with mentioned task instance doesn't exist."
         )));
     };
-    sqlx::query("delete from xcom_v2 where task_instance_id = $1::uuid and key = $2")
+    sqlx::query(airflow_db::xcom::DELETE)
         .bind(&ti_id)
         .bind(key)
         .execute(pool)
