@@ -193,12 +193,13 @@ pub async fn bundle(
     let links = BundleLinks::load(pool, vec![bundle_name])
         .await
         .map_err(ApiError::from)?;
+    let bundle_url = links.url(Some(bundle_name), response.version.as_deref());
     Ok(DagBundleDetail {
         name: response.name,
         active: response.active,
         version: response.version,
         last_refreshed: response.last_refreshed,
-        bundle_url: links.url(Some(bundle_name), response.version.as_deref()),
+        bundle_url,
         team_name: response.team_name,
         import_error_count: response.import_error_count,
         dag_count,
