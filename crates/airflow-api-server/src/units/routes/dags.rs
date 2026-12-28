@@ -261,8 +261,7 @@ async fn route_9(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
         req.uri().path(),
     );
-    dags_or_proxy(
-        original,
+    airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
         params,
         req,
@@ -339,8 +338,7 @@ async fn route_14(State(original): State<Original>, req: Request) -> Response {
         "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
         req.uri().path(),
     );
-    dags_or_proxy(
-        original,
+    airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
         params,
         req,
@@ -353,7 +351,7 @@ async fn route_15(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagRuns", req.uri().path());
-    dags_or_proxy(original, "GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
+    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagRuns", params, req).await
 }
 
 async fn route_16(State(original): State<Original>, req: Request) -> Response {
@@ -410,13 +408,7 @@ async fn route_19(State(original): State<Original>, req: Request) -> Response {
         return original::proxy(State(original), req).await;
     }
     let params = path_params("/api/v2/dags/{dag_id}/dagVersions", req.uri().path());
-    dags_or_proxy(
-        original,
-        "GET /api/v2/dags/{dag_id}/dagVersions",
-        params,
-        req,
-    )
-    .await
+    airflow_dags::handle("GET /api/v2/dags/{dag_id}/dagVersions", params, req).await
 }
 
 async fn route_20(State(original): State<Original>, req: Request) -> Response {
@@ -984,8 +976,7 @@ async fn route_87(State(original): State<Original>, req: Request) -> Response {
     if sent_to_original("AIRFLOW_DAGS") {
         return original::proxy(State(original), req).await;
     }
-    dags_or_proxy(
-        original,
+    airflow_dags::handle(
         "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
         path_params(
             "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
