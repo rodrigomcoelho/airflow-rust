@@ -1,6 +1,7 @@
 //! Metadata database: DSN resolution, job rows and the `/api/v2/monitor/health` snapshot.
 
 pub mod compressed;
+pub mod line_child;
 pub mod listeners;
 pub mod port;
 #[cfg(any(test, feature = "test-support"))]

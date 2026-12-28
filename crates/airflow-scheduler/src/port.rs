@@ -18,8 +18,9 @@ use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, ExecutorName, LOCAL_EXECUTOR_PATH};
 use airflow_dags::task_settings::DagTasks;
+use airflow_dags::timetable_child;
 use airflow_executor::publish;
-use airflow_timetable::RunInfo;
+use airflow_timetable::{RunInfo, TimetableError};
 
 #[path = "schedule.rs"]
 mod schedule;
@@ -834,6 +835,66 @@ pub(crate) fn resolved_bundle_version(
     } else {
         dag_bundle_version.map(str::to_string)
     }
+}
+
+/// Where the slot after a created run comes from: a built-in timetable computes it here, the
+/// timetable child has already answered it for a plugin one.
+enum SlotSource {
+    Builtin(airflow_timetable::Timetable),
+    Plugin(Option<RunInfo>),
+}
+
+/// The run id of the pending slot (none when a run already holds it) and the slot after it, from
+/// the plugin timetable.
+async fn plugin_slot(
+    timetable: &Value,
+    serialized: &Value,
+    row: &crate::assets::DueDag,
+    existing_run_after: Option<DateTime<Utc>>,
+) -> Result<(Option<String>, Option<RunInfo>), String> {
+    let command = timetable_child::command().ok_or("timetable not ported")?;
+    let restriction = airflow_timetable::dag_time_restriction(serialized)?;
+    let request = json!({
+        "mode": "scheduled_run",
+        "timetable": timetable,
+        "slot": {
+            "next_dagrun": row.next_dagrun,
+            "data_interval_start": row.next_dagrun_data_interval_start,
+            "data_interval_end": row.next_dagrun_data_interval_end,
+            "create_after": row.next_dagrun_create_after,
+            "partition_key": row.next_dagrun_partition_key,
+            "partition_date": row.next_dagrun_partition_date,
+        },
+        "existing_run_after": existing_run_after,
+        "restriction": {
+            "earliest": restriction.earliest,
+            "latest": restriction.latest,
+            "catchup": restriction.catchup,
+        },
+    });
+    let answer = timetable_child::serve(&command, &request).await?;
+    let run_id = answer["run_id"].as_str().map(str::to_owned);
+    Ok((run_id, child_run_info(&answer["next"])?))
+}
+
+fn child_run_info(value: &Value) -> Result<Option<RunInfo>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let date = |key: &str| {
+        value[key]
+            .as_str()
+            .map(|text| airflow_timetable::parse_datetime(text, key))
+            .transpose()
+    };
+    Ok(Some(RunInfo {
+        logical_date: date("logical_date")?,
+        data_interval_start: date("data_interval_start")?,
+        data_interval_end: date("data_interval_end")?,
+        run_after: date("run_after")?.ok_or("timetable child returned no run_after")?,
+        partition_key: value["partition_key"].as_str().map(str::to_owned),
+        partition_date: date("partition_date")?,
+    }))
 }
 
 /// `Timetable.generate_run_id`: `scheduled__<run_after>` by default, and
@@ -1766,20 +1827,18 @@ impl Scheduler {
         let Some(facts) = self.dag_facts_for(tx, dag_id, &version, &hash).await? else {
             return Ok(0);
         };
-        let timetable = match airflow_timetable::from_serialized(
-            serialized.get("timetable").unwrap_or(&Value::Null),
-        ) {
-            Ok(timetable) => timetable,
+        let timetable_value = serialized.get("timetable").unwrap_or(&Value::Null);
+        // A plugin timetable is user code: the timetable child answers for it.
+        let builtin = match airflow_timetable::from_serialized(timetable_value) {
+            Ok(timetable) => Some(timetable),
+            Err(TimetableError::Unsupported(_)) if timetable_child::command().is_some() => None,
             Err(_) => {
                 println!("airflow-scheduler: skipping {dag_id}: timetable not ported");
-                if let Ok(mut dags) = self.not_ported.lock() {
-                    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                    dags.insert(dag_id.to_string(), until);
-                }
+                self.back_off(dag_id);
                 return Ok(0);
             }
         };
-        if !timetable.generates_runs() {
+        if builtin.as_ref().is_some_and(|t| !t.generates_runs()) {
             return Ok(0);
         }
         if let Some(allowed) = serialized
@@ -1792,11 +1851,33 @@ impl Scheduler {
             return Ok(0);
         }
 
-        let run_id = scheduled_run_id(
-            &timetable,
-            run_after,
-            row.next_dagrun_partition_key.as_deref(),
-        );
+        let (timetable, run_id) = match builtin {
+            Some(timetable) => {
+                let run_id = scheduled_run_id(
+                    &timetable,
+                    run_after,
+                    row.next_dagrun_partition_key.as_deref(),
+                );
+                (SlotSource::Builtin(timetable), run_id)
+            }
+            None => {
+                let existing_run_after: Option<DateTime<Utc>> = sqlx::query_scalar(
+                    "select run_after from dag_run where dag_id = $1 and logical_date = $2",
+                )
+                .bind(dag_id)
+                .bind(row.next_dagrun)
+                .fetch_optional(&mut **tx)
+                .await?;
+                match plugin_slot(timetable_value, &serialized, row, existing_run_after).await {
+                    Ok((run_id, next)) => (SlotSource::Plugin(next), run_id.unwrap_or_default()),
+                    Err(err) => {
+                        eprintln!("airflow-scheduler: skipping {dag_id}: {err}");
+                        self.back_off(dag_id);
+                        return Ok(0);
+                    }
+                }
+            }
+        };
         // A run already holding this slot or this run id is advanced past, never retried.
         let existing: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
             "select run_id, run_after from dag_run where dag_id = $1 and (logical_date = $2 or run_id = $3)",
@@ -1926,6 +2007,14 @@ impl Scheduler {
         Ok(1)
     }
 
+    /// Leave the Dag out of the next selections for a while: it stays due.
+    fn back_off(&self, dag_id: &str) {
+        if let Ok(mut dags) = self.not_ported.lock() {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            dags.insert(dag_id.to_string(), until);
+        }
+    }
+
     /// `_set_exceeds_max_active_runs` (`SJR:4666-4678`): the Dag row carries the answer into the
     /// next selection so no further run is created while it is at `max_active_runs`.
     async fn set_exceeds_max_active_runs(
@@ -1950,36 +2039,41 @@ impl Scheduler {
         dag_id: &str,
         version: Option<&str>,
         serialized: &Value,
-        timetable: &airflow_timetable::Timetable,
+        timetable: &SlotSource,
         previous: RunInfo,
     ) -> Result<(), SchedulerError> {
-        let epoch = |key: &str| {
-            serialized
-                .get(key)
-                .and_then(Value::as_f64)
-                .and_then(|value| {
-                    use chrono::TimeZone;
-                    Utc.timestamp_opt(value as i64, 0).single()
-                })
-        };
-        let restriction = airflow_timetable::TimeRestriction {
-            earliest: epoch("start_date"),
-            latest: epoch("end_date"),
-            catchup: serialized
-                .get("catchup")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-        };
-        // `next_dagrun_info_v2`, like `calculate_dagrun_date_fields`: only CronPartition differs
-        // from the classic call, and it is the one that carries the partition key and date.
-        let next = match timetable.next_dagrun_info(Some(&previous), Utc::now(), &restriction) {
-            Ok(next) => next,
-            Err(err) => {
-                // An invalid schedule value is one Dag's problem: keep its slot and retry next
-                // pass instead of ending every Dag's scheduling.
-                let err = dag_data_error(dag_id, version, err.to_string());
-                eprintln!("airflow-scheduler: skipping {err}");
-                return Ok(());
+        let next = match timetable {
+            SlotSource::Plugin(next) => next.clone(),
+            SlotSource::Builtin(timetable) => {
+                let epoch = |key: &str| {
+                    serialized
+                        .get(key)
+                        .and_then(Value::as_f64)
+                        .and_then(|value| {
+                            use chrono::TimeZone;
+                            Utc.timestamp_opt(value as i64, 0).single()
+                        })
+                };
+                let restriction = airflow_timetable::TimeRestriction {
+                    earliest: epoch("start_date"),
+                    latest: epoch("end_date"),
+                    catchup: serialized
+                        .get("catchup")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                };
+                // `next_dagrun_info_v2`, like `calculate_dagrun_date_fields`: only CronPartition differs
+                // from the classic call, and it is the one that carries the partition key and date.
+                match timetable.next_dagrun_info(Some(&previous), Utc::now(), &restriction) {
+                    Ok(next) => next,
+                    Err(err) => {
+                        // An invalid schedule value is one Dag's problem: keep its slot and retry next
+                        // pass instead of ending every Dag's scheduling.
+                        let err = dag_data_error(dag_id, version, err.to_string());
+                        eprintln!("airflow-scheduler: skipping {err}");
+                        return Ok(());
+                    }
+                }
             }
         };
         match next {
