@@ -6,6 +6,7 @@ pub mod port;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scratch;
 pub mod upgrade;
+pub mod xcom;
 
 pub use compressed::{
     MAX_DECOMPRESSED_BYTES, decode_compressed_payload, decompress_serialized_dags,
