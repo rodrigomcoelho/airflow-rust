@@ -12,8 +12,7 @@
 //!   by this stack or the reference decode strictly; rows with object pickles (datetime,
 //!   timezone, old raw `V1Pod`) keep the previous `"{}"` output until a follow-up row.
 //! - `in_loop`/`loop_iteration` come from the serialized Dag's loop tree and `dynamic_region`
-//!   ancestry; `trigger`/`triggerer_job` are answered with the values the reference produces for
-//!   a completed, non-deferred task.
+//!   ancestry.
 //! - The single route's "Task instance is mapped, add the map_index value to the URL" needs the
 //!   serialized Dag; here a row is selected by `region_index` alone.
 //!
@@ -648,7 +647,7 @@ const TI_FROM: &str = r#"
                ti.try_number, ti.max_tries, ti.hostname, ti.unixname,
                ti.pool, ti.pool_slots, ti.queue, ti.priority_weight, ti.operator,
                ti.custom_operator_name as operator_name, ti.queued_dttm, ti.scheduled_dttm, ti.pid,
-               ti.executor, ti.executor_config, ti.retry_reason, ti.retry_at,
+               ti.executor, ti.executor_config, ti.retry_reason, ti.retry_at, ti.trigger_id,
                case when ti.rendered_map_index is not null then ti.rendered_map_index
                     when (case when ti.region_id = '00000000-0000-0000-0000-000000000000'::uuid
                          or exists (select 1 from dynamic_region r where r.id = ti.region_id and r.node_id = ti.task_id)
@@ -665,6 +664,60 @@ const TI_FROM: &str = r#"
         join dag d on d.dag_id = ti.dag_id
         left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
 "#;
+
+/// `TriggerResponse` and, when a triggerer holds the trigger, its `JobResponse`. The reference
+/// always answers empty `kwargs`: they may hold secrets.
+async fn trigger_and_job(
+    pool: &PgPool,
+    id: i32,
+) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), sqlx::Error> {
+    let Some(row) = sqlx::query(
+        r#"
+        select t.classpath, t.created_date, t.queue as trigger_queue, t.triggerer_id,
+               j.id as job_id, j.dag_id, j.state, j.job_type, j.start_date, j.end_date,
+               j.latest_heartbeat, j.executor_class, j.hostname, j.unixname, j.bundle_names,
+               array(select jt.team_name from job_team jt where jt.job_id = j.id order by 1) as team_names,
+               (select coalesce(d.dag_display_name, d.dag_id) from dag d where d.dag_id = j.dag_id)
+                   as dag_display_name
+        from trigger t
+        left join job j on j.id = t.triggerer_id
+        where t.id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok((None, None));
+    };
+    let trigger = serde_json::json!({
+        "id": id,
+        "classpath": row.try_get::<String, _>("classpath")?,
+        "kwargs": "{}",
+        "created_date": isoformat_z(row.try_get("created_date")?),
+        "queue": row.try_get::<Option<String>, _>("trigger_queue")?,
+        "triggerer_id": row.try_get::<Option<i32>, _>("triggerer_id")?,
+    });
+    let job = match row.try_get::<Option<i32>, _>("job_id")? {
+        None => None,
+        Some(job_id) => Some(serde_json::json!({
+            "id": job_id,
+            "dag_id": row.try_get::<Option<String>, _>("dag_id")?,
+            "state": row.try_get::<Option<String>, _>("state")?,
+            "job_type": row.try_get::<Option<String>, _>("job_type")?,
+            "start_date": isoformat_z(row.try_get("start_date")?),
+            "end_date": isoformat_z(row.try_get("end_date")?),
+            "latest_heartbeat": isoformat_z(row.try_get("latest_heartbeat")?),
+            "executor_class": row.try_get::<Option<String>, _>("executor_class")?,
+            "hostname": row.try_get::<Option<String>, _>("hostname")?,
+            "unixname": row.try_get::<Option<String>, _>("unixname")?,
+            "team_names": row.try_get::<Vec<String>, _>("team_names")?,
+            "bundle_names": row.try_get::<Option<serde_json::Value>, _>("bundle_names")?,
+            "dag_display_name": row.try_get::<Option<String>, _>("dag_display_name")?,
+        })),
+    };
+    Ok((Some(trigger), job))
+}
 
 async fn row_to_ti(
     pool: &PgPool,
@@ -689,6 +742,10 @@ async fn row_to_ti(
     };
     let operator: Option<String> = row.try_get("operator")?;
     let custom_operator_name: Option<String> = row.try_get("operator_name")?;
+    let (trigger, triggerer_job) = match row.try_get::<Option<i32>, _>("trigger_id")? {
+        Some(id) => trigger_and_job(pool, id).await?,
+        None => (None, None),
+    };
     Ok(TaskInstance {
         id: row.try_get("id")?,
         task_id: row.try_get("task_id")?,
@@ -729,9 +786,8 @@ async fn row_to_ti(
             row.try_get::<Option<serde_json::Value>, _>("rendered_fields")?
                 .unwrap_or_else(|| serde_json::json!({})),
         ),
-        // shortcut: deferred tasks need the trigger payload; a completed task answers null.
-        trigger: None,
-        triggerer_job: None,
+        trigger,
+        triggerer_job,
         dag_version,
         team_name: if airflow_config::multi_team() {
             row.try_get("team_name")?
