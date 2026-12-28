@@ -1,6 +1,6 @@
 //! `airflow celery`.
 
-use std::process::{Command, exit};
+use std::process::exit;
 
 pub(crate) fn run(args: &[String]) -> Option<i32> {
     match args {
@@ -34,40 +34,26 @@ pub(crate) fn run(args: &[String]) -> Option<i32> {
                 }
                 index += 1;
             }
-            let binary = std::env::var("AIRFLOW_WORKER_BIN").unwrap_or_else(|_| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|exe| exe.parent().map(|dir| dir.join("airflow-worker")))
-                    .filter(|path| path.exists())
-                    .map(|path| path.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "airflow-worker".to_string())
-            });
-            let mut worker = Command::new(&binary);
-            if let Some(queues) = queues
-                && std::env::var_os("RUST_WORKER_QUEUE").is_none()
-            {
-                // `-q a,b` is a comma-delimited list of queues, as in the Celery worker.
-                worker.env("RUST_WORKER_QUEUE", queues);
-            }
-            if let Some(nodename) = nodename
-                && std::env::var_os("RUST_WORKER_NODENAME").is_none()
-            {
-                worker.env(
-                    "RUST_WORKER_NODENAME",
-                    if nodename.starts_with("celery@") {
-                        nodename
-                    } else {
-                        format!("celery@{nodename}")
-                    },
-                );
-            }
-            match worker.status() {
-                Ok(status) => exit(status.code().unwrap_or(1)),
-                Err(err) => {
-                    eprintln!("airflow: cannot start {binary}: {err}");
-                    exit(127);
+            crate::exec_native("AIRFLOW_WORKER_BIN", "airflow-worker", |worker| {
+                if let Some(queues) = queues
+                    && std::env::var_os("RUST_WORKER_QUEUE").is_none()
+                {
+                    // `-q a,b` is a comma-delimited list of queues, as in the Celery worker.
+                    worker.env("RUST_WORKER_QUEUE", queues);
                 }
-            }
+                if let Some(nodename) = nodename
+                    && std::env::var_os("RUST_WORKER_NODENAME").is_none()
+                {
+                    worker.env(
+                        "RUST_WORKER_NODENAME",
+                        if nodename.starts_with("celery@") {
+                            nodename
+                        } else {
+                            format!("celery@{nodename}")
+                        },
+                    );
+                }
+            })
         }
         _ => None,
     }

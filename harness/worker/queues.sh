@@ -76,6 +76,7 @@ wait_state() {
   return 1
 }
 
+# Run with `&` only: exec makes $! the process started, not a subshell that leaves it orphaned.
 worker_env() {
   AIRFLOW_HOME="$HOME_DIR" \
   AIRFLOW__CORE__DAGS_FOLDER="$PWD/dags" \
@@ -84,7 +85,7 @@ worker_env() {
   RUST_WORKER_PYTHON="$PWD/.venv/bin/python" \
   RUST_WORKER_EXECUTION_URL="http://localhost:18093/execution/" \
   RUST_WORKER_CONCURRENCY=2 \
-  env -u RUST_WORKER_QUEUE "$@"
+  exec env -u RUST_WORKER_QUEUE "$@"
 }
 
 # 1. Native scheduler routes each TI to its own queue; the frame routing_key follows it.

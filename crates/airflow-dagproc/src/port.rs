@@ -3192,7 +3192,9 @@ impl DagProcessor {
             return Ok(Vec::new());
         }
         let shard_count = self.workers.size().min(manifest.len()).max(1);
-        let name_dir = Path::new(&self.config.workdir).join(name);
+        // Processors can share a workdir (one per bundle on a host): each one has its own.
+        let name = format!("{name}/{}", self.job_id);
+        let name_dir = Path::new(&self.config.workdir).join(&name);
         // Keep the parent directory stable across rounds: Docker Desktop bind mounts can cache
         // a removed/recreated directory, so only rotate the per-round children inside it.
         ensure_private_dir(&name_dir)
@@ -3391,8 +3393,25 @@ pub async fn run(max_runs: Option<u32>, bundle_names: Vec<String>) -> Result<(),
     let mut config = Config::from_env()?;
     config.max_runs = max_runs;
     config.bundle_names = bundle_names;
+    // As `DagFileProcessorManager.register_exit_signals`. Without a handler a container's PID 1
+    // ignores SIGTERM until it is killed.
+    let signals = |kind| {
+        tokio::signal::unix::signal(kind)
+            .map_err(|err| Error::Config(format!("cannot handle signals: {err}")))
+    };
+    let mut terminate = signals(tokio::signal::unix::SignalKind::terminate())?;
+    let mut interrupt = signals(tokio::signal::unix::SignalKind::interrupt())?;
     let mut processor = DagProcessor::start(config).await?;
-    processor.run(max_runs).await
+    let finished = tokio::select! {
+        result = processor.run(max_runs) => Some(result),
+        _ = terminate.recv() => None,
+        _ = interrupt.recv() => None,
+    };
+    match finished {
+        Some(result) => result,
+        // Dropping the pass kills its parsing process groups; the job still ends as `success`.
+        None => processor.complete().await,
+    }
 }
 
 #[cfg(test)]
@@ -3519,6 +3538,58 @@ done
             config,
             PgPool::connect_lazy("postgres://localhost:1/airflow").expect("lazy pool"),
         )
+    }
+
+    /// `dag-processor -B a` and `-B b` on one host share the default workdir: the round of one
+    /// must not remove the files of the other, whose callbacks are already claimed.
+    #[tokio::test]
+    async fn processors_sharing_a_workdir_keep_each_others_files() {
+        let root = scratch("shared-workdir");
+        let worker = root.join("worker.sh");
+        std::fs::write(
+            &worker,
+            r#"printf '{"ok":true,"ready":true}\n'
+while IFS= read -r line; do
+  case "$line" in *'"mode":"shutdown"'*) exit 0 ;; esac
+  out=$(printf '%s' "$line" | sed 's/.*"out_dir":"\([^"]*\)".*/\1/')
+  manifest=$(printf '%s' "$line" | sed 's/.*"manifest":"\([^"]*\)".*/\1/')
+  sleep 1
+  cp "$manifest" "$out/0.json"
+  printf '{"ok":true}\n'
+done
+"#,
+        )
+        .expect("worker");
+        let processor = |job_id| {
+            let mut settings = config(
+                vec!["sh".to_string(), worker.to_string_lossy().to_string()],
+                5.0,
+            );
+            settings.workdir = root.to_string_lossy().to_string();
+            settings.child_work = settings.workdir.clone();
+            let pool = PgPool::connect_lazy("postgres://unused@localhost/unused").expect("pool");
+            let mut processor = parse_processor_with_pool(settings, pool);
+            processor.job_id = job_id;
+            processor
+        };
+        let (mut first, mut second) = (processor(1), processor(2));
+        let (mine, theirs) = ([json!("first")], [json!("second")]);
+        let late = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            second
+                .manifest_round("callbacks", "callbacks", &theirs)
+                .await
+        };
+        let (first_out, second_out) =
+            tokio::join!(first.manifest_round("callbacks", "callbacks", &mine), late);
+        for (outputs, expected) in [(first_out, &mine), (second_out, &theirs)] {
+            let outputs = outputs.expect("round");
+            let read = std::fs::read_to_string(&outputs[0].1).expect("output");
+            assert_eq!(read, serde_json::to_string(expected).expect("json"));
+        }
+        first.workers.shutdown().await;
+        second.workers.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn parse_processor_with_pool(config: Config, pool: PgPool) -> DagProcessor {
