@@ -840,7 +840,7 @@ pub(crate) fn resolved_bundle_version(
 /// Where the slot after a created run comes from: a built-in timetable computes it here, the
 /// timetable child has already answered it for a plugin one.
 enum SlotSource {
-    Builtin(airflow_timetable::Timetable),
+    Builtin(Box<airflow_timetable::Timetable>),
     Plugin(Option<RunInfo>),
 }
 
@@ -1858,7 +1858,7 @@ impl Scheduler {
                     run_after,
                     row.next_dagrun_partition_key.as_deref(),
                 );
-                (SlotSource::Builtin(timetable), run_id)
+                (SlotSource::Builtin(Box::new(timetable)), run_id)
             }
             None => {
                 let existing_run_after: Option<DateTime<Utc>> = sqlx::query_scalar(
