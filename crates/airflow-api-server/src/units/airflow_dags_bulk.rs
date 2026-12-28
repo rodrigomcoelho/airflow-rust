@@ -23,6 +23,10 @@ fn forbidden() -> Response {
 }
 
 fn api_response(error: airflow_dags::ApiError) -> Response {
+    // The text of a database error stays in the server log.
+    if let airflow_dags::ApiError::Internal(message) = &error {
+        return internal(message);
+    }
     let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json(status, error.body())
 }
