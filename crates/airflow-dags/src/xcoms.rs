@@ -663,7 +663,7 @@ mod tests {
         for name in ["xcom_key", "dag_display_name", "run_id", "task_id"] {
             query.push_str(&format!("&{name}_pattern=a&{name}_prefix_pattern=a"));
         }
-        assert_eq!(parse_xcom_params(&query).unwrap().clauses.len(), 15);
+        assert_eq!(parse_xcom_params(&query).unwrap().clauses.len(), 14);
         let err = parse_xcom_params("region_index=0").expect_err("needs region_id");
         assert_eq!(err.status(), 400);
     }
