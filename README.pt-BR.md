@@ -294,6 +294,9 @@ cosign verify ghcr.io/rodrigomcoelho/airflow-rust:0.1.0 \
 
 O processo, a checagem de promoção e os passos do mantenedor estão em [`RELEASING.md`](RELEASING.md).
 
+Antes de atualizar uma instalação existente, leia
+[Upgrading and rolling back](docs/UPGRADING.md) (em inglês): atualização e rollback.
+
 ## Compilar a partir do código-fonte
 
 Use este caminho a partir de um checkout do repositório quando quiser compilar a imagem localmente
