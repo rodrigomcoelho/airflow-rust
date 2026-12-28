@@ -129,9 +129,9 @@ fn original_cli_command(
     args: &[String],
 ) -> (Command, String) {
     if script.is_file() {
-        let mut command = Command::new("sh");
+        let mut command = Command::new("bash");
         command.arg(script).args(args);
-        return (command, format!("sh {}", script.display()));
+        return (command, format!("bash {}", script.display()));
     }
     let python = python.unwrap_or_else(|| "python3.13".to_string());
     let mut command = Command::new(&python);
@@ -148,8 +148,8 @@ mod tests {
         let args = vec!["providers".to_string(), "list".to_string()];
         let script = Path::new(ROOT).join("scripts/run-original-cli.sh");
         let (command, label) = original_cli_command(&script, None, &args);
-        assert_eq!(command.get_program(), "sh");
-        assert_eq!(label, format!("sh {}", script.display()));
+        assert_eq!(command.get_program(), "bash");
+        assert_eq!(label, format!("bash {}", script.display()));
 
         let missing = Path::new("/nonexistent/run-original-cli.sh");
         let (command, label) = original_cli_command(missing, None, &args);
