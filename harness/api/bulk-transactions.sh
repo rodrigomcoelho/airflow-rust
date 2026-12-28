@@ -69,9 +69,11 @@ tis() {
          where t.run_id = '$1' and t.task_id in ('bash','produce') and t.working_set order by 1"
 }
 
+# Both start paused, so that the request changes both rows (no change, no UPDATE in the reference).
+psql_q "update dag set is_paused=true where dag_id in ('canary','example_task_state_store_mapped')" >/dev/null
 arm boom_dag 'update on dag' "new.dag_id = 'example_task_state_store_mapped'"
 call dags /api/v2/dags/bulk '{"actions":[{"action":"update","entities":[
-  {"dag_id":"canary","is_paused":true},{"dag_id":"example_task_state_store_mapped","is_paused":true}]}]}'
+  {"dag_id":"canary","is_paused":false},{"dag_id":"example_task_state_store_mapped","is_paused":false}]}]}'
 rows "select dag_id, is_paused from dag
        where dag_id in ('canary','example_task_state_store_mapped') order by 1"
 
