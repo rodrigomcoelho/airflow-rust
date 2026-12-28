@@ -32,6 +32,8 @@ mod queueing;
 
 /// `DBLocks.SCHEDULER_CRITICAL_SECTION` (`utils/db.py`).
 const SCHEDULER_LOCK: i64 = 2;
+/// One scheduler at a time starts queued runs ("startrun").
+const START_RUNS_LOCK: i64 = 0x7374_6172_7472_756e;
 
 /// The public map index/region of a TI row (`task_instance.region_index`; the sentinel region is
 /// "no region"). Shared by the Dag and task callback contexts.
@@ -697,7 +699,7 @@ async fn reset_attempt(
 
 /// `Log(event=…, task_instance=…, extra=…)`: the coordinates come from the TI row.
 async fn insert_event_for(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     id: &str,
     event: &str,
     extra: &str,
@@ -717,7 +719,7 @@ async fn insert_event_for(
     .bind(id)
     .bind(event)
     .bind(extra)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -1591,30 +1593,27 @@ impl Scheduler {
     /// paused and logs `drain_completed`. The backfill-initializing guard is out of scope (no
     /// backfills in v1).
     async fn finalize_draining_dags(&self) -> Result<usize, SchedulerError> {
-        let rows = sqlx::query(
+        // One statement, so a Dag is never paused without its `drain_completed` row.
+        let drained = sqlx::query(
             r#"
-            update dag d
-               set is_paused = true, is_draining = false
-             where d.is_draining
-               and not exists (
-                 select 1 from dag_run dr
-                  where dr.dag_id = d.dag_id and dr.state in ('queued', 'running')
-               )
-            returning d.dag_id
+            with drained as (
+                update dag d
+                   set is_paused = true, is_draining = false
+                 where d.is_draining
+                   and not exists (
+                     select 1 from dag_run dr
+                      where dr.dag_id = d.dag_id and dr.state in ('queued', 'running')
+                   )
+                returning d.dag_id
+            )
+            insert into log (dttm, event, dag_id, owner, owner_display_name)
+            select now(), 'drain_completed', dag_id, 'scheduler', 'Scheduler' from drained
             "#,
         )
-        .fetch_all(self.pool)
-        .await?;
-        for row in &rows {
-            let dag_id: String = row.get("dag_id");
-            sqlx::query(
-                "insert into log (dttm, event, dag_id, owner, owner_display_name) values (now(), 'drain_completed', $1, 'scheduler', 'Scheduler')",
-            )
-            .bind(&dag_id)
-            .execute(self.pool)
-            .await?;
-        }
-        Ok(rows.len())
+        .execute(self.pool)
+        .await?
+        .rows_affected();
+        Ok(drained as usize)
     }
 
     /// `_create_dagruns_for_dags` (`SJR:2674-2698`): the Dag rows stay locked for the whole pass
@@ -2146,22 +2145,20 @@ impl Scheduler {
         .fetch_one(self.pool)
         .await?;
         if stuck < self.config.stuck_retries {
+            // The log row is the retry counter: it commits with the requeue or not at all.
+            let mut tx = self.pool.begin().await?;
             let updated = sqlx::query(
                 "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now(), updated_at = now() where id = $1::uuid and state = 'queued' and working_set",
             )
             .bind(id)
-            .execute(self.pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
             if updated == 1 {
-                insert_event_for(
-                    self.pool,
-                    id,
-                    "stuck in queued reschedule",
-                    reschedule_extra,
-                )
-                .await?;
+                insert_event_for(&mut *tx, id, "stuck in queued reschedule", reschedule_extra)
+                    .await?;
             }
+            tx.commit().await?;
         } else {
             let mut tx = self.pool.begin().await?;
             let attempt = lock_attempt(&mut tx, id, None).await?;
@@ -2186,16 +2183,11 @@ impl Scheduler {
             {
                 queue_task_callback(&mut tx, &row, failed_extra, None).await?;
             }
-            tx.commit().await?;
             if updated == 1 {
-                insert_event_for(
-                    self.pool,
-                    id,
-                    "stuck in queued tries exceeded",
-                    failed_extra,
-                )
-                .await?;
+                insert_event_for(&mut *tx, id, "stuck in queued tries exceeded", failed_extra)
+                    .await?;
             }
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -2331,6 +2323,17 @@ impl Scheduler {
     /// `max_active_runs` and the Dag's own limit are re-checked against the runs already started in
     /// this pass. A paused backfill starts nothing.
     async fn start_queued_runs(&self) -> Result<usize, SchedulerError> {
+        // The limits are counted and then applied, so one scheduler at a time does it; the others
+        // skip to their next pass. The lock is released with `section`, on every return path. The
+        // starts themselves stay autocommit, each visible as soon as it is made.
+        let mut section = self.pool.begin().await?;
+        let locked: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
+            .bind(START_RUNS_LOCK)
+            .fetch_one(&mut *section)
+            .await?;
+        if !locked {
+            return Ok(0);
+        }
         let running = sqlx::query(
             r#"
             select dag_id, backfill_id, count(*) as running
@@ -2393,6 +2396,7 @@ impl Scheduler {
                 started += 1;
             }
         }
+        section.commit().await?;
         Ok(started)
     }
 
