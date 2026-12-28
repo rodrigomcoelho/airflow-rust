@@ -477,6 +477,16 @@ else:
 print("total=%s rows=%s" % (body.get("total_entries"), ",".join(rows)))
 PY
 }
+# An archived attempt that kept its XCom: 3.4.1 lists only the current attempt's rows.
+psql_q "insert into task_instance
+        select (jsonb_populate_record(ti, jsonb_build_object(
+                  'id', '00000000-0000-7000-8000-000000000408', 'working_set', null, 'try_number', 99))).*
+          from task_instance ti
+         where ti.dag_id='example_task_group' and ti.run_id='group_1'
+           and ti.task_id='section_2.task_1' and ti.working_set;
+        insert into xcom_v2 (id, task_instance_id, key, value, \"timestamp\", dag_result)
+        values (gen_random_uuid(), '00000000-0000-7000-8000-000000000408', 'archived_only', '1'::jsonb,
+                '2026-11-19T00:00:03Z', false)" >/dev/null
 {
   # XCom filters and ordering, dagVersions filters and the asset event partition-key regexp.
   for query in order_by=key order_by=-key 'order_by=timestamp&order_by=-key' 'order_by=-run_after&order_by=key' \
@@ -489,6 +499,8 @@ PY
       'unknown_key=ignored'; do
     listed "$XCOM?$query"
   done
+  listed "$XCOM"
+  listed "/api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries?xcom_key=archived_only"
   raw "$XCOM?region_index=0"
   raw "$XCOM?order_by=id"
   raw "$XCOM?region_index=0&order_by=id"

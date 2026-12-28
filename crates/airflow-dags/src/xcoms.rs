@@ -281,6 +281,8 @@ pub async fn entries(
 ) -> Result<XcomCollection, sqlx::Error> {
     let mut clauses = xcom_scope(dag_id, run_id, task_id);
     clauses.extend(params.clauses.iter().cloned());
+    // Archived attempts keep their rows; the reference's ORM hook hides them.
+    clauses.push(new_clause("t.working_set", Vec::new()));
     if let Some(map_index) = params.map_index {
         clauses.push(new_clause(
             format!("{PUBLIC_MAP_INDEX} = ?"),
