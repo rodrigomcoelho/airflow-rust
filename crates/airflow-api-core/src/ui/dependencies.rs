@@ -264,7 +264,7 @@ async fn scheduling_graph(
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<DependencyGraph, ApiError> {
     let rows = sqlx::query(
-        "select distinct on (sd.dag_id) sd.dag_id, sd.data -> 'dag' as dag \
+        "select distinct on (sd.dag_id) sd.dag_id, sd.data #> '{dag,dag_dependencies}' as deps \
          from serialized_dag sd join dag d on d.dag_id = sd.dag_id \
          where not coalesce(d.is_stale, false) \
          order by sd.dag_id, sd.created_at desc",
@@ -281,10 +281,9 @@ async fn scheduling_graph(
         if !is_readable(readable_dags, &dag_id) {
             continue;
         }
-        let dag: Option<Value> = row.try_get("dag").map_err(internal)?;
-        let deps = dag
+        let deps: Option<Value> = row.try_get("deps").map_err(internal)?;
+        let deps = deps
             .as_ref()
-            .and_then(|dag| dag.get("dag_dependencies"))
             .and_then(Value::as_array)
             .map(|deps| {
                 deps.iter()
