@@ -414,7 +414,7 @@ async fn call(worker: &mut Worker, request: &Request) -> Result<Refresh, Failure
         "recover": request.recover,
     });
     worker.send(&payload).await.map_err(Failure::Child)?;
-    let reply = match tokio::time::timeout(request.timeout, worker.receive()).await {
+    let reply = match tokio::time::timeout(request.timeout, worker.receive_reply()).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(message)) => return Err(Failure::Child(message)),
         Err(_) => {
@@ -630,6 +630,41 @@ done
             ["good", "bad"],
             "the healthy bundle goes first: {order:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_bundle_error_keeps_the_child_and_asks_for_no_recovery() {
+        let dir = temp_dir("provider");
+        let marker = dir.join("spawns");
+        let child = fake_child(
+            &dir,
+            &format!(
+                r#"echo spawn >> {}
+printf '{{"ok":true,"ready":true}}\n'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  printf '{{"ok":false,"error":"git down","id":%s}}\n' "$id"
+done
+"#,
+                marker.display()
+            ),
+        );
+        let mut refreshes = refreshes(child);
+        refreshes.tick(&[spec("one", false), spec("two", false)]);
+        let started = Instant::now();
+        while !["one", "two"]
+            .iter()
+            .all(|name| refreshes.states.get(*name).is_some_and(|s| s.failures > 0))
+            && started.elapsed() < Duration::from_secs(10)
+        {
+            refreshes.collect();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let state = refreshes.states.get("one").expect("state");
+        assert_eq!(state.last_error.as_deref(), Some("git down"));
+        assert!(!state.recover, "nothing was interrupted: the locks stay");
+        let spawns = fs::read_to_string(&marker).unwrap_or_default();
+        assert_eq!(spawns.lines().count(), 1, "the child is still sane");
     }
 
     #[tokio::test]
