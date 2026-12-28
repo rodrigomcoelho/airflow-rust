@@ -289,6 +289,20 @@ fn parse_bundle_names(raw: &str) -> Option<Vec<String>> {
     )
 }
 
+fn remove_contents(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Make `path` a directory this process owns and only it can write. The work directory lives
 /// under a shared temp root by default (`/tmp/airflow-dagproc`), so a directory (or symlink)
 /// planted by another local user must be refused: the manifests and result files read back from it
@@ -1921,6 +1935,7 @@ impl DagProcessor {
                     }
                     actions += 1;
                 }
+                self.discard_round("callbacks");
             }
         }
 
@@ -2759,6 +2774,7 @@ impl DagProcessor {
                 Err(err) => println!("airflow-dagproc: next run for {dag_id} failed: {err}"),
             }
         }
+        self.discard_round("next");
         store::upsert_next_runs(self.pool, &rows).await?;
         Ok(())
     }
@@ -3176,6 +3192,12 @@ impl DagProcessor {
         Ok(())
     }
 
+    /// Drop the files of a consumed round, so a stopped processor leaves only empty directories.
+    fn discard_round(&self, name: &str) {
+        let dir = Path::new(&self.config.workdir).join(name);
+        remove_contents(&dir.join(self.job_id.to_string()));
+    }
+
     /// Write one manifest per pool slot into the workdir, run the shards concurrently, and
     /// return each output file with the manifest index it belongs to, sorted by that index.
     async fn manifest_round(
@@ -3188,21 +3210,14 @@ impl DagProcessor {
             return Ok(Vec::new());
         }
         let shard_count = self.workers.size().min(manifest.len()).max(1);
-        let name_dir = Path::new(&self.config.workdir).join(name);
+        // Processors can share a workdir (one per bundle on a host): each one has its own.
+        let name = format!("{name}/{}", self.job_id);
+        let name_dir = Path::new(&self.config.workdir).join(&name);
         // Keep the parent directory stable across rounds: Docker Desktop bind mounts can cache
         // a removed/recreated directory, so only rotate the per-round children inside it.
         ensure_private_dir(&name_dir)
             .map_err(|err| Error::Child(format!("{}: {err}", name_dir.display())))?;
-        if let Ok(entries) = std::fs::read_dir(&name_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
-                    let _ = std::fs::remove_dir_all(&path);
-                } else {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
-        }
+        remove_contents(&name_dir);
         let round = self.workers.next_round();
         let round_dir = name_dir.join(round.to_string());
         ensure_private_dir(&round_dir)
@@ -3515,6 +3530,58 @@ done
             config,
             PgPool::connect_lazy("postgres://localhost:1/airflow").expect("lazy pool"),
         )
+    }
+
+    /// `dag-processor -B a` and `-B b` on one host share the default workdir: the round of one
+    /// must not remove the files of the other, whose callbacks are already claimed.
+    #[tokio::test]
+    async fn processors_sharing_a_workdir_keep_each_others_files() {
+        let root = scratch("shared-workdir");
+        let worker = root.join("worker.sh");
+        std::fs::write(
+            &worker,
+            r#"printf '{"ok":true,"ready":true}\n'
+while IFS= read -r line; do
+  case "$line" in *'"mode":"shutdown"'*) exit 0 ;; esac
+  out=$(printf '%s' "$line" | sed 's/.*"out_dir":"\([^"]*\)".*/\1/')
+  manifest=$(printf '%s' "$line" | sed 's/.*"manifest":"\([^"]*\)".*/\1/')
+  sleep 1
+  cp "$manifest" "$out/0.json"
+  printf '{"ok":true}\n'
+done
+"#,
+        )
+        .expect("worker");
+        let processor = |job_id| {
+            let mut settings = config(
+                vec!["sh".to_string(), worker.to_string_lossy().to_string()],
+                5.0,
+            );
+            settings.workdir = root.to_string_lossy().to_string();
+            settings.child_work = settings.workdir.clone();
+            let pool = PgPool::connect_lazy("postgres://unused@localhost/unused").expect("pool");
+            let mut processor = parse_processor_with_pool(settings, pool);
+            processor.job_id = job_id;
+            processor
+        };
+        let (mut first, mut second) = (processor(1), processor(2));
+        let (mine, theirs) = ([json!("first")], [json!("second")]);
+        let late = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            second
+                .manifest_round("callbacks", "callbacks", &theirs)
+                .await
+        };
+        let (first_out, second_out) =
+            tokio::join!(first.manifest_round("callbacks", "callbacks", &mine), late);
+        for (outputs, expected) in [(first_out, &mine), (second_out, &theirs)] {
+            let outputs = outputs.expect("round");
+            let read = std::fs::read_to_string(&outputs[0].1).expect("output");
+            assert_eq!(read, serde_json::to_string(expected).expect("json"));
+        }
+        first.workers.shutdown().await;
+        second.workers.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn parse_processor_with_pool(config: Config, pool: PgPool) -> DagProcessor {
