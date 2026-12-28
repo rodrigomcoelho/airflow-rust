@@ -56,7 +56,8 @@ async fn partitioned_apdrs_fire_once_and_clear_stale_rows() {
         timetable["__var"].as_object().expect("timetable var"),
     );
 
-    let carried = Utc::now() - chrono::Duration::days(2);
+    // PostgreSQL keeps microseconds; Linux clocks have nanoseconds.
+    let carried = chrono::SubsecRound::trunc_subsecs(Utc::now(), 6) - chrono::Duration::days(2);
     let event = add_event(&pool, source).await;
     let first = add_apdr(
         &pool,

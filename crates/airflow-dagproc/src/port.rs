@@ -744,34 +744,38 @@ impl Worker {
             .map_err(|err| format!("flush failed: {err}"))
     }
 
-    pub(crate) async fn receive(&mut self) -> Result<Value, String> {
+    /// One reply line as the child sent it, `ok: false` included: `Err` means the child itself
+    /// could not answer.
+    pub(crate) async fn receive_reply(&mut self) -> Result<Value, String> {
         let mut line = String::new();
         match self.stdout.read_line(&mut line).await {
             Ok(0) => Err(format!("worker exited{}", self.stderr_suffix())),
-            Ok(_) => {
-                let reply: Value = serde_json::from_str(line.trim())
-                    .map_err(|err| format!("invalid worker reply ({err}): {}", line.trim()))?;
-                if reply.get("ok").and_then(Value::as_bool) == Some(false) {
-                    let error = reply
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown error");
-                    return Err(error.to_string());
-                }
-                if let Some(failures) = reply
-                    .get("failures")
-                    .and_then(Value::as_u64)
-                    .filter(|failures| *failures > 0)
-                {
-                    return Err(format!(
-                        "{failures} child(ren) exited non-zero{}",
-                        self.stderr_suffix()
-                    ));
-                }
-                Ok(reply)
-            }
+            Ok(_) => serde_json::from_str(line.trim())
+                .map_err(|err| format!("invalid worker reply ({err}): {}", line.trim())),
             Err(err) => Err(format!("read failed: {err}{}", self.stderr_suffix())),
         }
+    }
+
+    pub(crate) async fn receive(&mut self) -> Result<Value, String> {
+        let reply = self.receive_reply().await?;
+        if reply.get("ok").and_then(Value::as_bool) == Some(false) {
+            let error = reply
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error");
+            return Err(error.to_string());
+        }
+        if let Some(failures) = reply
+            .get("failures")
+            .and_then(Value::as_u64)
+            .filter(|failures| *failures > 0)
+        {
+            return Err(format!(
+                "{failures} child(ren) exited non-zero{}",
+                self.stderr_suffix()
+            ));
+        }
+        Ok(reply)
     }
 
     fn stderr_suffix(&self) -> String {
