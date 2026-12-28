@@ -349,7 +349,7 @@ pub async fn handle_enqueue_connection_test(req: Request) -> Response {
     }
 
     let connection_id = input.connection_id.as_str();
-    let existing = match airflow_conn::connection_team(connection_id).await {
+    let existing = match airflow_conn::stored_connection_team(connection_id).await {
         Ok(existing) => existing,
         Err(err) => return server_error(err),
     };

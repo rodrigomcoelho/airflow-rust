@@ -894,7 +894,7 @@ pub async fn connection_test_by_token(token: &str) -> Result<Option<ConnectionTe
 
 /// The team of a stored connection: `None` when there is no such connection, `Some(None)` when it
 /// has no team.
-pub async fn connection_team(conn_id: &str) -> Result<Option<Option<String>>, String> {
+pub async fn stored_connection_team(conn_id: &str) -> Result<Option<Option<String>>, String> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;

@@ -21,8 +21,8 @@ pub use port::{
     delete_pool, delete_variable_row, insert_connection, insert_connection_bulk,
     insert_connection_test, insert_pool, insert_variable, overwrite_connection_bulk, pool,
     pool_exists, pools, pools_page, pools_page_scoped, python_json_pretty, redact_value,
-    should_hide_value_for_key, team_exists, update_connection, update_connection_bulk,
-    update_connection_masked, update_pool, update_variable, update_variable_masked,
-    upsert_variable_bulk, variable, variable_exists, variable_keys, variables, variables_page,
-    variables_page_scoped,
+    should_hide_value_for_key, stored_connection_team, team_exists, update_connection,
+    update_connection_bulk, update_connection_masked, update_pool, update_variable,
+    update_variable_masked, upsert_variable_bulk, variable, variable_exists, variable_keys,
+    variables, variables_page, variables_page_scoped,
 };
