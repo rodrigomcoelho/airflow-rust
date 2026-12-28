@@ -198,8 +198,9 @@ pub async fn entries(
         ));
     }
     let (where_clause, binds) = render(clauses);
+    let rows = airflow_db::xcom::ROWS;
     let count_sql = format!(
-        "select count(*) from xcom_v2 x join task_instance t on t.id = x.task_instance_id {where_clause}"
+        "select count(*) from {rows} x join task_instance t on t.id = x.task_instance_id {where_clause}"
     );
     let count = bind_all_scalar(
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql)),
@@ -216,7 +217,7 @@ pub async fn entries(
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
                coalesce(t.task_display_name, t.task_id) as task_display_name,
                dr.run_after, bt.team_name as team_name
-        from xcom_v2 x
+        from {rows} x
         join task_instance t on t.id = x.task_instance_id
         join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
         join dag d on d.dag_id = t.dag_id
@@ -297,7 +298,7 @@ async fn query_detail(
             region_index,
         } => (Some(region_id.to_string()), region_index),
     };
-    let row = sqlx::query(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"
         select x.key, x.value, x.timestamp, dr.logical_date,
                (case when t.region_id = '00000000-0000-0000-0000-000000000000'::uuid
@@ -309,7 +310,7 @@ async fn query_detail(
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
                coalesce(t.task_display_name, t.task_id) as task_display_name,
                dr.run_after, bt.team_name as team_name
-        from xcom_v2 x
+        from {} x
         join task_instance t on t.id = x.task_instance_id
         join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
         join dag d on d.dag_id = t.dag_id
@@ -327,7 +328,8 @@ async fn query_detail(
         order by x.timestamp desc
         limit 1
         "#,
-    )
+        airflow_db::xcom::ROWS
+    )))
     .bind(dag_id)
     .bind(run_id)
     .bind(task_id)

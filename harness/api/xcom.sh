@@ -124,6 +124,31 @@ values
    '{"x": 1}'::jsonb, '2026-11-19T00:00:05Z', false);
 SQL
 
+# Pre-3.4 rows of `produce`: one only in xcom_v1, one hidden by xcom_v2, and three to write to.
+psql_stdin >/dev/null <<'SQL'
+insert into legacy_task_data_owner (dag_id, task_id, run_id, map_index, task_instance_id)
+select dag_id, task_id, run_id, -1, id from task_instance
+ where dag_id='canary' and run_id='xcom_1' and task_id='produce' and working_set;
+insert into xcom_v1 (dag_run_id, dag_id, run_id, task_id, map_index, key, value, "timestamp", dag_result, mapped_length)
+select r.id, 'canary', 'xcom_1', 'produce', -1, v.key, v.value, '2026-11-19T00:00:06Z'::timestamptz, false, v.length
+from dag_run r,
+  (values ('old', '{"v": 1}'::jsonb, 3), ('plain', '"hidden"'::jsonb, null),
+          ('oldpatch', '1'::jsonb, 2), ('olddelete', '2'::jsonb, null),
+          ('both', '"legacy"'::jsonb, null)) as v(key, value, length)
+where r.dag_id='canary' and r.run_id='xcom_1';
+insert into xcom_v2 (id, task_instance_id, key, value, "timestamp", dag_result)
+select gen_random_uuid(), id, 'both', '"new"'::jsonb, '2026-11-19T00:00:07Z', false
+  from task_instance where dag_id='canary' and run_id='xcom_1' and task_id='produce' and working_set;
+SQL
+
+send() {
+  printf '### %s %s %s\n' "$1" "$2" "${3:-}"
+  curl -sS -o /tmp/xcom-body.json -w 'status=%{http_code}\n' -X "$1" \
+    -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' ${3:+-d "$3"} "$BASE$2"
+  sed -E 's/20[0-9]{2}-[0-9]{2}-[0-9]{2}T[^"]+/<t>/g' /tmp/xcom-body.json
+  echo
+}
+
 hit() {
   printf '### %s\n' "$1"
   curl -sS -o /tmp/xcom-body.json -w 'status=%{http_code}\n' \
@@ -184,6 +209,22 @@ LOOP_REGION='22222222-2222-4222-8222-222222222222'
   hit "$DEFERRABLE/loopregional?region_id=$LOOP_REGION&region_index=5"
   hit "$DEFERRABLE/loopregional?region_id=$LOOP_REGION&region_index=5&map_index=-1"
   hit "$DEFERRABLE/loopregional?region_id=$LOOP_REGION&region_index=5&map_index=1"
+  for key in old plain oldpatch olddelete both; do
+    hit "$DETAIL/$key"
+  done
+  hit "$DETAIL?limit=100"
+  send POST "$DETAIL" '{"key":"old","value":9}'
+  send PATCH "$DETAIL/oldpatch" '{"value":{"patched":true}}'
+  send PATCH "$DETAIL/both" '{"value":"patched"}'
+  send DELETE "$DETAIL/olddelete"
+  send DELETE "$DETAIL/both"
+  send DELETE "$DETAIL/olddelete"
+  send PATCH "$DETAIL/olddelete" '{"value":1}'
+  hit "$DETAIL/oldpatch"
+  hit "$DETAIL/both"
+  psql_q "select 'v1', key, value from xcom_v1 union all
+          select 'v2', key || ' ' || coalesce(mapped_length::text, '-') || ' ' || dag_result, value
+            from xcom_v2 where key in ('plain','old','oldpatch','olddelete','both') order by 1, 2"
 } > /tmp/xcom-out.txt
 if [ "$MODE" = "--rust" ]; then
   if [ -f "$FALLBACK_LOG" ] && grep -q 'xcomEntries' "$FALLBACK_LOG"; then
