@@ -3393,8 +3393,25 @@ pub async fn run(max_runs: Option<u32>, bundle_names: Vec<String>) -> Result<(),
     let mut config = Config::from_env()?;
     config.max_runs = max_runs;
     config.bundle_names = bundle_names;
+    // As `DagFileProcessorManager.register_exit_signals`. Without a handler a container's PID 1
+    // ignores SIGTERM until it is killed.
+    let signals = |kind| {
+        tokio::signal::unix::signal(kind)
+            .map_err(|err| Error::Config(format!("cannot handle signals: {err}")))
+    };
+    let mut terminate = signals(tokio::signal::unix::SignalKind::terminate())?;
+    let mut interrupt = signals(tokio::signal::unix::SignalKind::interrupt())?;
     let mut processor = DagProcessor::start(config).await?;
-    processor.run(max_runs).await
+    let finished = tokio::select! {
+        result = processor.run(max_runs) => Some(result),
+        _ = terminate.recv() => None,
+        _ = interrupt.recv() => None,
+    };
+    match finished {
+        Some(result) => result,
+        // Dropping the pass kills its parsing process groups; the job still ends as `success`.
+        None => processor.complete().await,
+    }
 }
 
 #[cfg(test)]

@@ -56,6 +56,8 @@ jobs:
         if: steps.change.outputs.light != 'true'
         with:
           workspaces: "."
+          # Restored everywhere, written by main only, to keep the 10 GB cache budget.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check formatting
         if: steps.change.outputs.light != 'true'

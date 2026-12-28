@@ -123,6 +123,9 @@ jobs:
           rustup default 1.99.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # One copy is 730 MB: written by main only, to keep the 10 GB cache budget.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build
         run: |

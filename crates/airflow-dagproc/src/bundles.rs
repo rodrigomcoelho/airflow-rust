@@ -453,7 +453,6 @@ async fn call(worker: &mut Worker, request: &Request) -> Result<Refresh, Failure
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     fn spec(name: &str, local: bool) -> BundleSpec {
         BundleSpec {
@@ -473,9 +472,9 @@ mod tests {
 
     fn fake_child(dir: &std::path::Path, body: &str) -> Vec<String> {
         let path = dir.join("child.sh");
-        fs::write(&path, format!("#!/bin/sh\n{body}")).expect("script");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
-        vec![path.to_string_lossy().into_owned()]
+        fs::write(&path, body).expect("script");
+        // Read by sh, never exec'd: a test forking meanwhile holds the write fd (ETXTBSY).
+        vec!["/bin/sh".into(), path.to_string_lossy().into_owned()]
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -747,14 +746,13 @@ done
         hang.refresh_interval = Some(0.05);
         refreshes.tick(&[hang]);
         let started = Instant::now();
-        while !marker.exists() && started.elapsed() < Duration::from_secs(5) {
+        // `>` creates the file before the pid is in it: wait for the whole line.
+        let mut written = String::new();
+        while !written.ends_with('\n') && started.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(20)).await;
+            written = fs::read_to_string(&marker).unwrap_or_default();
         }
-        let pid: i32 = fs::read_to_string(&marker)
-            .expect("grandchild pid")
-            .trim()
-            .parse()
-            .expect("pid");
+        let pid: i32 = written.trim().parse().expect("pid");
         assert!(alive(pid));
         let started = Instant::now();
         while refreshes
