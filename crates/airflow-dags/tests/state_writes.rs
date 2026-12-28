@@ -87,6 +87,8 @@ async fn writes_act_on_the_state_a_concurrent_writer_left() {
     // The code under test connects through `airflow_db::pool()`, which reads this setting.
     unsafe { std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn()) };
     let pool = scratch.pool().clone();
+    // Every case runs; what went wrong is reported together.
+    let mut wrong: Vec<String> = Vec::new();
     for sql in [
         "insert into dag_bundle (name, active, template_params) values ('dags-folder', true, '{}') on conflict do nothing",
         "insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type, \
@@ -121,11 +123,13 @@ async fn writes_act_on_the_state_a_concurrent_writer_left() {
         release(&pool, writer, 1)
     );
     cleared.expect("clear");
-    assert_eq!(
-        states(&pool, "finishes").await,
-        [(Some("success".to_string()), None), (None, Some(true))],
-        "clear of task instances: the finished attempt is archived, not left restarting"
-    );
+    let archived = [(Some("success".to_string()), None), (None, Some(true))];
+    let found = states(&pool, "finishes").await;
+    if found != archived {
+        wrong.push(format!(
+            "clear of task instances over a finishing task: {found:?}"
+        ));
+    }
 
     // The same through the clear of a whole run.
     run(&pool, "finishes_run", "running").await;
@@ -139,11 +143,10 @@ async fn writes_act_on_the_state_a_concurrent_writer_left() {
         release(&pool, writer, 1)
     );
     cleared.expect("clear run");
-    assert_eq!(
-        states(&pool, "finishes_run").await,
-        [(Some("success".to_string()), None), (None, Some(true))],
-        "clear of a run: the finished attempt is archived, not left restarting"
-    );
+    let found = states(&pool, "finishes_run").await;
+    if found != archived {
+        wrong.push(format!("clear of a run over a finishing task: {found:?}"));
+    }
 
     // Two clears of the same run at once.
     run(&pool, "twice", "success").await;
@@ -158,13 +161,13 @@ async fn writes_act_on_the_state_a_concurrent_writer_left() {
         airflow_dags::clear_task_instances("clear_cols", body, None),
         release(&pool, writer, 2)
     );
-    first.expect("first clear");
-    second.expect("second clear");
-    assert_eq!(
-        states(&pool, "twice").await,
-        [(Some("success".to_string()), None), (None, Some(true))],
-        "one archived attempt and one pending one"
-    );
+    for error in [first.err(), second.err()].into_iter().flatten() {
+        wrong.push(format!("two clears at once: {error:?}"));
+    }
+    let found = states(&pool, "twice").await;
+    if found != archived {
+        wrong.push(format!("two clears at once: {found:?}"));
+    }
 
     // A run that starts again while it is being deleted stays.
     run(&pool, "restarted", "success").await;
@@ -177,10 +180,12 @@ async fn writes_act_on_the_state_a_concurrent_writer_left() {
         airflow_dags::delete_run("clear_cols", "restarted"),
         release(&pool, writer, 1)
     );
-    assert!(deleted.is_err(), "a running run is not deleted");
     let kept: i64 = sqlx::query_scalar("select count(*) from dag_run where run_id = 'restarted'")
         .fetch_one(&pool)
         .await
         .expect("count");
-    assert_eq!(kept, 1);
+    if deleted.is_ok() || kept != 1 {
+        wrong.push("a run that started again was deleted".to_string());
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
