@@ -87,8 +87,12 @@ jobs:
           retention-days: 14
 
   teams-rust:
-    name: Multi-team Rust (amd64)
+    name: Multi-team Rust (amd64, ${{ matrix.id }}/2)
     if: inputs.build-artifacts != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        id: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -126,13 +130,16 @@ jobs:
         env:
           UI_PARITY_IMAGE: rust-airflow:ci
           UI_PARITY_TEAMS_RUST: "1"
-        run: bash harness/ui-parity/run.sh teams
+          # Test counts per shard, chosen by measured time. Only the balance depends on them:
+          # Playwright gives every test to one shard whatever the weights are.
+          PWTEST_SHARD_WEIGHTS: "48:33"
+        run: bash harness/ui-parity/run.sh teams --fully-parallel --shard=${{ matrix.id }}/2
 
       - name: Upload the multi-team artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ui-parity-teams-rust
+          name: ui-parity-teams-rust-${{ matrix.id }}
           path: harness/ui-parity/artifacts
           if-no-files-found: ignore
           retention-days: 14
@@ -142,7 +149,9 @@ jobs:
     # A manual run only refreshes the React baseline; dispatch "Build the image" for full parity.
     if: inputs.build-artifacts != ''
     # Four runners split the tests one by one (`--fully-parallel` only sets the shard granularity:
-    # each runner still uses the config's single worker). A fifth serves both UIs below a path, like
+    # each runner still uses the config's single worker). Equal test counts gave 1 to 8 minutes of
+    # tests per runner, so PWTEST_SHARD_WEIGHTS below holds the counts that even out the time; every
+    # test still runs in exactly one shard whatever they are. A fifth serves both UIs below a path, like
     # `[api] base_url = https://host/airflow/`, and compares a few routes there.
     strategy:
       fail-fast: false
@@ -211,6 +220,7 @@ jobs:
         env:
           UI_PARITY_IMAGE: rust-airflow:ci
           UI_PARITY_BASE_PATH: ${{ matrix.base-path }}
+          PWTEST_SHARD_WEIGHTS: "165:46:52:66"
           ARGS: ${{ matrix.args }}
         run: |
           read -ra args <<< "$ARGS"

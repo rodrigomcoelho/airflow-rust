@@ -11,11 +11,14 @@ updates:
       include: scope
 
   - package-ecosystem: github-actions
-    directory: "/"
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
-    # Security updates only; version-update PRs stay off.
-    open-pull-requests-limit: 0
+    # One grouped pull request a week keeps the pinned actions current; the pins stay full SHAs.
+    open-pull-requests-limit: 1
+    groups:
+      actions:
+        patterns: ["*"]
     commit-message:
       prefix: "chore"
       include: scope
