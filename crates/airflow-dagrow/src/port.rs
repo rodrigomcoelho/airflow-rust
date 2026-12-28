@@ -787,28 +787,73 @@ fn expand_cron_preset(expression: &str) -> String {
 
 /// The `cron_descriptor` subset used by `CronMixin._describe_with_dom_dow_fix` (`_cron.py:105-146`).
 ///
-/// Ported shapes: every minute, `*/n` minutes, a fixed minute every hour, a fixed hour/minute, and
-/// a fixed hour/minute on one weekday. Anything else (day-of-month, month, lists, ranges, six
-/// fields) returns `None` instead of an approximation.
+/// Time: every minute, `*/n` minutes, a fixed minute every hour, or a fixed hour and minute. Day
+/// of month, month and weekday: `*`, one value, an ascending range or a list; month also `*/n`.
+/// Anything else (hour ranges or steps, `L`, `#`, names, six fields) returns `None` instead of an
+/// approximation.
 fn cron_description(expression: &str) -> Option<String> {
     let fields: Vec<&str> = expression.split_whitespace().collect();
     let [minute, hour, day_of_month, month, day_of_week] = fields.as_slice() else {
         return None;
     };
-    if *month != "*" || *day_of_month != "*" {
-        return None;
-    }
-
+    let time = time_description(minute, hour)?;
+    let month = match *month {
+        "*" => String::new(),
+        field => match field.strip_prefix("*/") {
+            Some(step) => {
+                let step = canonical(step, 2, 12)?;
+                format!(", every {step} months")
+            }
+            None => match Field::parse(field, 1, 12)? {
+                Field::One(one) => format!(", only in {}", month_name(one)),
+                Field::Range(from, to) => {
+                    format!(", {} through {}", month_name(from), month_name(to))
+                }
+                Field::List(items) => {
+                    format!(", only in {}", join(items.into_iter().map(month_name)))
+                }
+            },
+        },
+    };
+    let day = match *day_of_month {
+        "*" => None,
+        field => Some(match Field::parse(field, 1, 31)? {
+            Field::One(one) => format!(", on day {one} of the month"),
+            Field::Range(from, to) => format!(", between day {from} and {to} of the month"),
+            Field::List(items) => format!(
+                ", on day {} of the month",
+                join(items.into_iter().map(|day| day.to_string()))
+            ),
+        }),
+    };
     let weekday = match *day_of_week {
         "*" => None,
-        day => Some(weekday_name(day)?),
+        field => Some(match Field::parse(field, 0, 7)? {
+            Field::One(one) => format!(", only on {}", weekday_name(one)),
+            // `0-7` names Sunday at both ends and the reference rewrites it.
+            Field::Range(0, 7) => return None,
+            Field::Range(from, to) => {
+                format!(", {} through {}", weekday_name(from), weekday_name(to))
+            }
+            // `0` and `7` are both Sunday: the reference drops the repeat.
+            Field::List(items) if items.contains(&0) && items.contains(&7) => return None,
+            Field::List(items) => {
+                format!(", only on {}", join(items.into_iter().map(weekday_name)))
+            }
+        }),
     };
-
-    if *hour == "*" {
-        if weekday.is_some() {
-            return None;
+    // Both restricted: cron runs on either, described as two sentences (`_cron.py:127-141`).
+    Some(match (day, weekday) {
+        (Some(day), Some(weekday)) => {
+            format!("{time}{day}{month} (or) {time}{weekday}{month}")
         }
-        return match *minute {
+        (day, weekday) => format!("{time}{}{month}", day.or(weekday).unwrap_or_default()),
+    })
+}
+
+fn time_description(minute: &str, hour: &str) -> Option<String> {
+    if hour == "*" {
+        return match minute {
             "*" => Some("Every minute".to_owned()),
             step => {
                 if let Some(count) = step.strip_prefix("*/") {
@@ -819,24 +864,59 @@ fn cron_description(expression: &str) -> Option<String> {
                         Some(format!("Every {count} minutes"))
                     }
                 } else {
-                    let minute = single_value(minute, 59)?;
-                    match minute {
+                    match single_value(minute, 59)? {
                         0 => Some("Every hour".to_owned()),
-                        1 => Some("At 1 minute past the hour".to_owned()),
                         minute => Some(format!("At {minute} minutes past the hour")),
                     }
                 }
             }
         };
     }
-
     let hour = single_value(hour, 23)?;
     let minute = single_value(minute, 59)?;
-    let base = format!("At {hour:02}:{minute:02}");
-    Some(match weekday {
-        Some(day) => format!("{base}, only on {day}"),
-        None => base,
-    })
+    Some(format!("At {hour:02}:{minute:02}"))
+}
+
+/// A day-of-month, month or weekday field.
+enum Field {
+    One(u32),
+    Range(u32, u32),
+    List(Vec<u32>),
+}
+
+impl Field {
+    fn parse(field: &str, min: u32, max: u32) -> Option<Self> {
+        let value = |text| canonical(text, min, max);
+        if let Some((from, to)) = field.split_once('-') {
+            let (from, to) = (value(from)?, value(to)?);
+            return (from < to).then_some(Self::Range(from, to));
+        }
+        let items: Vec<u32> = field.split(',').map(value).collect::<Option<_>>()?;
+        match items.as_slice() {
+            [one] => Some(Self::One(*one)),
+            _ => {
+                let distinct = (1..items.len()).all(|at| !items[..at].contains(&items[at]));
+                distinct.then_some(Self::List(items))
+            }
+        }
+    }
+}
+
+/// A number written without sign or leading zero: the reference echoes day numbers as typed.
+fn canonical(text: &str, min: u32, max: u32) -> Option<u32> {
+    let value: u32 = text.parse().ok()?;
+    ((min..=max).contains(&value) && value.to_string() == text).then_some(value)
+}
+
+/// `A`, `A and B`, `A, B, and C`.
+fn join(items: impl Iterator<Item = impl std::fmt::Display>) -> String {
+    let items: Vec<String> = items.map(|item| item.to_string()).collect();
+    match items.as_slice() {
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+        [] => String::new(),
+    }
 }
 
 fn single_value(field: &str, max: u32) -> Option<u32> {
@@ -846,17 +926,35 @@ fn single_value(field: &str, max: u32) -> Option<u32> {
     field.parse::<u32>().ok().filter(|value| *value <= max)
 }
 
-fn weekday_name(field: &str) -> Option<&'static str> {
-    Some(match single_value(field, 7)? {
-        0 | 7 => "Sunday",
-        1 => "Monday",
-        2 => "Tuesday",
-        3 => "Wednesday",
-        4 => "Thursday",
-        5 => "Friday",
-        6 => "Saturday",
-        _ => return None,
-    })
+fn month_name(month: u32) -> &'static str {
+    const NAMES: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    NAMES[month as usize - 1]
+}
+
+fn weekday_name(day: u32) -> &'static str {
+    const NAMES: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    NAMES[day as usize % 7]
 }
 
 /// Python's `str(datetime.timedelta)` from the serialized `total_seconds()` (`_delta.py:47-49`).
@@ -1028,6 +1126,28 @@ mod tests {
             ("0 0 * * *", "At 00:00"),
             ("0 0 * * 1", "At 00:00, only on Monday"),
             ("0 1 * * 3", "At 01:00, only on Wednesday"),
+            ("1 * * * *", "At 1 minutes past the hour"),
+            ("0 0 1 * *", "At 00:00, on day 1 of the month"),
+            (
+                "0 0 1 */3 *",
+                "At 00:00, on day 1 of the month, every 3 months",
+            ),
+            (
+                "0 0 1 1 *",
+                "At 00:00, on day 1 of the month, only in January",
+            ),
+            ("0 0 1,15 * *", "At 00:00, on day 1 and 15 of the month"),
+            ("0 0 * 1-3 *", "At 00:00, January through March"),
+            ("0 9 * * 1-5", "At 09:00, Monday through Friday"),
+            (
+                "0 9 * * 1,3,5",
+                "At 09:00, only on Monday, Wednesday, and Friday",
+            ),
+            (
+                "0 0 1-5 2 1-5",
+                "At 00:00, between day 1 and 5 of the month, only in February (or) \
+                 At 00:00, Monday through Friday, only in February",
+            ),
         ] {
             assert_eq!(
                 cron_description(expression).as_deref(),
@@ -1035,9 +1155,10 @@ mod tests {
                 "{expression}"
             );
         }
-        // Day-of-month / ranges are outside the ported subset.
-        assert_eq!(cron_description("0 0 1 * *"), None);
-        assert_eq!(cron_description("10-20 * * * *"), None);
+        // Outside the ported subset: no description rather than an approximation.
+        for expression in ["10-20 * * * *", "0 9-17 * * *", "0 0 L * *", "0 0 * * 0,7"] {
+            assert_eq!(cron_description(expression), None, "{expression}");
+        }
     }
 
     #[test]
