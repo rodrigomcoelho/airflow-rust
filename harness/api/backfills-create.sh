@@ -287,6 +287,8 @@ create trigger backfill_slow_insert before insert on backfill
     # Drop the reference's duplicate, so that the counts below compare one winner on both sides.
     dup="(select max(id) from backfill where dag_id='example_branch_datetime_operator_2')"
     psql_q "delete from dag_run where backfill_id = $dup; delete from backfill where id = $dup" >/dev/null
+    # Later responses print backfill ids: give the duplicate's one back.
+    psql_q "select setval(pg_get_serial_sequence('backfill', 'id'), max(id)) from backfill" >/dev/null
   fi
 
   if [ "$MODE" = "--rust" ] && [ -s "$CHILD_LOG" ]; then
