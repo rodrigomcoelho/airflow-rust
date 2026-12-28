@@ -784,7 +784,8 @@ fn write_needs_original(unit: &str, req: &Request) -> bool {
     sent_to_original(unit) || !airflow_conn::is_json_content_type(req.headers())
 }
 
-/// The reference runs plugin listeners inside state patches and asset events; the port does not.
+/// The reference runs plugin listeners inside state patches and asset events; without
+/// `RUST_API_LISTENER_CHILD` the port cannot.
 async fn has_write_hooks() -> bool {
     ::airflow_dags::metadata::api_write_hooks().await
 }

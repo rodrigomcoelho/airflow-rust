@@ -18,15 +18,15 @@ compatibility metadata.
 
 | rust-airflow | Apache Airflow |
 | --- | --- |
-| `0.1.x` | `3.4.1` |
+| `0.x` | `3.4.1` |
 
 ## The flow
 
 ```
 push to main
   │
-  ├─ image.yml ──────────────► build only, amd64 + arm64 (nothing published)
-  ├─ quickstart.yml ─────────► compose from the commit under test, image built in the run
+  ├─ image.yml ──────────────► build and test only (no image tags published)
+  │    └─ quickstart.yml ────► compose from the commit under test, image built in the run
   └─ release-please.yml ─────► opens or updates the release PR "chore: release X.Y.Z"
                                    │
               maintainer runs      │  Release candidate (workflow_dispatch, from main)
@@ -61,11 +61,12 @@ moves the stable tags.
 
 ## 1. Validation on main and pull requests
 
-Every push to `main` and every pull request builds the image for both architectures and runs
-`quickstart.yml` against the commit under test, with the image built in the run and the browser
-smoke. Neither workflow publishes anything: no branch, commit, version or RC tags. Only the release
-candidate (through the reusable `workflow_call` path) and the final promotion publish image tags.
-To run unreleased code, build from a checkout with `compose.build.yaml`.
+`image.yml` runs on every push to `main` and every pull request. It builds amd64 and arm64 on
+`main` and only amd64 on a pull request, then calls `quickstart.yml` against the commit under test,
+with the image built in the run and the browser smoke. A pull request that changes only
+documentation or harness scripts skips the build. These runs publish no image tags: only the
+release candidate (through the reusable `workflow_call` path) and the final promotion do. To run
+unreleased code, build from a checkout with `compose.build.yaml`.
 
 ## 2. The release PR
 
@@ -87,7 +88,8 @@ mismatched `Cargo.lock`.
 
 ## 3. Cut a release candidate
 
-The maintainer dispatches **Release candidate** from `main` (`rc` empty). The workflow:
+The maintainer dispatches **Release candidate** from `main` (`rc` and `ref` empty; `ref` is only for
+[a release PR merged before its RC](#troubleshooting)). The workflow:
 
 1. Finds the single open release PR labelled `autorelease: pending`.
 2. Reads `X.Y.Z` from the PR head and checks that `version.txt` agrees.
@@ -106,7 +108,7 @@ line and the machine-readable marker
 `<!-- rust-airflow:quickstart-passed version=X.Y.Z-rc.N -->`. The final promotion checks that marker.
 Assets are the compose file pinned to the RC image and `SHA256SUMS`.
 
-Testers verify and run the RC:
+Testers verify and run the RC, in a directory with the `.env` from the README quick start:
 
 ```bash
 cosign verify ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1 \
@@ -155,35 +157,22 @@ released tree.
 `1.0.0` on and only for the latest stable release. A patch release on an older line still publishes
 `X.Y.Z` and `X.Y`, but does not move `latest` or `X`.
 
-## Maintainer steps for the first release
+## Maintainer steps for a release
 
-### `0.1.0-rc.1`
-
-1. Merge the release-flow PR to `main` with a squash merge and a visible conventional title (for
-   example `ci: add the release flow`). Do not add `Release-As`: the first release is `0.1.0` by
-   configuration.
-2. Wait for **Release please** to open `chore: release 0.1.0`. Confirm it is the only open PR with
-   the `autorelease: pending` label.
-3. Actions → **Release candidate** → *Run workflow*, branch `main`, `rc` empty.
-4. Wait for the pre-release `v0.1.0-rc.1`. Confirm its assets, the green quickstart on both
-   architectures and the image `ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1`.
-5. Testers run the RC compose or set
-   `AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1` and verify the signature.
-6. If anything fails: fix it on `main`, wait for release-please to update the release PR, and run
-   the RC workflow again. It creates `v0.1.0-rc.2`; do not merge the release PR until an RC of the
-   current tree has passed.
-
-### `0.1.0`
-
-1. Confirm `v0.1.0-rc.N` belongs to the current release PR tree and its quickstart passed.
-2. Squash-merge the release PR. Do not push other commits to `main` between the RC and the merge.
-3. release-please creates `v0.1.0` and the GitHub Release; **Promote the release** runs
-   automatically. If it fails, the error says why; cut a new RC and repeat.
-4. Verify the release assets, the tags `0.1.0`, `0.1`, `latest`, the signature on
-   `ghcr.io/rodrigomcoelho/airflow-rust:0.1.0`, and the OCI label
+1. Confirm `chore: release X.Y.Z` is the only open PR with the `autorelease: pending` label.
+2. Actions → **Release candidate** → *Run workflow*, branch `main`, `rc` and `ref` empty.
+3. Wait for the pre-release `vX.Y.Z-rc.N`. Confirm its assets, the green quickstart on both
+   architectures and the image `ghcr.io/rodrigomcoelho/airflow-rust:X.Y.Z-rc.N`.
+4. Testers run the RC compose or set
+   `AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:X.Y.Z-rc.N` and verify the signature.
+5. If anything fails: fix it on `main`, wait for release-please to update the release PR, and run
+   the RC workflow again; do not merge the release PR until an RC of the current tree has passed.
+6. Squash-merge the release PR. Do not push other commits to `main` between the RC and the merge.
+7. release-please creates `vX.Y.Z` and the GitHub Release; **Promote the release** runs
+   automatically.
+8. Verify the release assets, the tags `X.Y.Z`, `X.Y`, `latest`, the signature on
+   `ghcr.io/rodrigomcoelho/airflow-rust:X.Y.Z`, and the OCI label
    `io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.1`.
-5. From then on, `main` is validated on every push but publishes nothing; the next release PR
-   starts from `0.1.0`.
 
 ### Promoting a release by hand
 
@@ -198,8 +187,8 @@ tree, quickstart, signature and digest checks.
 - **Repository settings.** Enable *Allow GitHub Actions to create and approve pull requests* so
   release-please can open the release PR. The package `ghcr.io/rodrigomcoelho/airflow-rust` must be
   writable by the repository's `GITHUB_TOKEN` (the default for a package linked to the repository).
-- **Permissions.** Workflows default to `contents: read`; `packages: write` is limited to the image
-  and signing jobs, `id-token: write` only to the RC signing job, and `contents: write` only to the
+- **Permissions.** Workflows default to `contents: read`; `packages: write` is limited to the image,
+  signing and promotion jobs, `id-token: write` only to the RC signing job, and `contents: write` only to the
   release PR, RC and promotion jobs.
 - **Concurrency.** `release-please` has its own fixed group; release candidates and releases share
   `release-flow`, both with `cancel-in-progress: false`, so two RCs or two releases cannot race and a
@@ -211,18 +200,16 @@ tree, quickstart, signature and digest checks.
 - **Image labels.** RC images carry the target stable version in `org.opencontainers.image.version`
   (`0.1.0`) and the RC tag in `org.opencontainers.image.ref.name` (`0.1.0-rc.1`). That way the
   promoted stable image keeps the correct version label without a rebuild.
-- **First release.** `.release-please-manifest.json` starts empty and `initial-version` is `0.1.0`,
-  so the first release PR is `0.1.0` even though the workspace already carries that version.
 - **Failed RC.** The git tag is only created after the image, signature and quickstart pass. If an
   earlier step fails, rerun the workflow with the same RC number (or leave it empty).
 
 ## Troubleshooting
 
-- **Promotion fails with a tree mismatch.** The tested tree is not the released tree. If the release
-  PR is still open, do not merge it: run the RC workflow again on the current PR head. If the PR was
-  already merged, release-please already created `vX.Y.Z`; the stable image tags were not moved.
-  Do not advertise that release. Cut the next patch from `main` and release it with its own RC, or
-  delete the untested GitHub release and tag explicitly before retrying the same version.
+- **Promotion fails with a tree mismatch or without a release candidate.** The stable image tags
+  were not moved. If the release PR is still open, do not merge it: run the RC workflow again on the
+  current PR head. If it was already merged, release-please has created `vX.Y.Z`: run **Release
+  candidate** from `main` with `ref` = `vX.Y.Z`, then run **Promote the release** with
+  `tag` = `vX.Y.Z`.
 - **Promotion fails on the signature.** The identity is
   `release-candidate.yml@refs/heads/main`; an RC dispatched from another branch or tag is rejected.
   Re-cut the RC from `main`.

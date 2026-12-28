@@ -503,6 +503,7 @@ step "api/auth" auth_ab
 step "api/token" bash harness/api/token.sh
 step "api/writes" writes_ab
 step "api/native-writes" native_writes_ab
+step api/listeners bash harness/api/listeners.sh
 # Multi-team (their own PostgreSQL and reference api-server): each script compares by itself.
 step "api/teams-writes-admin" sh harness/api/teams-writes-admin.sh
 step "api/teams-writes-bulk" sh harness/api/teams-writes-bulk.sh

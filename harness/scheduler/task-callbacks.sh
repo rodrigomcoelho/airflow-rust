@@ -103,11 +103,23 @@ for _ in $(seq 1 120); do
   sleep 2
 done
 
+# The scheduler finishes the run in a later loop than the one that fails the task, so the callback
+# can run first.
+run_state() { psql_q "select state from dag_run where dag_id = 'task_callback_probe' and run_id = 'task_callback_1'"; }
+for _ in $(seq 1 60); do
+  case "$(run_state)" in success|failed) break ;; esac
+  sleep 1
+done
+case "$(run_state)" in
+  success|failed) ;;
+  *) echo "the run did not finish: state [$(run_state)]" >&2; exit 1 ;;
+esac
+
 printf '### callback\n'
 cat logs/task_callback_probe.txt 2>/dev/null || echo missing
 printf '### ti\n'
 psql_q "select state from task_instance where dag_id = 'task_callback_probe' and run_id = 'task_callback_1' and task_id = 'hang'"
 printf '### run\n'
-psql_q "select state from dag_run where dag_id = 'task_callback_probe' and run_id = 'task_callback_1'"
+run_state
 printf '### rows\n'
 psql_q "select count(*) from callback where type = 'dag_processor'"
