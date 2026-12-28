@@ -11,6 +11,7 @@ mod triggerer;
 mod users;
 
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, exit};
 
@@ -76,7 +77,7 @@ async fn main() {
         Some("dag-processor") => dag_processor::run(rest),
         Some("dags") => dags::run(rest).await,
         Some("db") => db::run(rest).await,
-        Some("scheduler") => scheduler::run(rest).await,
+        Some("scheduler") => scheduler::run(rest),
         Some("triggerer") => triggerer::run(rest).await,
         Some("users") => users::run(rest).await,
         _ => None,
@@ -93,14 +94,31 @@ async fn main() {
     let python = std::env::var("AIRFLOW_PYTHON")
         .ok()
         .filter(|value| !value.is_empty());
-    let (mut command, label) = original_cli_command(&script, python, &args);
-    match command.status() {
-        Ok(status) => exit(status.code().unwrap_or(1)),
-        Err(err) => {
-            eprintln!("airflow: cannot run the original CLI ({label}): {err}");
-            exit(127);
-        }
-    }
+    let (command, label) = original_cli_command(&script, python, &args);
+    exec(command, &format!("the original CLI ({label})"));
+}
+
+/// Replaces this process with `command`, so that signals from the container or the service
+/// manager reach the daemon itself; a waiting parent would take them and leave it unaware.
+fn exec(mut command: Command, label: &str) -> ! {
+    let err = command.exec();
+    eprintln!("airflow: cannot start {label}: {err}");
+    exit(127);
+}
+
+/// `exec` of a native binary: `env_override`, else the one next to this executable, else `PATH`.
+fn exec_native(env_override: &str, name: &str, configure: impl FnOnce(&mut Command)) -> ! {
+    let binary = std::env::var(env_override).unwrap_or_else(|_| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+            .filter(|path| path.exists())
+            .map(|path| path.to_string_lossy().to_string())
+            .unwrap_or_else(|| name.to_string())
+    });
+    let mut command = Command::new(&binary);
+    configure(&mut command);
+    exec(command, &binary)
 }
 
 /// The host checkout delegates to `scripts/run-original-cli.sh`. The packaged image does not copy
@@ -111,9 +129,9 @@ fn original_cli_command(
     args: &[String],
 ) -> (Command, String) {
     if script.is_file() {
-        let mut command = Command::new("sh");
+        let mut command = Command::new("bash");
         command.arg(script).args(args);
-        return (command, format!("sh {}", script.display()));
+        return (command, format!("bash {}", script.display()));
     }
     let python = python.unwrap_or_else(|| "python3.13".to_string());
     let mut command = Command::new(&python);
@@ -130,8 +148,8 @@ mod tests {
         let args = vec!["providers".to_string(), "list".to_string()];
         let script = Path::new(ROOT).join("scripts/run-original-cli.sh");
         let (command, label) = original_cli_command(&script, None, &args);
-        assert_eq!(command.get_program(), "sh");
-        assert_eq!(label, format!("sh {}", script.display()));
+        assert_eq!(command.get_program(), "bash");
+        assert_eq!(label, format!("bash {}", script.display()));
 
         let missing = Path::new("/nonexistent/run-original-cli.sh");
         let (command, label) = original_cli_command(missing, None, &args);
