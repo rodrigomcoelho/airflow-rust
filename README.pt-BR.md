@@ -106,7 +106,7 @@ a ponta.
 
 ### Pré-requisitos
 
-- Docker Engine com Compose v2.14 ou mais novo (Docker Desktop ou colima no macOS).
+- Docker Engine com Compose v2.17 ou mais novo (Docker Desktop ou colima no macOS).
 - No macOS com colima, rode o quick start dentro do seu diretório home (por exemplo `~/airflow`): o
   colima compartilha apenas o home com os containers por padrão, então em `/tmp` ou outros caminhos
   os mounts de `dags/`, `logs/` e `config/` ficam vazios e a DAG nunca aparece.

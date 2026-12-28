@@ -50,7 +50,7 @@ later.
 On 0.3.0 the scheduler runs the tasks. The compose file gives it 5 minutes to finish them on
 `docker compose stop` or `down`, and stops it before the API server. Raise `stop_grace_period` above
 your longest task. If you keep your own compose file, add both: `stop_grace_period` on
-`airflow-scheduler`, and a `depends_on` for a healthy `airflow-apiserver`.
+`airflow-scheduler`, and a `depends_on` for a healthy `airflow-apiserver` with `restart: true`.
 
 ### Upgrade
 
@@ -66,9 +66,10 @@ docker compose ps                # wait until the services are healthy
 
 Then unpause your Dags.
 
-On 0.3.0, a later `docker compose up -d` that recreates the services still fails the tasks that are
-running, because the old API server is removed before they finish. Stop the services that run tasks
-first: `docker compose stop airflow-scheduler airflow-worker`.
+A later `docker compose up -d` that replaces the API server first stops the scheduler and the
+worker and waits for their tasks, because the compose file sets `restart: true` on their
+`depends_on` for `airflow-apiserver`. If you keep your own compose file, add it too. With an older
+compose file, stop them yourself first: `docker compose stop airflow-scheduler airflow-worker`.
 
 Do not keep the 0.2.0 compose file with the 0.3.0 image. The services start and look healthy, but
 the worker and the scheduler get 10 seconds instead of 5 minutes to finish their tasks on a stop, and the API server

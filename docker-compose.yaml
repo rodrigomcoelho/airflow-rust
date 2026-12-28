@@ -135,9 +135,11 @@ services:
     restart: always
     depends_on:
       <<: *rust-common-depends-on
-      # Also the stop order: draining tasks report to the api-server, so it stops after this.
+      # Draining tasks report to the api-server: it stops after this service, and `restart`
+      # makes `up` stop this service before it replaces the api-server.
       airflow-apiserver:
         condition: service_healthy
+        restart: true
       airflow-init:
         condition: service_completed_successfully
 
@@ -179,6 +181,7 @@ services:
       <<: *rust-common-depends-on
       airflow-apiserver:
         condition: service_healthy
+        restart: true
       airflow-init:
         condition: service_completed_successfully
 
