@@ -289,20 +289,6 @@ fn parse_bundle_names(raw: &str) -> Option<Vec<String>> {
     )
 }
 
-fn remove_contents(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
-            let _ = std::fs::remove_dir_all(&path);
-        } else {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-}
-
 /// Make `path` a directory this process owns and only it can write. The work directory lives
 /// under a shared temp root by default (`/tmp/airflow-dagproc`), so a directory (or symlink)
 /// planted by another local user must be refused: the manifests and result files read back from it
@@ -1935,7 +1921,6 @@ impl DagProcessor {
                     }
                     actions += 1;
                 }
-                self.discard_round("callbacks");
             }
         }
 
@@ -2774,7 +2759,6 @@ impl DagProcessor {
                 Err(err) => println!("airflow-dagproc: next run for {dag_id} failed: {err}"),
             }
         }
-        self.discard_round("next");
         store::upsert_next_runs(self.pool, &rows).await?;
         Ok(())
     }
@@ -3192,12 +3176,6 @@ impl DagProcessor {
         Ok(())
     }
 
-    /// Drop the files of a consumed round, so a stopped processor leaves only empty directories.
-    fn discard_round(&self, name: &str) {
-        let dir = Path::new(&self.config.workdir).join(name);
-        remove_contents(&dir.join(self.job_id.to_string()));
-    }
-
     /// Write one manifest per pool slot into the workdir, run the shards concurrently, and
     /// return each output file with the manifest index it belongs to, sorted by that index.
     async fn manifest_round(
@@ -3217,7 +3195,16 @@ impl DagProcessor {
         // a removed/recreated directory, so only rotate the per-round children inside it.
         ensure_private_dir(&name_dir)
             .map_err(|err| Error::Child(format!("{}: {err}", name_dir.display())))?;
-        remove_contents(&name_dir);
+        if let Ok(entries) = std::fs::read_dir(&name_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
+                    let _ = std::fs::remove_dir_all(&path);
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
         let round = self.workers.next_round();
         let round_dir = name_dir.join(round.to_string());
         ensure_private_dir(&round_dir)
