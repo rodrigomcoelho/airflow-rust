@@ -211,6 +211,230 @@ pub async fn handle_default_connections(req: Request) -> Response {
     }
 }
 
+const TEST_TOKEN_HEADER: &str = "Airflow-Connection-Test-Token";
+
+/// `GET /api/v2/connections/enqueue-test`: the status of an enqueued test, by its token.
+pub async fn handle_connection_test_status(req: Request) -> Response {
+    let claims = match crate::auth::claims(crate::auth::token(&req)).await {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let Some(token) = req
+        .headers()
+        .get(TEST_TOKEN_HEADER)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+    else {
+        return api_response(airflow_dags::api_error::unprocessable(vec![
+            serde_json::json!({
+                "type": "missing",
+                "loc": ["header", TEST_TOKEN_HEADER],
+                "msg": "Field required",
+                "input": null,
+            }),
+        ]));
+    };
+    let not_found = || {
+        json(
+            StatusCode::NOT_FOUND,
+            detail(&format!("No connection test found for token: `{token}`")),
+        )
+    };
+    let test = match airflow_conn::connection_test_by_token(&token).await {
+        Ok(Some(test)) => test,
+        Ok(None) => return not_found(),
+        Err(err) => return server_error(err),
+    };
+    let access = match airflow_api_core::admin::connection_test_permissions(&claims).await {
+        Ok(permissions) => permissions.access,
+        Err(error) => {
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::error::body(&error),
+            );
+        }
+    };
+    // A caller who may not read the connection gets the same answer as for an unknown token.
+    let in_scope = match (&test.team_name, &access.team_scope) {
+        (Some(team), Some(scope)) => scope.contains(team),
+        _ => true,
+    };
+    if !access.can_read || !in_scope {
+        return not_found();
+    }
+    let body = serde_json::json!({
+        "token": token,
+        "connection_id": test.connection_id,
+        "state": test.state,
+        "result_message": test.result_message,
+        "created_at": pydantic_datetime(test.created_at),
+    });
+    json(StatusCode::OK, body.to_string())
+}
+
+fn pydantic_datetime(value: chrono::DateTime<chrono::Utc>) -> String {
+    let format = if value.timestamp_subsec_micros() == 0 {
+        "%Y-%m-%dT%H:%M:%SZ"
+    } else {
+        "%Y-%m-%dT%H:%M:%S%.6fZ"
+    };
+    value.format(format).to_string()
+}
+
+/// `_ensure_executor_is_configured`: the alias, module path or class name of a configured executor.
+fn unconfigured_executor(
+    requested: &str,
+    configured: &[airflow_config::executor::ExecutorName],
+) -> Option<String> {
+    let known = configured.iter().any(|name| {
+        name.alias.as_deref() == Some(requested)
+            || name.module_path == requested
+            || name.class_name() == requested
+    });
+    if known {
+        return None;
+    }
+    let names = configured
+        .iter()
+        .map(|name| Value::from(name.alias.as_deref().unwrap_or(&name.module_path)))
+        .collect();
+    Some(format!(
+        "Executor '{requested}' is not configured. Configured executors: {}",
+        airflow_dags::stringify::python_repr(&Value::Array(names))
+    ))
+}
+
+/// `POST /api/v2/connections/enqueue-test`: stores a `pending` test for a worker and returns the
+/// token that polls it.
+pub async fn handle_enqueue_connection_test(req: Request) -> Response {
+    let claims = match crate::auth::claims(crate::auth::token(&req)).await {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    let query = req.uri().query().unwrap_or_default().to_string();
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await else {
+        return json(StatusCode::BAD_REQUEST, detail("body too large"));
+    };
+    if serde_json::from_slice::<Value>(&bytes).is_err()
+        && let Some(response) = json_parse_error(&bytes)
+    {
+        return response;
+    }
+    crate::action_log::record_parts(
+        "enqueue_connection_test",
+        "POST",
+        &query,
+        &HashMap::new(),
+        audit_log_body(&parts.headers, &bytes),
+        claims.sub.as_deref(),
+    )
+    .await;
+    let parsed = airflow_dags::api_error::parse_body(&bytes)
+        .and_then(|map| airflow_api_core::admin_write::parse_connection_test_request(&map));
+    let (input, options) = match parsed {
+        Ok(parsed) => parsed,
+        Err(err) => return api_response(err),
+    };
+    if let Err(error) = airflow_api_core::admin::ensure_test_connection_enabled() {
+        return json(StatusCode::FORBIDDEN, detail(&error.message));
+    }
+    if let Some(requested) = &options.executor {
+        let configured = match airflow_config::executor::executor_names() {
+            Ok(configured) => configured,
+            Err(err) => return server_error(err.to_string()),
+        };
+        if let Some(message) = unconfigured_executor(requested, &configured) {
+            return json(StatusCode::UNPROCESSABLE_ENTITY, detail(&message));
+        }
+    }
+
+    let connection_id = input.connection_id.as_str();
+    let existing = match airflow_conn::connection_team(connection_id).await {
+        Ok(existing) => existing,
+        Err(err) => return server_error(err),
+    };
+    let body_team = input.team_name.clone().flatten();
+    if let Some(team) = &existing
+        && body_team.is_some()
+        && *team != body_team
+    {
+        return json(
+            StatusCode::FORBIDDEN,
+            detail(&format!(
+                "team_name `{}` does not match the team of connection `{connection_id}`.",
+                body_team.unwrap_or_default()
+            )),
+        );
+    }
+    let commit_allows_update = existing.is_some() && options.commit_on_success;
+    let team_name = existing.unwrap_or(body_team);
+    let method = if commit_allows_update { "PUT" } else { "POST" };
+    let team_body = serde_json::json!({ "team_name": team_name }).to_string();
+    match authorize_single(
+        Some(&claims),
+        method,
+        super::simple_auth::TeamResource::Connection,
+        Some(connection_id),
+        team_body.as_bytes(),
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(AuthError::Forbidden) => {
+            return json(
+                StatusCode::FORBIDDEN,
+                detail(&format!(
+                    "You are not authorized to test connection `{connection_id}`."
+                )),
+            );
+        }
+        Err(error) => return auth_error_response(error),
+    }
+
+    let id = uuid::Uuid::now_v7().to_string();
+    // Two v4 UUIDs: 244 random bits, within the column's 64 characters.
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let test = airflow_conn::NewConnectionTest {
+        id: &id,
+        token: &token,
+        connection_id,
+        conn_type: &input.conn_type,
+        host: input.host.as_ref().and_then(Option::as_deref),
+        login: input.login.as_ref().and_then(Option::as_deref),
+        password: input.password.as_deref(),
+        schema: input.schema.as_ref().and_then(Option::as_deref),
+        port: input.port.flatten(),
+        extra: input.extra.as_ref().and_then(Option::as_deref),
+        commit_on_success: options.commit_on_success,
+        commit_allows_update,
+        executor: options.executor.as_deref(),
+        queue: options.queue.as_deref(),
+        team_name: team_name.as_deref(),
+    };
+    match airflow_conn::insert_connection_test(test).await {
+        Ok(()) => json(
+            StatusCode::ACCEPTED,
+            serde_json::json!({
+                "token": token,
+                "connection_id": connection_id,
+                "state": "pending",
+            })
+            .to_string(),
+        ),
+        Err(err) if is_unique_violation(&err) => json(
+            StatusCode::CONFLICT,
+            detail(&format!(
+                "An active connection test already exists for connection_id `{connection_id}`."
+            )),
+        ),
+        Err(err) => server_error(err),
+    }
+}
+
 /// `POST /api/v2/connections/test` (`routes/public/connections.py:324-390`).
 ///
 /// Validation and provider hooks live in the Python metadata child; this handler owns the route
@@ -1574,5 +1798,26 @@ impl<'a> Rebuilt<'a> {
         request
             .body(Body::from(self.body))
             .unwrap_or_else(|_| Request::new(Body::empty()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_requested_executor_matches_alias_path_or_class() {
+        let configured =
+            airflow_config::executor::parse_executor_names("LocalExecutor,mine:a.b.Custom", false)
+                .expect("valid executors");
+        for name in ["LocalExecutor", "mine", "a.b.Custom", "Custom"] {
+            assert_eq!(unconfigured_executor(name, &configured), None, "{name}");
+        }
+        assert_eq!(
+            unconfigured_executor("Nope", &configured).as_deref(),
+            Some(
+                "Executor 'Nope' is not configured. Configured executors: ['LocalExecutor', 'mine']"
+            )
+        );
     }
 }

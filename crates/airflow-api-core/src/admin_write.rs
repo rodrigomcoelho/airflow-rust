@@ -606,6 +606,43 @@ pub fn parse_connection_input(
     map: &Map<String, Value>,
     update_mask: Option<Vec<String>>,
 ) -> Result<ConnectionInput, ApiError> {
+    connection_input(map, update_mask, &[], |_| {})
+}
+
+/// The fields `ConnectionTestRequestBody` adds to `ConnectionBody`.
+#[derive(Debug, Default)]
+pub struct ConnectionTestOptions {
+    pub commit_on_success: bool,
+    pub executor: Option<String>,
+    pub queue: Option<String>,
+}
+
+pub fn parse_connection_test_request(
+    map: &Map<String, Value>,
+) -> Result<(ConnectionInput, ConnectionTestOptions), ApiError> {
+    let mut options = ConnectionTestOptions::default();
+    let own = ["commit_on_success", "executor", "queue"];
+    let input = connection_input(map, None, &own, |errors| {
+        match map.get("commit_on_success") {
+            Some(Value::Null) => errors.push(bool_value_error("commit_on_success", &Value::Null)),
+            _ => {
+                options.commit_on_success = bool_field(map, "commit_on_success", errors)
+                    .flatten()
+                    .unwrap_or_default();
+            }
+        }
+        options.executor = string_field(map, "executor", errors).flatten();
+        options.queue = string_field(map, "queue", errors).flatten();
+    })?;
+    Ok((input, options))
+}
+
+fn connection_input(
+    map: &Map<String, Value>,
+    update_mask: Option<Vec<String>>,
+    own_fields: &[&str],
+    own_errors: impl FnOnce(&mut Vec<Value>),
+) -> Result<ConnectionInput, ApiError> {
     let mut errors = Vec::new();
     let connection_id = connection_id_error(map, &mut errors);
     let conn_type = match map.get("conn_type") {
@@ -652,21 +689,21 @@ pub fn parse_connection_input(
     {
         errors.push(string_too_long_error("team_name", name, 50));
     }
-    errors.extend(airflow_dags::api_error::extra_errors(
-        map,
-        &[
-            "connection_id",
-            "conn_type",
-            "description",
-            "host",
-            "login",
-            "password",
-            "schema",
-            "port",
-            "extra",
-            "team_name",
-        ],
-    ));
+    own_errors(&mut errors);
+    let mut fields = vec![
+        "connection_id",
+        "conn_type",
+        "description",
+        "host",
+        "login",
+        "password",
+        "schema",
+        "port",
+        "extra",
+        "team_name",
+    ];
+    fields.extend_from_slice(own_fields);
+    errors.extend(airflow_dags::api_error::extra_errors(map, &fields));
     team_name_error(&mut errors, map, &team_name);
     if !errors.is_empty() {
         return Err(airflow_dags::api_error::unprocessable(errors));
