@@ -549,10 +549,13 @@ async fn run_versions(
     for row in &ti_rows {
         let run_id: String = row.try_get("run_id").map_err(internal)?;
         let mut version = version_from_row(row)?;
-        version.bundle_url = links.url(
-            version.bundle_name.as_deref(),
-            version.bundle_version.as_deref(),
-        );
+        version.bundle_url = links
+            .url(
+                version.bundle_name.as_deref(),
+                version.bundle_version.as_deref(),
+            )
+            .await
+            .map_err(internal)?;
         by_run.entry(run_id).or_default().push(version);
     }
     Ok(by_run)

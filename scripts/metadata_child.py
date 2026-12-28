@@ -391,6 +391,13 @@ def main() -> str:
         return json.dumps(
             connection_test(request), default=str, separators=(",", ":"), ensure_ascii=False
         )
+    if mode == "bundle_url":
+        from airflow.models.dagbundle import DagBundleModel
+
+        bundle = DagBundleModel(name=request["name"])
+        bundle.signed_url_template = request["signed_url_template"]
+        bundle.template_params = request["template_params"]
+        return json.dumps({"url": bundle.render_url(request["version"])})
     raise ValueError(f"unknown metadata mode: {mode!r}")
 
 

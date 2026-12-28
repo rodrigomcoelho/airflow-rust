@@ -154,20 +154,19 @@ pub async fn bundles(
     let names: Vec<String> = rows.iter().map(|row| row.get("name")).collect();
     let counts = import_error_counts(pool, &names).await?;
     let team_names = bundle_team_names(pool, &names).await?;
-    let bundles: Vec<_> = rows
+    let mut bundles: Vec<DagBundleResponse> = rows
         .iter()
         .map(|row| bundle_response(row, &counts, &team_names))
         .collect();
     let links = BundleLinks::load(pool, names.iter().map(String::as_str).collect())
         .await
         .map_err(ApiError::from)?;
-    let bundles = bundles
-        .into_iter()
-        .map(|mut bundle: DagBundleResponse| {
-            bundle.bundle_url = links.url(Some(&bundle.name), bundle.version.as_deref());
-            bundle
-        })
-        .collect();
+    for bundle in &mut bundles {
+        bundle.bundle_url = links
+            .url(Some(&bundle.name), bundle.version.as_deref())
+            .await
+            .map_err(ApiError::from)?;
+    }
     Ok(DagBundleCollection {
         dag_bundles: bundles,
         total_entries,
@@ -193,7 +192,10 @@ pub async fn bundle(
     let links = BundleLinks::load(pool, vec![bundle_name])
         .await
         .map_err(ApiError::from)?;
-    let bundle_url = links.url(Some(bundle_name), response.version.as_deref());
+    let bundle_url = links
+        .url(Some(bundle_name), response.version.as_deref())
+        .await
+        .map_err(ApiError::from)?;
     Ok(DagBundleDetail {
         name: response.name,
         active: response.active,

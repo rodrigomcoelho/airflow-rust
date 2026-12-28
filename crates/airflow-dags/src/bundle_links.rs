@@ -1,19 +1,41 @@
 //! `DagBundleModel.render_url` (`models/dagbundle.py`): the "view this version" link of a bundle,
 //! from the signed template the dag processor stored.
 //!
-//! shortcut: `str.format` fields with a format spec, conversion, attribute or index answer null;
-//! add them when a provider's `view_url_template` uses one.
+//! Plain `{name}` fields over strings and integers are rendered here. Anything else of
+//! `str.format` (format spec, conversion, attribute, index, other value types) goes to the
+//! metadata child, which calls the reference's own `render_url`.
 
 use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
 use serde_json::{Map, Value};
 use sqlx::{PgExecutor, Row};
 
 use crate::dag_versions::DagVersion;
 
-/// The unsigned templates and their parameters, per bundle that has one.
+/// The signed and unsigned templates and their parameters, per bundle that has one.
 #[derive(Debug, Default)]
-pub struct BundleLinks(HashMap<String, (String, Map<String, Value>)>);
+pub struct BundleLinks(HashMap<String, Template>);
+
+#[derive(Debug)]
+struct Template {
+    signed: String,
+    url: String,
+    params: Map<String, Value>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Rendered {
+    Url(String),
+    NoLink,
+    NeedsPython,
+}
+
+/// Child answers, keyed by the whole request: the rendering depends on nothing else.
+/// shortcut: one child per new (template, version) and a full reset at 10 000 entries; batch the
+/// versions into one child call if such templates get common.
+static FROM_CHILD: LazyLock<Mutex<HashMap<String, Option<String>>>> =
+    LazyLock::new(Default::default);
 
 impl BundleLinks {
     pub async fn load<'e>(
@@ -43,15 +65,34 @@ impl BundleLinks {
                     Some(Value::Object(params)) => params,
                     _ => Map::new(),
                 };
-                links.insert(name, (template, params));
+                links.insert(
+                    name,
+                    Template {
+                        signed,
+                        url: template,
+                        params,
+                    },
+                );
             }
         }
         Ok(Self(links))
     }
 
-    pub fn url(&self, bundle_name: Option<&str>, version: Option<&str>) -> Option<String> {
-        let (template, params) = self.0.get(bundle_name?)?;
-        format(template, params, version)
+    pub async fn url(
+        &self,
+        bundle_name: Option<&str>,
+        version: Option<&str>,
+    ) -> Result<Option<String>, sqlx::Error> {
+        let Some((name, template)) = bundle_name.and_then(|name| self.0.get_key_value(name)) else {
+            return Ok(None);
+        };
+        match format(&template.url, &template.params, version) {
+            Rendered::Url(url) => Ok(Some(url)),
+            Rendered::NoLink => Ok(None),
+            Rendered::NeedsPython => from_child(name, template, version)
+                .await
+                .map_err(sqlx::Error::Protocol),
+        }
     }
 }
 
@@ -66,10 +107,12 @@ pub(crate) async fn fill<'e>(
         .collect();
     let links = BundleLinks::load(executor, names).await?;
     for version in versions {
-        version.bundle_url = links.url(
-            version.bundle_name.as_deref(),
-            version.bundle_version.as_deref(),
-        );
+        version.bundle_url = links
+            .url(
+                version.bundle_name.as_deref(),
+                version.bundle_version.as_deref(),
+            )
+            .await?;
     }
     Ok(())
 }
@@ -82,36 +125,81 @@ fn unsign(secret: &str, bundle_name: &str, signed: &str) -> Option<String> {
         .flatten()
 }
 
-/// `url_template.format(**params, version=version)`; `None` where `render_url` gives up.
-fn format(template: &str, params: &Map<String, Value>, version: Option<&str>) -> Option<String> {
+async fn from_child(
+    name: &str,
+    template: &Template,
+    version: Option<&str>,
+) -> Result<Option<String>, String> {
+    let request = serde_json::json!({
+        "mode": "bundle_url",
+        "name": name,
+        "signed_url_template": template.signed,
+        "template_params": template.params,
+        "version": version,
+    });
+    let key = request.to_string();
+    if let Some(url) = FROM_CHILD.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return Ok(url);
+    }
+    let answer = crate::metadata::run_child(&request).await?;
+    let url = match answer.get("url") {
+        Some(Value::String(url)) => Some(url.clone()),
+        Some(Value::Null) => None,
+        _ => return Err("metadata child: no bundle url in the answer".to_string()),
+    };
+    if let Ok(mut cache) = FROM_CHILD.lock() {
+        if cache.len() >= 10_000 {
+            cache.clear();
+        }
+        cache.insert(key, url.clone());
+    }
+    Ok(url)
+}
+
+/// `url_template.format(**params, version=version)`, for the fields rendered natively.
+fn format(template: &str, params: &Map<String, Value>, version: Option<&str>) -> Rendered {
     let mut out = String::new();
     let mut chars = template.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '{' | '}' if chars.next_if_eq(&c).is_some() => out.push(c),
-            '}' => return None,
+            '}' => return Rendered::NoLink,
             '{' => {
                 let mut field = String::new();
                 loop {
-                    match chars.next()? {
-                        '}' => break,
-                        other => field.push(other),
+                    match chars.next() {
+                        Some('}') => break,
+                        Some(other) => field.push(other),
+                        None => return Rendered::NoLink,
                     }
                 }
-                if field == "version" {
-                    out.push_str(version?);
-                    continue;
+                if field.contains([':', '!', '.', '[']) {
+                    return Rendered::NeedsPython;
                 }
-                match params.get(&field)? {
-                    Value::String(value) => out.push_str(value),
-                    Value::Number(value) => out.push_str(&value.to_string()),
-                    _ => return None,
+                // `{}` and `{0}` are positional, and there are no positional arguments.
+                if field.chars().all(|c| c.is_ascii_digit()) {
+                    return Rendered::NoLink;
+                }
+                let value = if field == "version" {
+                    version.map(str::to_string)
+                } else {
+                    match params.get(&field) {
+                        Some(Value::String(value)) => Some(value.clone()),
+                        Some(Value::Number(value)) if !value.is_f64() => Some(value.to_string()),
+                        // Python prints floats, booleans, null and containers its own way.
+                        Some(_) => return Rendered::NeedsPython,
+                        None => None,
+                    }
+                };
+                match value {
+                    Some(value) => out.push_str(&value),
+                    None => return Rendered::NoLink,
                 }
             }
             other => out.push(other),
         }
     }
-    Some(out)
+    Rendered::Url(out)
 }
 
 #[cfg(test)]
@@ -128,14 +216,30 @@ mod tests {
                 params,
                 Some("abc")
             ),
-            Some("https://h/tree/abc/dags?q={x}".to_string())
+            Rendered::Url("https://h/tree/abc/dags?q={x}".to_string())
         );
         assert_eq!(
             format("https://h/{subdir}", params, None),
-            Some("https://h/dags".to_string())
+            Rendered::Url("https://h/dags".to_string())
         );
-        for template in ["{version}", "{missing}", "{}", "}", "{subdir!r}", "{subdir"] {
-            assert_eq!(format(template, params, None), None, "{template}");
+        for template in ["{version}", "{missing}", "{}", "{0}", "}", "{subdir"] {
+            assert_eq!(
+                format(template, params, None),
+                Rendered::NoLink,
+                "{template}"
+            );
+        }
+        for template in [
+            "{subdir!r}",
+            "{version:.7}",
+            "{version.upper}",
+            "{subdir[0]}",
+        ] {
+            assert_eq!(
+                format(template, params, None),
+                Rendered::NeedsPython,
+                "{template}"
+            );
         }
     }
 

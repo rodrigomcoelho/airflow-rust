@@ -846,10 +846,12 @@ async fn dag_versions_for(
         .collect();
     let links = BundleLinks::load(pool, names).await?;
     for version in &mut versions {
-        version.bundle_url = links.url(
-            version.bundle_name.as_deref(),
-            version.bundle_version.as_deref(),
-        );
+        version.bundle_url = links
+            .url(
+                version.bundle_name.as_deref(),
+                version.bundle_version.as_deref(),
+            )
+            .await?;
     }
     Ok(versions)
 }
@@ -1418,10 +1420,12 @@ pub async fn list_task_instances(
         .iter_mut()
         .filter_map(|ti| ti.dag_version.as_mut())
     {
-        version.bundle_url = links.url(
-            version.bundle_name.as_deref(),
-            version.bundle_version.as_deref(),
-        );
+        version.bundle_url = links
+            .url(
+                version.bundle_name.as_deref(),
+                version.bundle_version.as_deref(),
+            )
+            .await?;
     }
     let iterations = airflow_dags::task_coordinates::resolve_loop_iterations(pool, &loop_rows)
         .await

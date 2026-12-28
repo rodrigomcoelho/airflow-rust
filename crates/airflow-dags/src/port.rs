@@ -350,7 +350,7 @@ pub async fn bundle_collection(pool: &PgPool) -> Result<BundleCollection, sqlx::
         let name: String = row.try_get("name")?;
         let version: Option<String> = row.try_get("version")?;
         bundles.push(DagBundle {
-            bundle_url: links.url(Some(&name), version.as_deref()),
+            bundle_url: links.url(Some(&name), version.as_deref()).await?,
             name,
             active: row.try_get("active")?,
             version,

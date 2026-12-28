@@ -93,7 +93,10 @@ psql_q "insert into import_error (id, \"timestamp\", filename, source_reference,
                  '$BUNDLE', 'bundle import error';" >/dev/null
 
 # A view URL, signed as the dag processor signs it and rendered with each row's version.
-SIGNED="$($COMPOSE exec -T airflow-dag-processor python -c "from airflow.dag_processing.bundles.manager import _sign_bundle_url; print(_sign_bundle_url('https://example.com/tree/{version}/{subdir}', '$BUNDLE'))" < /dev/null | tail -1 | tr -d '\r')"
+sign() {
+  $COMPOSE exec -T airflow-dag-processor python -c "import sys; from airflow.dag_processing.bundles.manager import _sign_bundle_url; print(_sign_bundle_url(sys.argv[1], sys.argv[2]))" "$1" "$BUNDLE" < /dev/null | tail -1 | tr -d '\r'
+}
+SIGNED="$(sign 'https://example.com/tree/{version}/{subdir}')"
 psql_q "update dag_bundle set signed_url_template='$SIGNED', template_params='{\"subdir\": \"dags\"}', version='v1'
           where name='$BUNDLE';
         update dag_version set bundle_version='v0' where dag_id='$DAG';" >/dev/null
@@ -136,9 +139,16 @@ call() {
   call count-one-dag "/ui/dagBundles/count" "$ONE"
   printf '### no-token\n'
   curl -sS -o /dev/null -w 'status=%{http_code}\n' "$BASE/api/v2/dagBundles/$BUNDLE"
+  # A template with a format spec, a conversion and an index.
+  SIGNED="$(sign 'https://example.com/fmt/{version:.1}/{subdir!s:>6}/{version[1]}')"
+  psql_q "update dag_bundle set signed_url_template='$SIGNED' where name='$BUNDLE'" >/dev/null
+  call list-format "/api/v2/dagBundles?limit=2"
+  call detail-format "/api/v2/dagBundles/$BUNDLE"
+  call versions-format "/api/v2/dags/$DAG/dagVersions"
 } > /tmp/dag-bundles-out.txt
-for url in https://example.com/tree/v1/dags https://example.com/tree/v0/dags; do
-  grep -q "$url" /tmp/dag-bundles-out.txt || { echo "no bundle_url $url" >&2; exit 1; }
+for url in https://example.com/tree/v1/dags https://example.com/tree/v0/dags \
+    'https://example.com/fmt/v/  dags/1' 'https://example.com/fmt/v/  dags/0'; do
+  grep -qF "$url" /tmp/dag-bundles-out.txt || { echo "no bundle_url $url" >&2; exit 1; }
 done
 if [ "$MODE" = "--rust" ]; then
   if grep -Eq '^GET (/api/v2/dagBundles|/ui/dagBundles/count|/api/v2/dags/[^ ]+/dagVersions)' "$FALLBACK_LOG"; then
