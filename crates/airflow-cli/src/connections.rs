@@ -1722,26 +1722,24 @@ async fn import(args: &[String]) -> Option<i32> {
             continue;
         }
         let existing_id: Option<i32> =
-            sqlx::query_scalar("select id from connection where conn_id = $1 limit 1")
+            match sqlx::query_scalar("select id from connection where conn_id = $1 limit 1")
                 .bind(&key)
                 .fetch_optional(pool)
                 .await
-                .ok()?;
-        match existing_id {
+            {
+                Ok(id) => id,
+                Err(err) => return Some(crate::write_failed(&key, err)),
+            };
+        let written = match existing_id {
             Some(_) if !overwrite => {
                 println!("Could not import connection {key}: connection already exists.");
                 continue;
             }
-            Some(_) => {
-                if update_stored(&storage).await.is_err() {
-                    return None;
-                }
-            }
-            None => {
-                if insert_stored(&storage).await.is_err() {
-                    return None;
-                }
-            }
+            Some(_) => update_stored(&storage).await,
+            None => insert_stored(&storage).await,
+        };
+        if let Err(err) = written {
+            return Some(crate::write_failed(&key, err));
         }
         println!("Imported connection {key}");
     }
@@ -1773,11 +1771,14 @@ async fn create_default_connections(args: &[String]) -> Option<i32> {
     let pool = airflow_db::pool().await?;
     for row in defaults {
         let exists: bool =
-            sqlx::query_scalar("select exists(select 1 from connection where conn_id = $1)")
+            match sqlx::query_scalar("select exists(select 1 from connection where conn_id = $1)")
                 .bind(&row.conn_id)
                 .fetch_one(pool)
                 .await
-                .ok()?;
+            {
+                Ok(exists) => exists,
+                Err(err) => return Some(crate::write_failed(&row.conn_id, err)),
+            };
         if exists {
             continue;
         }
@@ -1802,8 +1803,8 @@ async fn create_default_connections(args: &[String]) -> Option<i32> {
             team_name: None,
         };
         let storage = prepare_storage(conn).ok()?;
-        if insert_stored(&storage).await.is_err() {
-            return None;
+        if let Err(err) = insert_stored(&storage).await {
+            return Some(crate::write_failed(&storage.conn.conn_id, err));
         }
     }
     Some(0)
