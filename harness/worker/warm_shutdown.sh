@@ -20,11 +20,13 @@ WORKER_LOG="$WORK/worker.log"
 WORKER_PID=""
 
 psql_q() { $COMPOSE exec -T postgres psql -U airflow -d airflow -X -q -A -t -c "$1" < /dev/null; }
+redis_cli() { $COMPOSE exec -T redis redis-cli -n 0 --raw "$@" < /dev/null | tr -d '\r'; }
 
 cleanup() {
   status=$?
   kill_own "target/debug/airflow-worker"
   kill_own "target/debug/airflow-scheduler"
+  [ -z "${EXECUTION_PIDS:-}" ] || kill -CONT $EXECUTION_PIDS 2>/dev/null || true
   kill_own "target/debug/airflow-execution"
   rm -f dags/warm_shutdown.py
   $COMPOSE start airflow-scheduler airflow-worker >/dev/null 2>&1 || true
@@ -197,5 +199,37 @@ for repeat in $(seq 1 "${WARM_SHUTDOWN_COLD_REPEAT:-1}"); do
   [ "$code" = "131" ] || { echo "SIGQUIT shutdown did not exit 131, got $code" >&2; exit 1; }
   [ -s "$ON_KILL" ] || { echo "on_kill did not run on SIGQUIT" >&2; exit 1; }
 done
+
+# 6/7. A cold shutdown waits for the slots' state reports, like Celery, and a message still held
+# when the wait ends goes back to its queue (kombu restores unacked messages on close). The
+# Execution API is frozen to make the report slow (6) or impossible (7).
+EXECUTION_PIDS=$(pgrep -f "target/debug/airflow-execution")
+cold_with_frozen_api() {
+  local run="$1" logical="$2" frozen="$3"
+  redis_cli DEL default unacked unacked_index unacked_mutex >/dev/null
+  rm -f "$ON_KILL" "$STARTED"
+  start_worker
+  trigger_run warm_shutdown_kill "$run" "$logical"
+  wait_state warm_shutdown_kill "$run" running
+  wait_started
+  kill -STOP $EXECUTION_PIDS
+  kill -QUIT "$WORKER_PID"
+  sleep "$frozen"
+  kill -CONT $EXECUTION_PIDS
+  wait_exit 30
+  code=0; wait "$WORKER_PID" || code=$?
+  [ "$code" = "131" ] || { echo "SIGQUIT shutdown did not exit 131, got $code" >&2; exit 1; }
+  unacked=$(redis_cli HLEN unacked)
+  [ "$unacked" = "0" ] || { echo "$run: the cold shutdown left $unacked message(s) unacked" >&2; exit 1; }
+}
+
+cold_with_frozen_api report_1 2026-12-02T00:00:00Z 8
+state=$(psql_q "select state from task_instance where dag_id='warm_shutdown_kill' and run_id='report_1'")
+[ "$state" != "running" ] || { echo "the cold shutdown exited before the state report" >&2; exit 1; }
+
+cold_with_frozen_api restore_1 2026-12-02T01:00:00Z 30
+queued=$(redis_cli LLEN default)
+[ "$queued" = "1" ] || { echo "the unreported message is not back on its queue (length $queued)" >&2; exit 1; }
+redis_cli DEL default >/dev/null
 
 echo "WARM SHUTDOWN MATCHES"
