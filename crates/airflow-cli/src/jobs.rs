@@ -130,7 +130,8 @@ async fn check(args: &[String]) -> Option<i32> {
     }
 }
 
-/// `airflow jobs check`: running rows of `job_type` whose heartbeat is inside the type's threshold.
+/// `airflow jobs check`: running rows of `job_type` whose heartbeat is inside the threshold of the
+/// row's own type (`jobs/job.py`, `health_check_threshold`).
 async fn alive_job_count(
     job_type: &str,
     hostname: Option<&str>,
@@ -139,7 +140,8 @@ async fn alive_job_count(
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| "database unavailable".to_string())?;
-    let mut sql = String::from("select latest_heartbeat from job where state = 'running'");
+    let mut sql =
+        String::from("select job_type, latest_heartbeat from job where state = 'running'");
     if !job_type.is_empty() {
         sql.push_str(" and job_type = $1");
     }
@@ -171,26 +173,31 @@ async fn alive_job_count(
         query = query.bind(limit);
     }
     let rows = query.fetch_all(pool).await.map_err(|err| err.to_string())?;
-    let threshold = match job_type {
-        "SchedulerJob" => threshold("scheduler", "scheduler_health_check_threshold"),
-        "TriggererJob" => threshold("triggerer", "triggerer_health_check_threshold"),
-        "DagProcessorJob" => threshold("dag_processor", "health_check_threshold"),
-        _ => 30.0,
-    };
-    let cutoff_micros = Utc::now().timestamp_micros() - (threshold * 1_000_000.0) as i64;
+    let now = Utc::now().timestamp_micros();
     Ok(rows
         .iter()
         .filter(|row| {
+            let job_type = row.try_get::<Option<String>, _>("job_type").ok().flatten();
+            let cutoff = now - (health_check_threshold(job_type.as_deref()) * 1_000_000.0) as i64;
             row.try_get::<Option<DateTime<Utc>>, _>("latest_heartbeat")
                 .ok()
                 .flatten()
-                .is_some_and(|heartbeat| heartbeat.timestamp_micros() > cutoff_micros)
+                .is_some_and(|heartbeat| heartbeat.timestamp_micros() > cutoff)
         })
         .count() as i64)
 }
 
-fn threshold(section: &str, key: &str) -> f64 {
+fn health_check_threshold(job_type: Option<&str>) -> f64 {
+    match job_type {
+        Some("SchedulerJob") => number("scheduler", "scheduler_health_check_threshold", 30.0),
+        Some("TriggererJob") => number("triggerer", "triggerer_health_check_threshold", 30.0),
+        Some("DagProcessorJob") => number("dag_processor", "health_check_threshold", 30.0),
+        _ => number("scheduler", "job_heartbeat_sec", 5.0) * 2.1,
+    }
+}
+
+fn number(section: &str, key: &str, default: f64) -> f64 {
     airflow_config::get(section, key)
         .and_then(|value| value.parse::<f64>().ok())
-        .unwrap_or(30.0)
+        .unwrap_or(default)
 }
