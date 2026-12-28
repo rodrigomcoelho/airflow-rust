@@ -693,6 +693,7 @@ async fn versions_for(
             bundle_url: None,
         });
     }
+    crate::bundle_links::fill(pool, &mut versions).await?;
     Ok(versions)
 }
 
@@ -1027,6 +1028,7 @@ async fn versions_for_conn(
             bundle_url: None,
         });
     }
+    crate::bundle_links::fill(&mut *conn, &mut versions).await?;
     Ok(versions)
 }
 

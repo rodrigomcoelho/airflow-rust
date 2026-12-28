@@ -28,6 +28,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+use airflow_dags::bundle_links::BundleLinks;
 use airflow_dags::dag_list::{ListError, ListParams, parse_params_with};
 use airflow_ui_api::dto::grid::{
     GridNode, GridRun, GridRunVersion, GridTISummaries, GridTaskInstanceSummary, SetupTeardownType,
@@ -536,12 +537,23 @@ async fn run_versions(
     .fetch_all(pool)
     .await
     .map_err(internal)?;
+    let names = ti_rows
+        .iter()
+        .map(|row| row.try_get::<Option<&str>, _>("bundle_name"))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(internal)?
+        .into_iter()
+        .flatten()
+        .collect();
+    let links = BundleLinks::load(pool, names).await.map_err(internal)?;
     for row in &ti_rows {
         let run_id: String = row.try_get("run_id").map_err(internal)?;
-        by_run
-            .entry(run_id)
-            .or_default()
-            .push(version_from_row(row)?);
+        let mut version = version_from_row(row)?;
+        version.bundle_url = links.url(
+            version.bundle_name.as_deref(),
+            version.bundle_version.as_deref(),
+        );
+        by_run.entry(run_id).or_default().push(version);
     }
     Ok(by_run)
 }
@@ -555,8 +567,7 @@ fn version_from_row(row: &PgRow) -> Result<GridRunVersion, ApiError> {
         bundle_version: row.try_get("bundle_version").map_err(internal)?,
         created_at: isoformat_z(row.try_get("created_at").map_err(internal)?).unwrap_or_default(),
         dag_display_name: row.try_get("dag_display_name").map_err(internal)?,
-        // `DagVersion.bundle_url` needs the bundle's signed URL template; the grid only renders
-        // the bundle version text, so the column stays null.
+        // Set by the caller from the bundle's URL template.
         bundle_url: None,
     })
 }

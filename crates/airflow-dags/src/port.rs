@@ -3,7 +3,7 @@
 //! Sources: `core_api/routes/public/dag_tags.py`, `core_api/datamodels/dag_bundles.py:27-66` and
 //! `core_api/routes/public/dag_bundles.py:198-260`.
 //!
-//! `bundle_url` is null unless a bundle configures one (the reference uses `LocalDagBundle`) and
+//! `bundle_url` is null unless a bundle has a URL template (`LocalDagBundle` has none) and
 //! `team_name` is null outside multi-team mode (ADR-007), which matches the recorded bodies.
 
 use std::collections::HashSet;
@@ -329,7 +329,7 @@ pub async fn dag_tags_scoped(
 pub async fn bundle_collection(pool: &PgPool) -> Result<BundleCollection, sqlx::Error> {
     let rows = sqlx::query(
         r#"
-        select b.name, b.active, b.version, b.last_refreshed, b.signed_url_template,
+        select b.name, b.active, b.version, b.last_refreshed,
                (select count(*) from import_error e where e.bundle_name = b.name) as import_error_count
         from dag_bundle b
         order by b.name
@@ -338,20 +338,24 @@ pub async fn bundle_collection(pool: &PgPool) -> Result<BundleCollection, sqlx::
     .fetch_all(pool)
     .await?;
 
+    let names = rows
+        .iter()
+        .map(|row| row.try_get::<&str, _>("name"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let links = crate::bundle_links::BundleLinks::load(pool, names).await?;
+
     let mut bundles = Vec::with_capacity(rows.len());
     for row in &rows {
         let last_refreshed: Option<DateTime<Utc>> = row.try_get("last_refreshed")?;
-        let signed_url_template: Option<String> = row.try_get("signed_url_template")?;
+        let name: String = row.try_get("name")?;
+        let version: Option<String> = row.try_get("version")?;
         bundles.push(DagBundle {
-            name: row.try_get("name")?,
+            bundle_url: links.url(Some(&name), version.as_deref()),
+            name,
             active: row.try_get("active")?,
-            version: row.try_get("version")?,
+            version,
             last_refreshed: last_refreshed
                 .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Micros, false)),
-            // shortcut: the raw template is returned; the original renders it against the bundle's
-            // version. The reference configures none, so both answer null. Upgrade when a bundle
-            // with a signed URL template is part of the stack.
-            bundle_url: signed_url_template,
             team_name: None,
             import_error_count: Some(row.try_get("import_error_count")?),
         });

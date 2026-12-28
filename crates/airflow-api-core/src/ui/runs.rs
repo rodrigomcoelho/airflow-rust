@@ -18,6 +18,7 @@
 
 use std::collections::HashMap;
 
+use airflow_dags::bundle_links::BundleLinks;
 use airflow_ui_api::dto::runs::{
     BulkActionResponse, BulkEntityError, BulkResponse, DagRunBulkRequest, DagRunClearRequest,
     DagRunClearResponse, DagRunCollection, DagRunPatchRequest, DagRunResponse, DagVersionResponse,
@@ -839,6 +840,17 @@ async fn dag_versions_for(
             bundle_url: None,
         });
     }
+    let names = versions
+        .iter()
+        .filter_map(|v| v.bundle_name.as_deref())
+        .collect();
+    let links = BundleLinks::load(pool, names).await?;
+    for version in &mut versions {
+        version.bundle_url = links.url(
+            version.bundle_name.as_deref(),
+            version.bundle_version.as_deref(),
+        );
+    }
     Ok(versions)
 }
 
@@ -1396,6 +1408,20 @@ pub async fn list_task_instances(
             response.region_index,
         ));
         task_instances.push(response);
+    }
+    let names = task_instances
+        .iter()
+        .filter_map(|ti| ti.dag_version.as_ref()?.bundle_name.as_deref())
+        .collect();
+    let links = BundleLinks::load(pool, names).await?;
+    for version in task_instances
+        .iter_mut()
+        .filter_map(|ti| ti.dag_version.as_mut())
+    {
+        version.bundle_url = links.url(
+            version.bundle_name.as_deref(),
+            version.bundle_version.as_deref(),
+        );
     }
     let iterations = airflow_dags::task_coordinates::resolve_loop_iterations(pool, &loop_rows)
         .await
