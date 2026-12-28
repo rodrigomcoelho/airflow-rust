@@ -40,14 +40,14 @@ const XCOM_SELECT: &str = r#"
            coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
            coalesce(t.task_display_name, t.task_id) as task_display_name,
            dr.run_after, bt.team_name as team_name
-    from xcom_v2 x
+    from {rows} x
     join task_instance t on t.id = x.task_instance_id
     join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
     join dag d on d.dag_id = t.dag_id
     left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
 "#;
 
-const XCOM_JOINS: &str = " from xcom_v2 x \
+const XCOM_JOINS: &str = " from {rows} x \
      join task_instance t on t.id = x.task_instance_id \
      join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id \
      join dag d on d.dag_id = t.dag_id";
@@ -322,7 +322,8 @@ pub async fn entries(
     let (where_sql, binds) = filters.where_clause(readable_dags);
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
 
-    let count_sql = format!("select count(*){XCOM_JOINS}{where_sql}");
+    let joins = XCOM_JOINS.replace("{rows}", airflow_db::xcom::ROWS);
+    let count_sql = format!("select count(*){joins}{where_sql}");
     let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
     for value in &binds {
         count = match value {
@@ -343,7 +344,8 @@ pub async fn entries(
     };
     let limit_at = binds.len() + 1;
     let offset_at = limit_at + 1;
-    let sql = format!("{XCOM_SELECT}{where_sql}{order_sql} limit ${limit_at} offset ${offset_at}");
+    let select = XCOM_SELECT.replace("{rows}", airflow_db::xcom::ROWS);
+    let sql = format!("{select}{where_sql}{order_sql} limit ${limit_at} offset ${offset_at}");
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql));
     for value in &binds {
         rows = match value {

@@ -107,7 +107,7 @@ const XCOM_SELECT: &str = r#"
            coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
            coalesce(t.task_display_name, t.task_id) as task_display_name,
            dr.run_after, bt.team_name as team_name
-    from xcom_v2 x
+    from {rows} x
     join task_instance t on t.id = x.task_instance_id
     join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id
     join dag d on d.dag_id = t.dag_id
@@ -294,8 +294,9 @@ pub async fn xcom_entries(
     let (where_sql, binds) = filters.where_clause(dag_id, run_id, task_id, readable_dags);
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
 
+    let rows = airflow_db::xcom::ROWS;
     let count_sql = format!(
-        "select count(*) from xcom_v2 x \
+        "select count(*) from {rows} x \
          join task_instance t on t.id = x.task_instance_id \
          join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id \
          join dag d on d.dag_id = t.dag_id{where_sql}"
@@ -325,7 +326,8 @@ pub async fn xcom_entries(
     };
     let limit_at = binds.len() + 1;
     let offset_at = limit_at + 1;
-    let sql = format!("{XCOM_SELECT}{where_sql}{order_sql} limit ${limit_at} offset ${offset_at}");
+    let select = XCOM_SELECT.replace("{rows}", airflow_db::xcom::ROWS);
+    let sql = format!("{select}{where_sql}{order_sql} limit ${limit_at} offset ${offset_at}");
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql));
     for value in &binds {
         rows = match value {
@@ -442,15 +444,12 @@ pub async fn xcom_update(
         .unwrap_or(-1) as i32;
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
     let ti_id = xcom_task_instance(pool, dag_id, run_id, task_id, map_index).await?;
-    let updated = sqlx::query(
-        "update xcom_v2 set value = $2, \"timestamp\" = now() \
-         where task_instance_id = $1::uuid and key = $3",
-    )
-    .bind(&ti_id)
-    .bind(&value)
-    .bind(key)
-    .execute(pool)
-    .await?;
+    let updated = sqlx::query(sqlx::AssertSqlSafe(airflow_db::xcom::update_sql()))
+        .bind(&ti_id)
+        .bind(&value)
+        .bind(key)
+        .execute(pool)
+        .await?;
     if updated.rows_affected() == 0 {
         return Err(ApiError::Response {
             status: 404,
@@ -474,12 +473,12 @@ pub async fn xcom_delete(
 ) -> Result<(), ApiError> {
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
     let ti_id = xcom_task_instance(pool, dag_id, run_id, task_id, map_index).await?;
-    let deleted = sqlx::query("delete from xcom_v2 where task_instance_id = $1::uuid and key = $2")
+    let deleted: i64 = sqlx::query_scalar(airflow_db::xcom::DELETE)
         .bind(&ti_id)
         .bind(key)
-        .execute(pool)
+        .fetch_one(pool)
         .await?;
-    if deleted.rows_affected() == 0 {
+    if deleted == 0 {
         return Err(ApiError::Response {
             status: 404,
             message: format!(
@@ -529,9 +528,10 @@ async fn insert_xcom(
 ) -> Result<String, ApiError> {
     let pool = airflow_db::pool().await.ok_or_else(db_unavailable)?;
     let ti_id = xcom_task_instance(pool, dag_id, run_id, task_id, map_index).await?;
-    let exists: bool = sqlx::query_scalar(
-        "select exists (select 1 from xcom_v2 where task_instance_id = $1::uuid and key = $2)",
-    )
+    let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select exists (select 1 from {} x where x.task_instance_id = $1::uuid and x.key = $2)",
+        airflow_db::xcom::ROWS
+    )))
     .bind(&ti_id)
     .bind(key)
     .fetch_one(pool)

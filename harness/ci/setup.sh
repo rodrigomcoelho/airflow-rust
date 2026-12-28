@@ -26,11 +26,17 @@ _AIRFLOW_WWW_USER_PASSWORD=airflow
 ENV
 mkdir -p logs config plugins
 
+# The images take about 100 s to arrive; fetch them while pip installs.
+$COMPOSE pull --quiet &
+pull=$!
+
 "python$PYTHON_VERSION" -m venv .venv
 .venv/bin/pip install --quiet --disable-pip-version-check \
   "apache-airflow[celery,fab,postgres,redis,smtp,standard]==$AIRFLOW_VERSION" "psycopg[binary]" \
   --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-$AIRFLOW_VERSION/constraints-$PYTHON_VERSION.txt"
 bash scripts/mint-dev-token.sh
+
+wait "$pull"
 
 $COMPOSE up -d --wait --wait-timeout 600
 
