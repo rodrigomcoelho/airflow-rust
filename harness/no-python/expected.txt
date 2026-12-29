@@ -25,7 +25,6 @@ cli dags list-import-errors
 cli dags list-jobs
 cli dags list-runs
 cli dags next-execution
-cli dags pause
 cli dags report
 cli dags reserialize
 cli dags show
@@ -33,7 +32,6 @@ cli dags show-dependencies
 cli dags state
 cli dags test
 cli dags trigger
-cli dags unpause
 cli db clean
 cli db downgrade
 cli db drop-archived

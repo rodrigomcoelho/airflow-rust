@@ -209,6 +209,7 @@ pub async fn delete_dag(dag_id: String) -> Result<(), ServerFnError> {
     auth::require_dag_access("DELETE", Some(&dag_id), &[]).await?;
     airflow_dags::delete_dag(&dag_id)
         .await
+        .map(drop)
         .map_err(|error| match error {
             airflow_dags::DeleteDagError::NotFound => {
                 server_error(404, format!("Dag with id: {dag_id} was not found"))

@@ -25,8 +25,8 @@ fn database(error: sqlx::Error) -> DeleteDagError {
     DeleteDagError::Database(error.to_string())
 }
 
-/// Deletes every metadata row of `dag_id`.
-pub async fn delete_dag(dag_id: &str) -> Result<(), DeleteDagError> {
+/// Deletes every metadata row of `dag_id` and counts the rows of its tables.
+pub async fn delete_dag(dag_id: &str) -> Result<u64, DeleteDagError> {
     let pool = airflow_db::pool()
         .await
         .ok_or_else(|| DeleteDagError::Database("database unavailable".to_string()))?;
@@ -64,7 +64,7 @@ fn dependency_order(tables: Vec<String>, edges: &[(String, String)]) -> Vec<Stri
     ordered
 }
 
-async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError> {
+async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<u64, DeleteDagError> {
     let location = sqlx::query_as::<_, (String, Option<String>)>(
         "select bundle_name, relative_fileloc from dag where dag_id = $1",
     )
@@ -110,16 +110,18 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
     let tables = dependency_order(tables, &edges);
 
     let mut transaction = pool.begin().await.map_err(database)?;
+    let mut count = 0;
     for table in tables {
         let statement = format!(
             "delete from \"{}\" where dag_id = $1",
             table.replace('"', "\"\"")
         );
-        sqlx::query(sqlx::AssertSqlSafe(statement))
+        count += sqlx::query(sqlx::AssertSqlSafe(statement))
             .bind(dag_id)
             .execute(&mut *transaction)
             .await
-            .map_err(database)?;
+            .map_err(database)?
+            .rows_affected();
     }
     let (bundle_name, relative_fileloc) = location;
     if let Some(relative_fileloc) = relative_fileloc {
@@ -134,7 +136,7 @@ async fn delete_dag_in(pool: &PgPool, dag_id: &str) -> Result<(), DeleteDagError
         .map_err(database)?;
     }
     transaction.commit().await.map_err(database)?;
-    Ok(())
+    Ok(count)
 }
 
 #[cfg(test)]

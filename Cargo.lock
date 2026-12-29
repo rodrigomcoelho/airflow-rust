@@ -134,6 +134,7 @@ dependencies = [
  "airflow-cli-dags",
  "airflow-config",
  "airflow-conn",
+ "airflow-dags",
  "airflow-db",
  "airflow-fernet",
  "percent-encoding",

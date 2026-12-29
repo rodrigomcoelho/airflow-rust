@@ -16,6 +16,7 @@ path = "src/lib.rs"
 airflow-cli-dags = { workspace = true }
 airflow-config = { workspace = true }
 airflow-conn = { workspace = true }
+airflow-dags = { workspace = true }
 airflow-db = { workspace = true }
 airflow-fernet = { workspace = true }
 percent-encoding = { workspace = true }
