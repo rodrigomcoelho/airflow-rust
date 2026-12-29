@@ -15,12 +15,6 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 |---|---|---|
 | PX-01 | A proxied request on which the Python child stays silent for more than 300 s is cut (the reference has no limit): for example a long-polling plugin app, or `.../wait` with `interval` above 300 while its native unit is off | wrong |
 
-## UI (`crates/airflow-ui`)
-
-| ID | Missing compared with 3.4.1 | Severity |
-|---|---|---|
-| UI-01 | The image does not build the React plugin host (`crates/airflow-ui/plugin-host`), so React plugins (`react_apps`, React `ui_actions`) do not load in the Rust UI; `AIRFLOW__RUST_UI__MODE=react` serves the original UI | missing |
-
 ## Execution API (`crates/airflow-execution`)
 
 | ID | Missing compared with 3.4.1 | Severity |
