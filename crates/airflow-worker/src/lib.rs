@@ -5,6 +5,7 @@
 pub mod api;
 pub mod bridge;
 pub mod broker;
+pub mod cleanup;
 pub mod local;
 pub mod log;
 pub mod mask;

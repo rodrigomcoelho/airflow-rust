@@ -1778,13 +1778,18 @@ impl DagProcessor {
         } else {
             None
         };
-        let bundles = crate::bundles::BundleRefreshes::new(
+        let mut bundles = crate::bundles::BundleRefreshes::new(
             config.child.clone(),
             Duration::from_secs_f64(config.bundle_initialize_timeout.max(1.0)),
             Duration::from_secs_f64(config.bundle_refresh_timeout.max(1.0)),
             config.refresh_interval.max(0.1),
             config.bundle_refresh_check_interval.max(0.0),
         );
+        let cleanup = config_int("dag_processor", "stale_bundle_cleanup_interval", 1800)?;
+        bundles.cleanup_interval = u64::try_from(cleanup)
+            .ok()
+            .filter(|seconds| *seconds > 0)
+            .map(Duration::from_secs);
         Ok(DagProcessor {
             pool,
             job_id,
