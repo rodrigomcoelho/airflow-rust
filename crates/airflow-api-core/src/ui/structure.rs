@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use airflow_ui_api::dto::structure::{GraphEdge, GraphNode, GraphStructure, NodeType};
 use airflow_ui_api::query::parse_bool;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 use super::grid::{TaskMeta, group_label, short_task_id, task_metas};
 use crate::error::ApiError;

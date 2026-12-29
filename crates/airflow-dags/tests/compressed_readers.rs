@@ -31,11 +31,11 @@ insert into dag_run (id, dag_id, run_id, run_type, run_after, logical_date, stat
 values (nextval('dag_run_id_seq'), 'ui_parity_states', 'r1', 'manual', '2026-01-01', '2026-01-01',
         'success', 'a', '00000000-0000-4000-8000-000000000001');
 insert into task_instance (id, task_id, dag_id, run_id, try_number, pool, pool_slots, state,
-                           working_set, dag_version_id)
+                           working_set, dag_version_id, task_display_name, priority_weight)
 values ('00000000-0000-4000-8000-000000000003', 'state_success', 'ui_parity_states', 'r1', 1,
-        'default_pool', 1, 'success', true, '00000000-0000-4000-8000-000000000001'),
+        'default_pool', 1, 'success', true, '00000000-0000-4000-8000-000000000001', 'state_success', 1),
        ('00000000-0000-4000-8000-000000000004', 'group_a.group_first', 'ui_parity_states', 'r1', 1,
-        'default_pool', 1, 'success', true, '00000000-0000-4000-8000-000000000001');
+        'default_pool', 1, 'success', true, '00000000-0000-4000-8000-000000000001', 'group_first', 1);
 "#;
 
 /// A real serialized Dag (the structure parity fixture of the API crate).

@@ -24,8 +24,9 @@ values ('ui_parity_states', false, false, 'dags-folder', '/opt/airflow/dags/ui_p
 insert into dag_version (id, version_number, dag_id, bundle_name, created_at, last_updated)
 values ('00000000-0000-4000-8000-000000000001', 1, 'ui_parity_states', 'dags-folder', now(), now()),
        ('00000000-0000-4000-8000-000000000002', 2, 'ui_parity_states', 'dags-folder', now(), now());
-insert into dag_run (id, dag_id, run_id, run_type, run_after, state, created_dag_version_id)
-values (nextval('dag_run_id_seq'), 'ui_parity_states', 'r1', 'manual', now(), 'success',
+insert into dag_run (id, dag_id, run_id, run_type, run_after, logical_date, state,
+                     created_dag_version_id)
+values (nextval('dag_run_id_seq'), 'ui_parity_states', 'r1', 'manual', now(), now(), 'success',
         '00000000-0000-4000-8000-000000000001');
 insert into task_instance (id, task_id, dag_id, run_id, try_number, pool, pool_slots, state,
                            working_set, dag_version_id)
