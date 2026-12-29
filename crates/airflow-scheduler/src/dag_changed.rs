@@ -192,7 +192,6 @@ mod tests {
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
-            effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
             local_executor: None,
             callbacks: Default::default(),

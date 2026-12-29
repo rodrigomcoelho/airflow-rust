@@ -10,14 +10,12 @@
 //! a terminal state with the Python worker. See `docs/research/scheduler.md` for what is deferred.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, ExecutorName, LOCAL_EXECUTOR_PATH};
-use airflow_dags::task_settings::DagTasks;
 use airflow_dags::timetable_child;
 use airflow_executor::Publisher;
 use airflow_timetable::{RunInfo, TimetableError};
@@ -444,9 +442,6 @@ pub fn resolve_run_options(
     })
 }
 
-/// `(dag_version_id, dag_hash, effective tasks)` of one cached Dag.
-type EffectiveEntry = (String, String, Arc<DagTasks>);
-
 pub struct Scheduler {
     pool: &'static PgPool,
     pub job_id: i32,
@@ -470,9 +465,6 @@ pub struct Scheduler {
     dag_cache: std::sync::Mutex<crate::dag_cache::DagCache>,
     /// Backoff per run whose scheduling errored, so a broken run does not hot-loop.
     run_failures: std::sync::Mutex<HashMap<String, (u32, std::time::Instant, bool)>>,
-    /// Effective tasks per Dag, keyed by `dag_version_id` plus `dag_hash`: `write_dag` can rewrite
-    /// a version row in place, so the version id alone is not a safe key.
-    effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
     /// The parsed `[core] executor` list, validated at start.
     executors: Vec<ExecutorName>,
     /// LocalExecutor supervisor process, when configured.
@@ -625,21 +617,6 @@ where
         .iter()
         .map(|row| (row.get("dag_id"), row.get("version"), row.get("dag_hash")))
         .collect())
-}
-
-/// Cache lookup for the effective tasks of one Dag version (version id and hash must both match).
-fn effective_cached<'a>(
-    cache: &'a HashMap<String, EffectiveEntry>,
-    dag_id: &str,
-    version_id: &str,
-    dag_hash: &str,
-) -> Option<&'a Arc<DagTasks>> {
-    cache
-        .get(dag_id)
-        .filter(|(cached_version, cached_hash, _)| {
-            cached_version == version_id && cached_hash == dag_hash
-        })
-        .map(|(_, _, tasks)| tasks)
 }
 
 /// `prepare_db_for_next_try` for an adopted-nowhere attempt: archive it, successor state NULL.
@@ -1256,7 +1233,6 @@ impl Scheduler {
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(16)),
             run_failures: std::sync::Mutex::new(HashMap::new()),
-            effective: std::sync::Mutex::new(HashMap::new()),
             local_executor: None,
             callbacks: Default::default(),
             executors: Vec::new(),
@@ -1339,10 +1315,9 @@ impl Scheduler {
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(
-                crate::dag_cache::DagCache::capacity_from_env(),
+                crate::dag_cache::DagCache::configured_capacity()?,
             )),
             run_failures: std::sync::Mutex::new(HashMap::new()),
-            effective: std::sync::Mutex::new(HashMap::new()),
             executors,
             local_executor,
             callbacks: Default::default(),
@@ -1505,13 +1480,6 @@ impl Scheduler {
                 *until + std::time::Duration::from_secs(60) > std::time::Instant::now()
             });
         let runs = self.running_runs().await?;
-        {
-            let mut cache = self
-                .effective
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache.retain(|dag_id, _| runs.iter().any(|(active, _, _, _)| active == dag_id));
-        }
         for (dag_id, run_id, needs_verify, latest_version) in &runs {
             if skipped.contains(dag_id) {
                 continue;
@@ -2792,6 +2760,7 @@ fn default_params_input(params: Option<Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airflow_dags::task_settings::DagTasks;
 
     fn config(num_runs: i64, only_idle: bool) -> SchedulerConfig {
         SchedulerConfig {
@@ -3167,22 +3136,6 @@ mod tests {
         assert!(!facts.upstream.contains_key("a"));
     }
 
-    #[test]
-    fn effective_cache_misses_when_a_version_is_rewritten_in_place() {
-        let data = serde_json::json!({"dag": {"dag_id": "d", "tasks": []}});
-        let tasks = Arc::new(DagTasks::from_data(&data));
-        let mut cache = HashMap::new();
-        cache.insert(
-            "d".to_string(),
-            ("v1".to_string(), "hash-a".to_string(), Arc::clone(&tasks)),
-        );
-        assert!(effective_cached(&cache, "d", "v1", "hash-a").is_some());
-        assert!(
-            effective_cached(&cache, "d", "v1", "hash-b").is_none(),
-            "a rewritten version row must not reuse the old effective tasks"
-        );
-    }
-
     #[tokio::test]
     async fn a_database_error_is_retried_and_other_errors_are_not() {
         let mut calls = 0;
@@ -3255,7 +3208,6 @@ mod tests {
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
-            effective: Mutex::new(HashMap::new()),
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
                 .expect("valid executor config"),
             local_executor: None,

@@ -1210,7 +1210,6 @@ mod tests {
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
-            effective: Mutex::new(HashMap::new()),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
             not_ported: Default::default(),

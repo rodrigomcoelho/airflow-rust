@@ -63,11 +63,12 @@ setup/teardown scopes) - never the `serialized_dag` document. `serialized_dag` k
 Dag version, so every read goes through `latest_dag_version`/`dag_version_document` (ordered by
 `dag_version.version_number`, the document by the version id just found) and the cache reconcile
 through `latest_dag_versions` (`distinct on (dag_id)`). Entries are bounded (LRU,
-`RUST_SCHEDULER_DAG_CACHE_SIZE`, default 128) and reconciled by `(dag_version_id, dag_hash)`: an
+`[scheduler] dag_cache_size`, default 512 as in 3.4.1, 0 for no limit; `dag_cache_ttl` is not
+applied) and reconciled by `(dag_version_id, dag_hash)`: an
 in-place rewrite of the same `dag_version_id` (while no TI is pinned to it) or a vanished Dag
 drops the entry and it is parsed again on the next use. `dag_facts` always reads the small
 metadata row and transfers the document only on a miss, on the run transaction's connection.
-With 1000 Dags and the 128-entry bound the process holds 128 fact sets; the test
+With 1000 Dags and the default bound the process holds 512 fact sets; the test
 `the_cache_stays_bounded_with_1000_dags` prints the measured process RSS (`ps`) as evidence
 (it is not an asserted limit).
 
