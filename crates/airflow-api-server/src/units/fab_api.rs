@@ -44,7 +44,7 @@ pub async fn handle(original: Original, req: Request) -> Response {
     let is_json = is_json_content_type(req.headers());
     let body = match method {
         Method::POST | Method::PATCH => {
-            match axum::body::to_bytes(req.into_body(), 1 << 20).await {
+            match axum::body::to_bytes(req.into_body(), crate::original::MAX_PROXY_BODY).await {
                 Ok(body) => body,
                 Err(_) => return reply(StatusCode::BAD_REQUEST, detail("Invalid request body")),
             }

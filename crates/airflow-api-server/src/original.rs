@@ -349,8 +349,8 @@ fn api_catch_all(path: &str) -> Option<Response> {
     )
 }
 
-/// The largest body the front door buffers before handing it to the original. The native routes cap
-/// at 1 MiB; a bound here keeps one client from pinning the process with an unbounded proxied body.
+/// The largest request body the front door and the native write routes buffer: 3.4.1 sets no limit,
+/// but a bound keeps one client from pinning the process with an unbounded body.
 pub(crate) const MAX_PROXY_BODY: usize = 16 << 20;
 
 async fn bounded(body: Body, limit: usize) -> Option<axum::body::Bytes> {
