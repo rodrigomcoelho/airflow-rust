@@ -56,7 +56,10 @@ fn broker_source(override_var: &str) -> String {
 }
 
 fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
-    airflow_executor::RedisTls::broker_client(url)?.get_connection()
+    broker::connect(
+        &airflow_executor::RedisTls::broker_client(url)?,
+        broker::SOCKET_TIMEOUT,
+    )
 }
 
 /// `[celery_broker_transport_options] visibility_timeout`, Airflow's 24 h default.
@@ -109,10 +112,8 @@ fn restore_in_flight(url: &str, in_flight: &InFlight) {
     }
     let timeout = Duration::from_secs(5);
     let restored = airflow_executor::RedisTls::broker_client(url)
-        .and_then(|client| client.get_connection_with_timeout(timeout))
+        .and_then(|client| broker::connect(&client, timeout))
         .and_then(|mut connection| {
-            connection.set_read_timeout(Some(timeout))?;
-            connection.set_write_timeout(Some(timeout))?;
             for delivery in &held {
                 broker::restore_by_tag(&mut connection, &delivery.tag, false, None)?;
             }

@@ -86,6 +86,21 @@ impl Delivery {
     }
 }
 
+/// Far above the 1 s `BRPOP`: a reply this late means the connection is dead.
+pub const SOCKET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A connection that errors instead of hanging on a silent or unreachable broker, so the caller
+/// reconnects.
+pub fn connect(
+    client: &redis::Client,
+    timeout: std::time::Duration,
+) -> redis::RedisResult<Connection> {
+    let connection = client.get_connection_with_timeout(timeout)?;
+    connection.set_read_timeout(Some(timeout))?;
+    connection.set_write_timeout(Some(timeout))?;
+    Ok(connection)
+}
+
 /// `_brpop_read`: the queue just served loses its priority suffix.
 pub fn base_queue(queue: &str) -> &str {
     queue.rsplit_once(SEP).map_or(queue, |(base, _)| base)
@@ -600,6 +615,17 @@ mod tests {
                 .expect("hlen"),
             0
         );
+    }
+
+    #[test]
+    fn a_silent_broker_is_an_error_not_a_hang() {
+        // Accepts (in the backlog) and never answers.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let client = redis::Client::open(format!("redis://127.0.0.1:{port}/1")).expect("client");
+        let started = std::time::Instant::now();
+        assert!(connect(&client, std::time::Duration::from_millis(200)).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
