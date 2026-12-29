@@ -84,6 +84,65 @@ fn shutdown_action(first: bool, signal: i32) -> ShutdownAction {
     }
 }
 
+/// How long a cold shutdown waits, once the tasks are dead, for the slots to report their state
+/// and settle their messages.
+const COLD_DRAIN: Duration = Duration::from_secs(10);
+
+/// The message each slot holds, from pop to ack or requeue.
+type InFlight = Arc<Vec<Mutex<Option<broker::Delivery>>>>;
+
+fn hold(in_flight: &InFlight, slot: usize, delivery: Option<broker::Delivery>) {
+    *in_flight[slot]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = delivery;
+}
+
+/// Kombu restores its unacked messages when the worker closes: put back what the slots still hold,
+/// instead of leaving it for the visibility timeout. Timeouts keep a dead broker from blocking exit.
+fn restore_in_flight(url: &str, in_flight: &InFlight) {
+    let held: Vec<broker::Delivery> = in_flight
+        .iter()
+        .filter_map(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take())
+        .collect();
+    if held.is_empty() {
+        return;
+    }
+    let timeout = Duration::from_secs(5);
+    let restored = airflow_executor::RedisTls::broker_client(url)
+        .and_then(|client| client.get_connection_with_timeout(timeout))
+        .and_then(|mut connection| {
+            connection.set_read_timeout(Some(timeout))?;
+            connection.set_write_timeout(Some(timeout))?;
+            for delivery in &held {
+                broker::restore_by_tag(&mut connection, &delivery.tag, false, None)?;
+            }
+            Ok(())
+        });
+    match restored {
+        Ok(()) => eprintln!(
+            "airflow-worker: restored {} unacknowledged message(s)",
+            held.len()
+        ),
+        Err(err) => eprintln!("airflow-worker: cannot restore unacknowledged messages: {err}"),
+    }
+}
+
+/// A panic fails its own delivery and keeps the slot, as Celery does when a pool child is lost
+/// (`WorkerLostError`: FAILURE, acked). Returns whether it panicked.
+fn contain_panic(
+    results: Option<&ResultWriter>,
+    task_id: Option<&str>,
+    run: impl FnOnce() -> DeliveryOutcome,
+) -> (DeliveryOutcome, bool) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(outcome) => (outcome, false),
+        Err(_) => {
+            let reason = "the task supervisor panicked".to_string();
+            (reject(results, task_id, reason), true)
+        }
+    }
+}
+
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
 /// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
 /// Every popped message is tracked in kombu's unacked hash until it is acked, so a crash or a
@@ -98,6 +157,7 @@ fn consume(
     visibility_timeout: u64,
     results: Option<ResultWriter>,
     revoked_ids: Arc<Mutex<HashSet<String>>>,
+    in_flight: InFlight,
 ) {
     println!(
         "airflow-worker: slot {slot} consuming {} from {}",
@@ -107,7 +167,7 @@ fn consume(
     // Kombu's Redis transport is round-robin: the queue just served goes to the end of the order,
     // so a busy queue cannot starve the others. Each slot keeps its own order.
     let mut order = queues.to_vec();
-    let mut bridge = Bridge::new(slot, config);
+    let mut bridge = Bridge::new(slot, config.clone());
     let mut pops: u64 = 0;
     // A broker restart must not kill the slot (and, with every slot dead, the process): reconnect
     // and keep consuming instead of panicking out of the thread.
@@ -147,6 +207,7 @@ fn consume(
                 }
             };
             rotate_to_end(&mut order, &delivery.queue);
+            hold(&in_flight, slot, Some(delivery.clone()));
             if runtime.is_shutting_down() {
                 requeue(url, &mut connection, &delivery, None, slot);
                 return;
@@ -159,7 +220,15 @@ fn consume(
                         .contains(id)
                 })
             };
-            match handle_frame(&mut bridge, &runtime, &delivery, results.as_ref(), &revoked) {
+            let (outcome, panicked) =
+                contain_panic(results.as_ref(), delivery.task_id.as_deref(), || {
+                    handle_frame(&mut bridge, &runtime, &delivery, results.as_ref(), &revoked)
+                });
+            if panicked {
+                // The bridge may be in the middle of a frame.
+                bridge = Bridge::new(slot, config.clone());
+            }
+            match outcome {
                 DeliveryOutcome::Ack(reason) => {
                     if let Some(reason) = reason {
                         eprintln!("airflow-worker: slot {slot} discarding the delivery: {reason}");
@@ -192,6 +261,7 @@ fn consume(
                     }
                 }
             }
+            hold(&in_flight, slot, None);
             if runtime.is_shutting_down() {
                 return;
             }
@@ -487,7 +557,11 @@ fn main() {
     }
     let shutdown_signal = Arc::new(AtomicI32::new(0));
     let cold_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let in_flight: InFlight = Arc::new((0..concurrency).map(|_| Mutex::new(None)).collect());
+    let (drained_tx, drained_rx) = std::sync::mpsc::channel::<()>();
     if let Some(pipe) = signal_pipe {
+        let url = url.clone();
+        let in_flight = Arc::clone(&in_flight);
         let runtime = Arc::clone(&runtime);
         let shutdown_signal = Arc::clone(&shutdown_signal);
         let cold_started = Arc::clone(&cold_started);
@@ -511,6 +585,10 @@ fn main() {
                         eprintln!("airflow-worker: received signal {signal}; cold shutdown");
                         cold_started.store(true, Ordering::Release);
                         runtime.shutdown();
+                        // The killed tasks' slots still report their state and ack.
+                        if drained_rx.recv_timeout(COLD_DRAIN).is_err() {
+                            restore_in_flight(&url, &in_flight);
+                        }
                         std::process::exit(128 + signal);
                     }
                 }
@@ -545,6 +623,7 @@ fn main() {
         let runtime = Arc::clone(&runtime);
         let results = results.clone();
         let revoked_ids = Arc::clone(&revoked_ids);
+        let in_flight = Arc::clone(&in_flight);
         slots.push(std::thread::spawn(move || {
             consume(
                 &url,
@@ -555,6 +634,7 @@ fn main() {
                 visibility_timeout,
                 results,
                 revoked_ids,
+                in_flight,
             )
         }));
     }
@@ -564,6 +644,7 @@ fn main() {
     if cold_started.load(Ordering::Acquire) {
         // The signal thread owns the exit status of a cold shutdown (128+signal): the killed
         // slots return early, and main must not race it with an EX_OK exit.
+        let _ = drained_tx.send(());
         loop {
             std::thread::park();
         }
@@ -576,6 +657,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{connection, redact, rotate_to_end, settle};
+
+    #[test]
+    fn a_panic_fails_the_delivery_and_not_the_slot() {
+        use super::{DeliveryOutcome, contain_panic};
+        let (outcome, panicked) = contain_panic(None, Some("id"), || panic!("boom"));
+        assert!(panicked && matches!(outcome, DeliveryOutcome::Ack(Some(_))));
+        let (_, panicked) = contain_panic(None, None, || DeliveryOutcome::Ack(None));
+        assert!(!panicked);
+    }
 
     #[test]
     fn shutdown_signals_follow_celerys_warm_then_cold_table() {
