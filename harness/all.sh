@@ -539,6 +539,7 @@ step "worker/bridge" sh harness/worker/bridge.sh
 step "worker/secrets" sh harness/worker/secrets.sh
 step "worker/hardening" sh harness/worker/hardening.sh
 step "worker/queues" sh harness/worker/queues.sh
+step "worker/mixed_queue" bash harness/worker/mixed_queue.sh
 step "worker/late_ack" sh harness/worker/late_ack.sh
 step "worker/results" sh harness/worker/results.sh
 step "worker/executor_events" sh harness/worker/executor_events.sh
