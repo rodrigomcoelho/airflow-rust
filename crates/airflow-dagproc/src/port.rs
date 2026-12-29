@@ -219,6 +219,44 @@ fn number(section: &str, key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+/// `manifest_round` leaves `<workdir>/<round>/<job id>` behind: remove those of processors on this
+/// host that ended. A recent heartbeat keeps the files even when the job was marked failed.
+async fn remove_dead_job_dirs(
+    pool: &PgPool,
+    workdir: &Path,
+    hostname: &str,
+    stale_after: f64,
+) -> Result<(), sqlx::Error> {
+    // `DirEntry::file_type` does not follow links.
+    let subdirs = |path: &Path| {
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+    };
+    let dirs: Vec<(i32, PathBuf)> = subdirs(workdir)
+        .flat_map(|round| subdirs(&round.path()))
+        .filter_map(|job| Some((job.file_name().to_str()?.parse().ok()?, job.path())))
+        .collect();
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i32> = dirs.iter().map(|(id, _)| *id).collect();
+    let dead: Vec<i32> = sqlx::query_scalar(
+        "select id from job where id = any($1) and job_type = 'DagProcessorJob' and hostname = $2 and state <> 'running' and latest_heartbeat < now() - make_interval(secs => $3)",
+    )
+    .bind(ids)
+    .bind(hostname)
+    .bind(stale_after)
+    .fetch_all(pool)
+    .await?;
+    for (_, path) in dirs.iter().filter(|(id, _)| dead.contains(id)) {
+        let _ = std::fs::remove_dir_all(path);
+    }
+    Ok(())
+}
+
 fn config_int(section: &str, key: &str, default: i64) -> Result<i64, Error> {
     match airflow_config::get(section, key) {
         Some(value) => {
@@ -1694,11 +1732,15 @@ impl DagProcessor {
             returning id
             "#,
         )
-        .bind(hostname)
+        .bind(&hostname)
         .bind(unixname)
         .fetch_one(pool)
         .await?;
         println!("airflow-dagproc: job {job_id} started");
+        // Not ours (or not yet usable): the first pass reports it.
+        if ensure_private_dir(Path::new(&config.workdir)).is_ok() {
+            remove_dead_job_dirs(pool, Path::new(&config.workdir), &hostname, stale_after).await?;
+        }
         // `Job` heartbeats on its own thread every 5 s (`jobs/job.py:411`): a long parse batch must
         // not look dead to `airflow jobs check` (30 s threshold).
         let heartbeat = tokio::spawn(async move {
@@ -4404,6 +4446,46 @@ done
 
     fn db_config() -> Config {
         config(Vec::new(), 5.0)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn only_the_dirs_of_ended_processors_of_this_host_are_removed() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        // (id, state, host, seconds since the last heartbeat, removed)
+        let jobs = [
+            (1, "failed", "here", 3600, true),
+            (2, "success", "here", 3600, true),
+            (3, "running", "here", 3600, false),
+            (4, "failed", "here", 0, false),
+            (5, "failed", "elsewhere", 3600, false),
+        ];
+        let root = scratch("dead-job-dirs");
+        for (id, state, host, age, _) in jobs {
+            sqlx::query(
+                "insert into job (id, job_type, state, hostname, latest_heartbeat) values ($1, 'DagProcessorJob', $2, $3, now() - make_interval(secs => $4))",
+            )
+            .bind(id)
+            .bind(state)
+            .bind(host)
+            .bind(f64::from(age))
+            .execute(&pool)
+            .await
+            .expect("job");
+            std::fs::create_dir_all(root.join(format!("callbacks/{id}/0"))).expect("dir");
+        }
+        // No job row: maybe a processor of another database.
+        std::fs::create_dir_all(root.join("next-runs/99")).expect("dir");
+        remove_dead_job_dirs(&pool, &root, "here", 30.0)
+            .await
+            .expect("sweep");
+        for (id, state, host, age, removed) in jobs {
+            let exists = root.join(format!("callbacks/{id}")).exists();
+            assert_eq!(!exists, removed, "{id} {state} {host} {age}");
+        }
+        assert!(root.join("next-runs/99").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
