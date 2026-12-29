@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(
             check(json!({"n": 1, "size": 0})).unwrap_err(),
             "Invalid input for param size: 0 is less than the minimum of 1\n\n\
-             Failed validating 'minimum' in schema:\n    {'minimum': 1, 'type': 'integer'}\n\n\
+             Failed validating 'minimum' in schema:\n    {'type': 'integer', 'minimum': 1}\n\n\
              On instance:\n    0"
         );
         // An explicit null is a value, not an absent one.

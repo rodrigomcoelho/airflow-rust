@@ -109,26 +109,9 @@ pub(crate) fn validate_instance(value: &Value, schema: &Value) -> Result<(), Str
         "{}\n\nFailed validating '{}' in schema:\n    {}\n\nOn instance:\n    {}",
         error.message,
         error.validator,
-        py_repr(&sorted(schema)),
-        py_repr(&sorted(value))
+        py_repr(schema),
+        py_repr(value)
     ))
-}
-
-/// `pprint` prints dictionaries with sorted keys.
-fn sorted(value: &Value) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
-        Value::Object(object) => {
-            let mut keys: Vec<&String> = object.keys().collect();
-            keys.sort();
-            Value::Object(
-                keys.into_iter()
-                    .map(|key| (key.clone(), sorted(&object[key])))
-                    .collect(),
-            )
-        }
-        other => other.clone(),
-    }
 }
 
 fn validate_value(

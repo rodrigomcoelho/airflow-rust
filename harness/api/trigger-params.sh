@@ -69,13 +69,6 @@ if [ "$MODE" = "--rust" ]; then
   done
 fi
 
-now=$(date +%s)
-b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-header=$(printf '{"alg":"HS512","kid":"not-used","typ":"JWT"}' | b64)
-payload=$(printf '{"sub":"%s","scope":"execution","jti":"%s","iss":"airflow","aud":"urn:airflow.apache.org:task","nbf":%s,"exp":%s,"iat":%s}' \
-  "$(uuidgen)" "$(uuidgen | tr -d '-')" "$now" "$((now + 3600))" "$now" | b64)
-TASK_TOKEN="$header.$payload.$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha512 -hmac "$SECRET" -binary | b64)"
-
 # Refused bodies print whole; a created run has ids and times, so only its status prints.
 call() {
   local label="$1" token="$2" url="$3" body="$4" status
@@ -94,6 +87,14 @@ rest null ',"conf":{"n":null}'
 rest below-minimum ',"conf":{"n":1,"size":0}'
 rest valid ',"conf":{"n":1,"undeclared":"x"}'
 call materialize "$TOKEN" "$BASE/api/v2/assets/$ASSET/materialize" '{"dag_run_id":"mat_bad","logical_date":null}'
+# The execution API wants the calling task instance to exist: the run the valid REST call made.
+now=$(date +%s)
+b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+header=$(printf '{"alg":"HS512","kid":"not-used","typ":"JWT"}' | b64)
+payload=$(printf '{"sub":"%s","scope":"execution","jti":"%s","iss":"airflow","aud":"urn:airflow.apache.org:task","nbf":%s,"exp":%s,"iat":%s}' \
+  "$(P "select id from task_instance where dag_id = '$PROBE' and run_id = 'rest_valid'")" "$(uuidgen | tr -d '-')" "$now" "$((now + 3600))" "$now" | b64)
+TASK_TOKEN="$header.$payload.$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha512 -hmac "$SECRET" -binary | b64)"
+
 operator no-conf ''
 operator wrong-type '"conf":{"n":"abc"}'
 operator valid '"conf":{"n":2}'
