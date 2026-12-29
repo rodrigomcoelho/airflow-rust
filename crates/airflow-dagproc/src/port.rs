@@ -4639,6 +4639,28 @@ done
 
     #[tokio::test]
     #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn a_dag_without_an_asset_condition_is_written_once() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        // Fires for a statement that sets the column; a first write of a Dag only inserts.
+        install_trigger(
+            &pool,
+            r#"
+            create function dpe_fail_update() returns trigger language plpgsql as $$
+            begin raise exception 'fixture: second write of the dag row'; end $$;
+            create trigger dpe_fail_update before update of asset_expression on dag
+                for each row execute function dpe_fail_update();
+            "#,
+        )
+        .await;
+        let file = file_from(fixture_named(&["asset1_producer", "canary"]));
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        processor.persist(&file).await.expect("one write per Dag");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
     async fn a_failing_warning_write_keeps_the_dags() {
         let scratch = scratch_database().await;
         let pool = scratch.pool().clone();

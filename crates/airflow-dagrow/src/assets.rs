@@ -1335,17 +1335,16 @@ async fn update_dag_asset_expression(
             .and_then(|dag| dag.get("timetable"))
             .and_then(|timetable| timetable.get("__var"))
             .and_then(|var| var.get("asset_condition"));
-        let expression = match condition {
-            Some(condition) => {
-                let mut expression = asset_expression(condition).map_err(WriteError::Project)?;
-                expand_expression(&mut expression, ids)?;
-                Some(expression)
-            }
-            None => None,
+        // `upsert_dag` already wrote NULL for a Dag without a condition, in this transaction:
+        // writing it again only leaves a dead row version behind.
+        let Some(condition) = condition else {
+            continue;
         };
+        let mut expression = asset_expression(condition).map_err(WriteError::Project)?;
+        expand_expression(&mut expression, ids)?;
         // Bound as text: a `serde_json::Value` parameter is declared jsonb by the driver, and
         // jsonb canonicalises the object keys. `::json` keeps the reference's document order.
-        let expression = expression.map(|value| value.to_string());
+        let expression = expression.to_string();
         sqlx::query("update dag set asset_expression = $2::json where dag_id = $1")
             .bind(dag_id)
             .bind(&expression)
