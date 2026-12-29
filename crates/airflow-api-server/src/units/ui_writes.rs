@@ -1328,7 +1328,7 @@ mod tests {
         assert_eq!(clears[1].0, "e");
         assert_eq!(
             clears[1].1,
-            br#"{"dag_run_id":"s","dry_run":true,"only_failed":false,"run_on_latest_version":null}"#
+            br#"{"dry_run":true,"only_failed":false,"dag_run_id":"s","run_on_latest_version":null}"#
         );
         assert!(dag_run_clears(b"{}").is_empty());
     }
