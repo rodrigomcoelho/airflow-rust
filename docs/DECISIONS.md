@@ -2445,3 +2445,20 @@ e o scheduler espera a resposta, como a referência espera o listener. Alternati
 detectar no Rust: plugins podem vir de entry points e de providers, que só o Python enumera.
 Consequências: as diferenças da ADR-128; um filho que morre é registrado em log e o hook se perde;
 `harness/scheduler/run-listeners.sh` compara.
+
+## ADR-133: Releases are cut from a release/X.Y.x branch, and the soak runs in CI
+
+Context: the released tree must be the tested tree (`tree(vX.Y.Z) == tree(rc)`), so `main` was
+frozen from the release candidate until the promotion, including a soak of hours on a maintainer's
+machine.
+Decision: at the freeze a `release/X.Y.x` branch is cut from `main`; release-please keeps a release
+PR on it, and the RC, parity run and merge happen there. A fix lands on `main` first and is
+cherry-picked. The RC workflow is still dispatched from `main` (input `branch`), so the signing
+identity that the promotion accepts does not change. After the promotion the release commit is
+ported to `main` with `last-release-sha` in the release-please config. The soak is a workflow
+(`soak.yml`) with the criteria in `RELEASING.md`.
+Alternatives rejected: merging the release branch back with a merge commit (the repository squashes);
+dispatching the RC from the release branch (widens the accepted signing identity).
+Consequences: the port to `main` is a manual PR after each release. The RC builds the branch with
+the workflow definitions of `main`, so a workflow change on `main` must keep working on an open
+release branch. Upgrade and rollback stay manual.

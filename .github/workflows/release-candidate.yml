@@ -3,6 +3,11 @@ name: Release candidate
 on:
   workflow_dispatch:
     inputs:
+      branch:
+        description: Branch of the release PR (release/X.Y.x, or main)
+        required: false
+        type: string
+        default: main
       rc:
         description: RC number (leave empty to use the next free one)
         required: false
@@ -38,8 +43,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_REF: ${{ inputs.ref }}
+          BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
+          # The promotion only accepts the signing identity of this workflow on main.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::run this workflow from main and give the release branch in the 'branch' input"
+            exit 1
+          fi
+          if ! [[ "$BRANCH" =~ ^(main|release/[0-9]+\.[0-9]+\.x)$ ]]; then
+            echo "::error::branch must be main or release/X.Y.x (got '$BRANCH')"
+            exit 1
+          fi
           if [ -n "${INPUT_REF:-}" ]; then
             # Recovery path: the release PR was merged before an RC was cut.
             if ! [[ "$INPUT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -52,15 +67,11 @@ jobs:
             exit 0
           fi
           prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
-            --label 'autorelease: pending' --limit 10 \
-            --json number,headRefOid,baseRefName)
+            --base "$BRANCH" --label 'autorelease: pending' --limit 10 \
+            --json number,headRefOid)
           count=$(jq length <<< "$prs")
           if [ "$count" -ne 1 ]; then
-            echo "::error::expected exactly one open release PR (label autorelease: pending), found $count; wait for release-please to open it"
-            exit 1
-          fi
-          if [ "$(jq -r '.[0].baseRefName' <<< "$prs")" != "main" ]; then
-            echo "::error::the release PR does not target main"
+            echo "::error::expected exactly one open release PR (label autorelease: pending), on $BRANCH, found $count; wait for release-please to open it"
             exit 1
           fi
           echo "number=$(jq -r '.[0].number' <<< "$prs")" >> "$GITHUB_OUTPUT"
@@ -76,6 +87,7 @@ jobs:
         env:
           INPUT_RC: ${{ inputs.rc }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
+          BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
           version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -85,6 +97,10 @@ jobs:
           fi
           if [ "$(tr -d '[:space:]' < version.txt)" != "$version" ]; then
             echo "::error::version.txt and Cargo.toml disagree; the release PR is inconsistent"
+            exit 1
+          fi
+          if [ "$BRANCH" != main ] && [ "$BRANCH" != "release/${version%.*}.x" ]; then
+            echo "::error::$BRANCH cannot release $version; only fixes are cherry-picked to a release branch"
             exit 1
           fi
 
