@@ -6,7 +6,13 @@ These steps are for the Docker Compose stack of the [quick start](../README.md#q
 
 ### Before you start
 
-1. **Back up** the database and your files. The dump restores the state of this moment.
+1. **Pause your Dags and wait until no task is queued or running.** Deferred tasks can stay: they
+   continue after the upgrade. A 0.2.0 worker does not stop on SIGTERM, so Docker kills it after
+   10 seconds. A task killed this way is marked failed only after the heartbeat timeout (5 minutes
+   by default) and runs again only if it has retries.
+
+2. **Back up** the database and your files, after the wait in step 1. The dump restores the state of
+   this moment: a task that is running in it fails when you restore it.
 
    ```bash
    docker compose exec -T postgres pg_dump -U airflow -Fc airflow > airflow-0.2.0.dump
@@ -14,11 +20,6 @@ These steps are for the Docker Compose stack of the [quick start](../README.md#q
    cp .env .env.0.2.0
    cp -R config config.0.2.0
    ```
-
-2. **Pause your Dags and wait until no task is queued or running.** Deferred tasks can stay: they
-   continue after the upgrade. A 0.2.0 worker does not stop on SIGTERM, so Docker kills it after
-   10 seconds. A task killed this way is marked failed only after the heartbeat timeout (5 minutes
-   by default) and runs again only if it has retries.
 
 3. **Check your settings.** 0.2.0 starts with the settings below; in 0.3.0 the service that reads
    them exits at start and its log names the problem.
@@ -87,9 +88,10 @@ timetable answers 501.
 The database schema revision is the same in both versions, so 0.2.0 can run on the database that
 0.3.0 used.
 
-1. Pause your Dags and **wait until every Dag run has finished**, apart from runs that only wait on
-   a deferred task that is not mapped. Two kinds of task stay `queued` on 0.2.0. If this happens,
-   mark the Dag run as failed.
+1. Pause your Dags and **wait until no task is queued or running**. Do not wait for the runs to
+   finish: a paused run gets no new tasks and stays `running` until you unpause its Dag. Two kinds
+   of task stay `queued` on 0.2.0. If this happens, mark the Dag run as failed. To avoid it for a
+   mapped task, let its run finish before you pause the Dag.
    - A mapped task instance that 0.3.0 created, also a deferred one. The worker logs
      `regional task instances are not ported`.
    - The retry of a task that was killed while running, after the heartbeat timeout. The API server
@@ -105,6 +107,8 @@ The database schema revision is the same in both versions, so 0.2.0 can run on t
    docker compose up -d
    ```
 
+3. Unpause your Dags.
+
 If the data is wrong after that, restore the dump. **This deletes everything written after the
 backup**, including run history.
 
@@ -115,6 +119,8 @@ docker compose exec -T postgres sh -c 'dropdb -U airflow airflow && createdb -U 
 docker compose exec -T postgres pg_restore -U airflow -d airflow < airflow-0.2.0.dump
 docker compose up -d
 ```
+
+The dump was taken with your Dags paused, so unpause them.
 
 Mapped tasks fail again after a rollback (see above).
 
