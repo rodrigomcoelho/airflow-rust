@@ -4622,6 +4622,11 @@ done
     #[tokio::test]
     #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
     async fn the_bundle_version_and_manifest_are_recorded_and_follow_the_bundle() {
+        type Versions = (
+            Option<String>,
+            Option<String>,
+            Option<sqlx::types::Json<Value>>,
+        );
         let scratch = scratch_database().await;
         let pool = scratch.pool().clone();
         seed_bundles(&pool).await;
@@ -4632,11 +4637,7 @@ done
             file.bundle_version = Some(version.to_string());
             file.version_data = manifest.clone();
             processor.persist(&file).await.expect("write");
-            let rows: Vec<(
-                Option<String>,
-                Option<String>,
-                Option<sqlx::types::Json<Value>>,
-            )> = sqlx::query_as(
+            let rows: Vec<Versions> = sqlx::query_as(
                 "select d.bundle_version, v.bundle_version, v.version_data \
                        from dag d join dag_version v on v.dag_id = d.dag_id",
             )

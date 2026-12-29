@@ -68,7 +68,6 @@ async fn insert_version(
     dag_id: &str,
     version_number: i32,
     bundle_version: Option<&str>,
-    version_data: None,
     created_at: DateTime<Utc>,
     last_updated: DateTime<Utc>,
 ) {
