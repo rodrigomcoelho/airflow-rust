@@ -66,8 +66,7 @@ pub use dag_delete::{DeleteDagError, delete_dag};
 pub use dag_details::{dag_details, details, has_serialized_dag};
 pub use dag_favorite::{FavoriteError, set_favorite};
 pub use dag_list::{
-    DagCollection, ListError, ListParams, get_dag, list, list_dags, list_dags_scoped,
-    needs_reference, parse_params,
+    DagCollection, ListError, ListParams, get_dag, list, list_dags, list_dags_scoped, parse_params,
 };
 pub use dag_run_patch::patch_dag_run;
 pub use dag_runs::{

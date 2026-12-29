@@ -1,6 +1,6 @@
 //! `GET …/taskInstances/{task_id}/xcomEntries`.
 //!
-//! Source: `core_api/routes/public/xcom.py:74,180-200` (prefix, limit/offset, no `order_by`) and
+//! Source: `core_api/routes/public/xcom.py:74,180-200` (filters, ordering and limit/offset) and
 //! the `XComCollectionResponse` datamodel. The list does not include `value`; only the detail does.
 //!
 //! `task_display_name` is `TaskInstance.task_display_name` (`TaskInstance._task_display_property_value`
@@ -15,22 +15,54 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::dag_list::{
-    Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, clause as new_clause,
-    parse_params_query, render, validation_error,
+    Bind, Clause, ListError, ListParams, bind_all, bind_all_scalar, check_order,
+    clause as new_clause, int_param, parse_params_query_lenient, prefix_clause,
+    push_datetime_ranges, render, search_clause, uuid_value, validation_error,
 };
-use crate::query::{bool_parsing, bool_value, last as query_last, pairs as query_pairs};
+use crate::query::{bool_parsing, bool_value, last as query_last};
 use crate::stringify;
 use crate::task_scope::SENTINEL;
 
-const ORDER_FIELDS: [&str; 0] = [];
+/// The route's `SortParam` names and the column each one sorts by.
+const ORDER_COLUMNS: [(&str, &str); 9] = [
+    ("key", "x.key"),
+    ("dag_id", "t.dag_id"),
+    ("run_id", "t.run_id"),
+    ("task_id", "t.task_id"),
+    ("map_index", PUBLIC_MAP_INDEX),
+    ("region_id", "t.region_id"),
+    ("region_index", "t.region_index"),
+    ("timestamp", "x.\"timestamp\""),
+    ("run_after", "dr.run_after"),
+];
 
-/// The query keys the native list applies; anything else defers to the reference.
-pub(crate) const APPLIED_KEYS: &[&str] = &[
-    "limit",
-    "offset",
-    "map_index",
-    "exclude_internal_keys",
+const DAG_DISPLAY_NAME: &str = "coalesce(d.dag_display_name, d.dag_id)";
+
+/// Every filter the route declares; other keys are ignored, as FastAPI does.
+const FILTER_KEYS: &[&str] = &[
+    "xcom_key_pattern",
+    "xcom_key_prefix_pattern",
+    "dag_display_name_pattern",
+    "dag_display_name_prefix_pattern",
+    "run_id_pattern",
+    "run_id_prefix_pattern",
+    "task_id_pattern",
+    "task_id_prefix_pattern",
+    "map_index_filter",
+    "logical_date_gte",
+    "logical_date_gt",
+    "logical_date_lte",
+    "logical_date_lt",
+    "run_after_gte",
+    "run_after_gt",
+    "run_after_lte",
+    "run_after_lt",
     "teams",
+    "xcom_key",
+    "map_index",
+    "region_id",
+    "region_index",
+    "exclude_internal_keys",
 ];
 
 /// `LOOP_XCOM_PREFIX` (`models/dynamic_region.py:56`).
@@ -52,6 +84,127 @@ pub struct XcomListParams {
     pub list: ListParams,
     pub map_index: Option<i32>,
     pub exclude_internal_keys: bool,
+    clauses: Vec<Clause>,
+}
+
+pub fn parse_xcom_params(query: &str) -> Result<XcomListParams, ListError> {
+    let order_fields = ORDER_COLUMNS.map(|(name, _)| name);
+    let parsed = parse_params_query_lenient(query, &order_fields, FILTER_KEYS)?;
+    let filters = &parsed.params.filters;
+    let last = |name: &str| query_last(filters, name);
+    let mut errors = parsed.validation;
+    let mut clauses = Vec::new();
+
+    let number = |name: &'static str, minimum, errors: &mut Vec<_>| {
+        let raw = last(name)?;
+        match int_param(name, raw, minimum) {
+            Ok(value) => Some(i32::try_from(value).unwrap_or(i32::MAX)),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        }
+    };
+    let map_index_filter = number("map_index_filter", None, &mut errors);
+    for (name, column) in [
+        ("logical_date", "dr.logical_date"),
+        ("run_after", "dr.run_after"),
+    ] {
+        push_datetime_ranges(
+            filters,
+            &mut errors,
+            name,
+            column,
+            false,
+            None,
+            &mut clauses,
+        );
+    }
+    let map_index = number("map_index", Some(-1), &mut errors);
+    let region_id = last("region_id").and_then(|raw| {
+        uuid_value("region_id", raw)
+            .map_err(|error| errors.push(error))
+            .ok()
+    });
+    let region_index = number("region_index", Some(-1), &mut errors);
+    let exclude_internal_keys = match last("exclude_internal_keys") {
+        None => false,
+        Some(raw) => bool_value(raw).unwrap_or_else(|| {
+            errors.push(bool_parsing("exclude_internal_keys", raw));
+            false
+        }),
+    };
+    if !errors.is_empty() {
+        return Err(validation_error(errors));
+    }
+    if region_index.is_some() && region_id.is_none() {
+        return Err(ListError::BadRequest(
+            "region_index requires region_id".to_string(),
+        ));
+    }
+    check_order(parsed.order_error, &parsed.order_values)?;
+
+    for (name, column) in [
+        ("xcom_key", "x.key"),
+        ("dag_display_name", DAG_DISPLAY_NAME),
+        ("run_id", "t.run_id"),
+        ("task_id", "t.task_id"),
+    ] {
+        if let Some(value) = last(&format!("{name}_pattern")) {
+            clauses.push(search_clause(column, value, true));
+        }
+        if let Some(value) = last(&format!("{name}_prefix_pattern")) {
+            clauses.push(prefix_clause(column, value, true));
+        }
+    }
+    if let Some(value) = map_index_filter {
+        clauses.push(new_clause(
+            format!("{PUBLIC_MAP_INDEX} = ?"),
+            vec![Bind::Int(value)],
+        ));
+    }
+    if let Some(key) = last("xcom_key") {
+        clauses.push(new_clause("x.key = ?", vec![Bind::Text(key.to_string())]));
+    }
+    if let Some(id) = region_id {
+        // `public_region_filter`: the sentinel also names a task's own top-level region.
+        let sql = if id == SENTINEL {
+            "t.region_id = ?::uuid or exists (select 1 from dynamic_region r \
+             where r.id = t.region_id and r.node_id = t.task_id and r.parent_region_id is null)"
+        } else {
+            "t.region_id = ?::uuid"
+        };
+        clauses.push(new_clause(sql, vec![Bind::Text(id.to_string())]));
+    }
+    if let Some(index) = region_index {
+        clauses.push(new_clause("t.region_index = ?", vec![Bind::Int(index)]));
+    }
+    Ok(XcomListParams {
+        list: parsed.params,
+        map_index,
+        exclude_internal_keys,
+        clauses,
+    })
+}
+
+/// `SortParam`: the XCom primary key starts with the attempt id, so it breaks ties, in the first
+/// term's direction.
+fn order_clause(order: &[(String, bool)]) -> String {
+    if order.is_empty() {
+        return "t.dag_id, t.task_id, t.run_id, t.region_id, t.region_index, x.key, \
+                x.task_instance_id"
+            .to_string();
+    }
+    let direction = |descending: bool| if descending { "desc" } else { "asc" };
+    let mut terms: Vec<String> = order
+        .iter()
+        .filter_map(|(name, descending)| {
+            let (_, column) = ORDER_COLUMNS.iter().find(|(field, _)| field == name)?;
+            Some(format!("{column} {}", direction(*descending)))
+        })
+        .collect();
+    terms.push(format!("x.task_instance_id {}", direction(order[0].1)));
+    terms.join(", ")
 }
 
 #[derive(Debug, Serialize)]
@@ -83,45 +236,6 @@ impl XcomCollection {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("XcomCollection always serialises")
     }
-}
-
-pub fn parse_xcom_params(query: &str) -> Result<XcomListParams, ListError> {
-    let parsed = parse_params_query(
-        query,
-        &ORDER_FIELDS,
-        &["map_index", "exclude_internal_keys", "teams"],
-    )?;
-    let mut errors = parsed.validation;
-    let pairs = query_pairs(query);
-    let mut map_index = None;
-    if let Some(raw) = query_last(&pairs, "map_index") {
-        match raw.parse::<i32>() {
-            Ok(value) if value >= -1 => map_index = Some(value),
-            Ok(_) => errors.push(crate::query::greater_than_equal("map_index", raw, -1)),
-            Err(_) => errors.push(crate::query::int_parsing("map_index", raw)),
-        }
-    }
-    let exclude_internal_keys = match query_last(&pairs, "exclude_internal_keys") {
-        None => false,
-        Some(raw) => match bool_value(raw) {
-            Some(value) => value,
-            None => {
-                errors.push(bool_parsing("exclude_internal_keys", raw));
-                false
-            }
-        },
-    };
-    if !errors.is_empty() {
-        return Err(validation_error(errors));
-    }
-    if let Some(name) = parsed.order_error {
-        return Err(ListError::Disallowed(name));
-    }
-    Ok(XcomListParams {
-        list: parsed.params,
-        map_index,
-        exclude_internal_keys,
-    })
 }
 
 fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -166,6 +280,9 @@ pub async fn entries(
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<XcomCollection, sqlx::Error> {
     let mut clauses = xcom_scope(dag_id, run_id, task_id);
+    clauses.extend(params.clauses.iter().cloned());
+    // Archived attempts keep their rows; the reference's ORM hook hides them.
+    clauses.push(new_clause("t.working_set", Vec::new()));
     if let Some(map_index) = params.map_index {
         clauses.push(new_clause(
             format!("{PUBLIC_MAP_INDEX} = ?"),
@@ -200,7 +317,9 @@ pub async fn entries(
     let (where_clause, binds) = render(clauses);
     let rows = airflow_db::xcom::ROWS;
     let count_sql = format!(
-        "select count(*) from {rows} x join task_instance t on t.id = x.task_instance_id {where_clause}"
+        "select count(*) from {rows} x join task_instance t on t.id = x.task_instance_id \
+         join dag_run dr on dr.dag_id = t.dag_id and dr.run_id = t.run_id \
+         join dag d on d.dag_id = t.dag_id {where_clause}"
     );
     let count = bind_all_scalar(
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql)),
@@ -210,9 +329,11 @@ pub async fn entries(
 
     let limit_at = binds.len() + 1;
     let offset_at = binds.len() + 2;
+    let order = order_clause(&params.list.order);
     let sql = format!(
         r#"
-        select x.key, x.timestamp, dr.logical_date, {PUBLIC_MAP_INDEX} as map_index, t.task_id,
+        select x.key, x.timestamp, dr.logical_date, {PUBLIC_MAP_INDEX} as map_index,
+               t.region_id::text as region_id, t.region_index, t.task_id,
                t.dag_id, t.run_id,
                coalesce(d.dag_display_name, d.dag_id) as dag_display_name,
                coalesce(t.task_display_name, t.task_id) as task_display_name,
@@ -223,7 +344,7 @@ pub async fn entries(
         join dag d on d.dag_id = t.dag_id
         left join dag_bundle_team bt on bt.dag_bundle_name = d.bundle_name
         {where_clause}
-        order by t.dag_id, t.task_id, t.run_id, t.region_id, t.region_index, x.key, x.id
+        order by {order}
         limit ${limit_at} offset ${offset_at}
         "#
     );
@@ -234,13 +355,19 @@ pub async fn entries(
 
     let mut xcom_entries = Vec::with_capacity(rows.len());
     for row in &rows {
+        let region_id: String = row.try_get("region_id")?;
+        let region = (region_id != SENTINEL.to_string()).then_some(region_id);
+        let region_index = match region {
+            Some(_) => Some(row.try_get("region_index")?),
+            None => None,
+        };
         xcom_entries.push(XcomEntry {
             key: row.try_get("key")?,
             timestamp: isoformat_z(row.try_get("timestamp")?),
             logical_date: isoformat_z(row.try_get("logical_date")?),
             map_index: row.try_get("map_index")?,
-            region_id: None,
-            region_index: None,
+            region_id: region,
+            region_index,
             task_id: row.try_get("task_id")?,
             dag_id: row.try_get("dag_id")?,
             run_id: row.try_get("run_id")?,
@@ -522,7 +649,25 @@ mod tests {
 
     #[test]
     fn unknown_order_is_rejected() {
-        assert!(parse_xcom_params("order_by=key").is_err());
+        assert!(parse_xcom_params("order_by=id").is_err());
+        assert_eq!(
+            order_clause(&parse_xcom_params("order_by=-key").unwrap().list.order),
+            "x.key desc, x.task_instance_id desc"
+        );
+    }
+
+    #[test]
+    fn every_declared_filter_makes_a_clause_and_unknown_keys_are_ignored() {
+        let mut query = "unknown=1&xcom_key=k&map_index_filter=0&run_after_gte=2026-01-01\
+                         &logical_date_lt=2026-01-01&region_id=00000000-0000-0000-0000-000000000000\
+                         &region_index=-1"
+            .to_string();
+        for name in ["xcom_key", "dag_display_name", "run_id", "task_id"] {
+            query.push_str(&format!("&{name}_pattern=a&{name}_prefix_pattern=a"));
+        }
+        assert_eq!(parse_xcom_params(&query).unwrap().clauses.len(), 14);
+        let err = parse_xcom_params("region_index=0").expect_err("needs region_id");
+        assert_eq!(err.status(), 400);
     }
 
     #[test]
