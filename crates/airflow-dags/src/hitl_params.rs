@@ -84,6 +84,36 @@ pub fn validate_params_input(params: &Value, params_input: &Value) -> Result<(),
     Ok(())
 }
 
+/// `str(jsonschema.ValidationError)` of `jsonschema.validate(value, schema)`, for Dag run params.
+///
+/// shortcut: the "Failed validating ... On instance" block is written only for a keyword of the
+/// schema itself (nested and combinator errors keep the first line), and `pprint`'s wrapping at
+/// 72 columns is not reproduced; extend when a client depends on the whole text.
+pub(crate) fn validate_instance(value: &Value, schema: &Value) -> Result<(), String> {
+    let mode = mode_for(schema);
+    check_schema(schema, mode, 0)?;
+    let Some(error) = best_match(validate_node(value, schema, schema, mode, 0, &[])?) else {
+        return Ok(());
+    };
+    let top_level = error.path.is_empty()
+        && schema.as_object().is_some_and(|object| {
+            object.contains_key(error.validator)
+                && !["$ref", "allOf", "anyOf", "oneOf"]
+                    .iter()
+                    .any(|key| object.contains_key(*key))
+        });
+    if !top_level {
+        return Err(error.message);
+    }
+    Err(format!(
+        "{}\n\nFailed validating '{}' in schema:\n    {}\n\nOn instance:\n    {}",
+        error.message,
+        error.validator,
+        py_repr(schema),
+        py_repr(value)
+    ))
+}
+
 fn validate_value(
     instance: &Value,
     schema: &Value,
