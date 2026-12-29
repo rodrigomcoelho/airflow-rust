@@ -72,7 +72,7 @@ and its errors are only logged, as in 3.4.1. Unlike 3.4.1, which calls them befo
 
 ## CLI
 
-The native `airflow` handles `version`, `config list`/`get-value`, `dags list`, `pools`,
+The native `airflow` handles `version`, `config list`/`get-value`, `dags list`/`details`/`list-runs`/`list-jobs`/`list-import-errors`/`state`/`next-execution`, `pools`,
 `variables`, `connections`, `jobs check`, `users create`/`list`/`delete`, `db migrate`/`check`/
 `check-migrations`/`reset`/`shell`, `scheduler`, `triggerer`, `dag-processor` and `celery worker`,
 not in every shape. Anything else runs `python3.13 -m airflow` in the image (`AIRFLOW_PYTHON`

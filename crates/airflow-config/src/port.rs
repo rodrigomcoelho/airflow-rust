@@ -67,7 +67,24 @@ fn expand_user(value: &str) -> String {
 }
 
 /// The home directory of the passwd entry of `name`, or of this process's user.
+/// Python's `getpass.getuser()`: the login variables, then the password database, then the uid.
+pub fn getuser() -> String {
+    ["LOGNAME", "USER", "LNAME", "USERNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .or_else(|| passwd_field(None, |entry| entry.pw_name))
+        // SAFETY: `getuid` cannot fail.
+        .unwrap_or_else(|| unsafe { libc::getuid() }.to_string())
+}
+
 fn passwd_home(name: Option<&str>) -> Option<String> {
+    passwd_field(name, |entry| entry.pw_dir)
+}
+
+fn passwd_field(
+    name: Option<&str>,
+    field: fn(&libc::passwd) -> *mut libc::c_char,
+) -> Option<String> {
     let name = match name {
         Some(name) => Some(CString::new(name).ok()?),
         None => None,
@@ -84,12 +101,12 @@ fn passwd_home(name: Option<&str>) -> Option<String> {
             None => libc::getpwuid_r(libc::getuid(), &mut entry, data, length, &mut found),
         }
     };
-    if status != 0 || found.is_null() || entry.pw_dir.is_null() {
+    if status != 0 || found.is_null() || field(&entry).is_null() {
         return None;
     }
-    // SAFETY: on success `pw_dir` is a C string inside `buffer`, which is still alive.
-    let home = unsafe { CStr::from_ptr(entry.pw_dir) };
-    home.to_str().ok().map(str::to_string)
+    // SAFETY: on success the field is a C string inside `buffer`, which is still alive.
+    let value = unsafe { CStr::from_ptr(field(&entry)) };
+    value.to_str().ok().map(str::to_string)
 }
 
 fn expand_vars(value: &str) -> String {
