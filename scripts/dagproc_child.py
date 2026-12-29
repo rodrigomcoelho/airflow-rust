@@ -1774,9 +1774,23 @@ def _callback_payload(entry: dict, env) -> dict:
     """
     BundleDagBag, execute_callbacks, classes, log = env
     try:
+        file, bundle_path = entry["file"], entry["bundle_path"]
+        if entry.get("bundle_version") is not None:
+            # A pinned run's callbacks run the code of its version (`prepare_callback_bundle`).
+            from airflow.dag_processing.bundles.manager import DagBundlesManager
+
+            bundle = DagBundlesManager().get_bundle(
+                name=entry["bundle_name"],
+                version=entry["bundle_version"],
+                version_data=entry.get("version_data"),
+            )
+            if bundle.supports_versioning:
+                bundle.initialize()
+                bundle_path = str(bundle.path)
+                file = f"{bundle_path}/{entry['filepath']}"
         bag = BundleDagBag(
-            dag_folder=entry["file"],
-            bundle_path=entry["bundle_path"],
+            dag_folder=file,
+            bundle_path=bundle_path,
             bundle_name=entry["bundle_name"],
             load_op_links=False,
         )

@@ -114,3 +114,15 @@ pub use xcoms::{
     XcomCollection, XcomDetail, XcomDetailOptions, XcomListParams, parse_xcom_params, xcom_detail,
     xcom_detail_scoped, xcom_entries, xcom_entries_scoped,
 };
+
+/// `_create_orm_dagrun`: the Dag row's bundle version, unless the Dag disables versioning.
+pub fn resolved_bundle_version(
+    serialized: &serde_json::Value,
+    dag_bundle_version: Option<&str>,
+) -> Option<String> {
+    if serialized["disable_bundle_versioning"].as_bool() == Some(true) {
+        None
+    } else {
+        dag_bundle_version.map(str::to_string)
+    }
+}

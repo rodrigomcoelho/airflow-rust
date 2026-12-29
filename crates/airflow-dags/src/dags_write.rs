@@ -1227,7 +1227,12 @@ pub async fn create_run(
     .bind(if body.bundle_version.is_some() {
         body.bundle_version.clone()
     } else {
-        dag_row.get::<Option<String>, _>("bundle_version")
+        crate::resolved_bundle_version(
+            &serialized,
+            dag_row
+                .get::<Option<String>, _>("bundle_version")
+                .as_deref(),
+        )
     })
     // The column's SQLAlchemy type stores the serialized dict envelope, not the bare carrier.
     .bind(json!({ "__var": carrier, "__type": "dict" }))

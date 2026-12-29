@@ -54,7 +54,6 @@ struct BundleState {
     /// The next call may clear leftover git locks: it is the first one of this process (a crash
     /// may have left them) or the previous one was killed.
     recover: bool,
-    logged_unrecorded_version: bool,
     last_error: Option<String>,
     last_error_log: Option<Instant>,
 }
@@ -137,6 +136,16 @@ impl BundleRefreshes {
             .get(&spec.name)
             .and_then(|state| state.local_root.as_ref())
             .map(|path| path.to_string_lossy().into_owned())
+    }
+
+    /// The version to record for files of this bundle, with its manifest: `(None, None)` for a
+    /// local bundle and for one without versions (`manager.py:939-972`).
+    pub fn version(&self, name: &str) -> (Option<String>, Option<Value>) {
+        self.states
+            .get(name)
+            .filter(|state| state.supports_versioning)
+            .map(|state| (state.version.clone(), state.version_data.clone()))
+            .unwrap_or_default()
     }
 
     /// Whether the child is working on this bundle right now. Its folder may be rewritten
@@ -281,14 +290,6 @@ impl BundleRefreshes {
                     // and hash comparison finds the files that really changed.
                     if previous != state.version || !state.supports_versioning {
                         changed.push(finished.bundle.clone());
-                    }
-                    if state.supports_versioning && !state.logged_unrecorded_version {
-                        state.logged_unrecorded_version = true;
-                        println!(
-                            "airflow-dagproc: bundle {} runs at version {}; the version is not recorded in the database yet",
-                            finished.bundle,
-                            state.version.as_deref().unwrap_or("(unknown)")
-                        );
                     }
                 }
                 Err(message) => {
@@ -506,6 +507,24 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[test]
+    fn only_a_versioned_bundle_has_a_version_to_record() {
+        let mut refreshes = refreshes(Vec::new());
+        for (name, supports_versioning) in [("git", true), ("s3", false)] {
+            refreshes.states.insert(
+                name.to_string(),
+                BundleState {
+                    version: Some("abc".to_string()),
+                    supports_versioning,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(refreshes.version("git").0.as_deref(), Some("abc"));
+        assert_eq!(refreshes.version("s3"), (None, None));
+        assert_eq!(refreshes.version("dags-folder"), (None, None));
     }
 
     #[tokio::test]

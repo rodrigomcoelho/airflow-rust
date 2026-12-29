@@ -368,7 +368,11 @@ pub async fn trigger(
     .bind(interval.map(|(start, _)| start))
     .bind(interval.map(|(_, end)| end))
     .bind(run_after)
-    .bind(dag.try_get::<Option<String>, _>("bundle_version")?)
+    .bind(airflow_dags::resolved_bundle_version(
+        &serialized,
+        dag.try_get::<Option<String>, _>("bundle_version")?
+            .as_deref(),
+    ))
     .bind(json!({ "__var": carrier, "__type": "dict" }))
     .bind(&payload.partition_key)
     .bind(&version_id)
