@@ -51,12 +51,36 @@ async fn bulk_delete_matches_mapped_rows_and_refuses_loop_rows() {
     .await
     .expect("serialized");
 
+    // One connection: a read on the pool while the request's transaction is open would time out.
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("one-connection pool");
+    let missing = airflow_dags::task_instance_patch::patch(
+        &one,
+        "bulk_regions",
+        "r1",
+        "nope",
+        br#"{"note":"x"}"#,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .await
+    .expect_err("unknown task");
+    assert_eq!(missing.status(), 404, "{missing:?}");
+
     let authorized = HashMap::from([(("bulk_regions".to_string(), "DELETE".to_string()), true)]);
     let delete = async |entity: &str| {
         let body = format!(r#"{{"actions":[{{"action":"delete","entities":[{entity}]}}]}}"#);
         let actions = parse_bulk_task_instances(body.as_bytes()).expect("body");
         let envelope =
-            execute_bulk_task_instances(&pool, "bulk_regions", "r1", &actions, None, &authorized)
+            execute_bulk_task_instances(&one, "bulk_regions", "r1", &actions, None, &authorized)
                 .await
                 .expect("bulk");
         envelope.delete.expect("delete")

@@ -94,14 +94,14 @@ fn decode_serialized_row(
 }
 
 pub(crate) async fn serialized_by_version(
-    pool: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     version_id: &str,
 ) -> Result<Option<Value>, String> {
     let row = sqlx::query(
         "select data, data_compressed from serialized_dag where dag_version_id = $1::uuid limit 1",
     )
     .bind(version_id)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await
     .map_err(|err| err.to_string())?;
     let Some(row) = row else { return Ok(None) };

@@ -2,8 +2,8 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -12,6 +12,8 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 use airflow_fab::evictions::Evictions;
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const RUN: &[&str] = &["sh", "scripts/run-original-stack.sh", "{port}"];
@@ -34,6 +36,11 @@ fn child_command(port: u16) -> (Vec<OsString>, Option<&'static str>) {
         ),
     }
 }
+/// Time the child has to leave on SIGTERM; Docker kills the container 10s after its own.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest the child may stay silent, before or during an answer; an active stream is not cut.
+// shortcut: fixed, make it an option if a proxied route is legitimately quiet for longer.
+const CHILD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const FALLBACK_LOG: &str = "RUST_FALLBACK_LOG";
 /// Carries the secret of the child's eviction endpoint; never taken from a client.
 const EVICT_KEY_HEADER: &str = "x-rust-evict-key";
@@ -81,6 +88,58 @@ pub fn report_fallbacks() {
     let _ = log();
 }
 
+/// The task that owns the child process.
+#[derive(Clone)]
+struct Supervised {
+    stop: Arc<watch::Sender<bool>>,
+    gone: watch::Receiver<bool>,
+}
+
+impl Supervised {
+    fn new(mut child: Child) -> Self {
+        let (stop, mut stopping) = watch::channel(false);
+        let (exited, gone) = watch::channel(false);
+        tokio::spawn(async move {
+            tokio::select! {
+                status = child.wait() => match status {
+                    Ok(status) => eprintln!("front door: the original exited ({status})"),
+                    Err(err) => eprintln!("front door: waiting for the original: {err}"),
+                },
+                _ = stopping.changed() => terminate(child).await,
+            }
+            exited.send_replace(true);
+        });
+        Supervised {
+            stop: Arc::new(stop),
+            gone,
+        }
+    }
+
+    async fn exited(&self) {
+        let _ = self.gone.clone().wait_for(|gone| *gone).await;
+    }
+
+    async fn stop(&self) {
+        self.stop.send_replace(true);
+        self.exited().await;
+    }
+}
+
+/// SIGTERM, so the child can finish and stop its own workers; SIGKILL if it does not leave.
+async fn terminate(mut child: Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: `id` is `Some` only while the child is not reaped, so the pid is still its own.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    }
+    if tokio::time::timeout(STOP_TIMEOUT, child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+    }
+}
+
 /// The original server, started on a free port of its own.
 #[derive(Clone)]
 pub struct Original {
@@ -89,7 +148,7 @@ pub struct Original {
     /// original must see it: FAB's WSGI mount derives `PATH_INFO` from the full path.
     prefix: String,
     client: reqwest::Client,
-    child: Arc<Mutex<Option<Child>>>,
+    child: Option<Supervised>,
     /// The FAB users the original must drop from its cache, and the secret it takes them with.
     evictions: &'static Evictions,
     evict_key: String,
@@ -114,7 +173,9 @@ impl Original {
             .env_remove(FALLBACK_LOG)
             .env("PYTHONPATH", python_path())
             .env("RUST_ORIGINAL_EVICT_KEY", &evict_key)
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            // A start that fails must not leave the child behind.
+            .kill_on_drop(true);
         if crate::proxy::proxy_headers() {
             // The child only talks to the front door over loopback. When uvicorn's
             // `--proxy-headers` is active the front door has already decided which forwarded
@@ -148,18 +209,14 @@ impl Original {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("an HTTP client");
+        let client = child_client(CHILD_IDLE_TIMEOUT);
         Original {
             base: format!("http://127.0.0.1:{port}"),
             prefix: crate::base_path::root_path()
                 .trim_end_matches('/')
                 .to_string(),
             client,
-            child: Arc::new(Mutex::new(Some(child))),
+            child: Some(Supervised::new(child)),
             evictions: &airflow_fab::evictions::PENDING,
             evict_key,
             delivering: Arc::default(),
@@ -174,7 +231,7 @@ impl Original {
             base: format!("http://127.0.0.1:{port}"),
             prefix: root.trim_end_matches('/').to_string(),
             client: reqwest::Client::new(),
-            child: Arc::new(Mutex::new(None)),
+            child: None,
             // Their own queue: what other tests write must not reach these originals.
             evictions: Box::leak(Box::default()),
             evict_key: "test-key".to_string(),
@@ -222,12 +279,17 @@ impl Original {
         !required
     }
 
-    pub fn stop(&self) {
-        if let Ok(mut slot) = self.child.lock()
-            && let Some(mut child) = slot.take()
-        {
-            let _ = child.kill();
-            let _ = child.wait();
+    /// Resolves once the child is gone.
+    pub async fn exited(&self) {
+        match &self.child {
+            Some(child) => child.exited().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    pub async fn stop(&self) {
+        if let Some(child) = &self.child {
+            child.stop().await;
         }
     }
 
@@ -237,18 +299,24 @@ impl Original {
         Self {
             base,
             prefix: String::new(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("an HTTP client"),
-            child: Arc::new(Mutex::new(None)),
+            client: child_client(CHILD_IDLE_TIMEOUT),
+            child: None,
             // Their own queue: what other tests write must not reach these originals.
             evictions: Box::leak(Box::default()),
             evict_key: "test-key".to_string(),
             delivering: Arc::default(),
         }
     }
+}
+
+fn child_client(idle: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(idle)
+        .build()
+        .expect("an HTTP client")
 }
 
 /// The reference's two `GET /api/...` catch-alls (`core_api/app.py:211-224`).
@@ -405,16 +473,12 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
                 }
                 response = response.header(name, value);
             }
-            match answer.bytes().await {
-                Ok(body) => response
-                    .body(Body::from(body))
-                    .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response()),
-                Err(e) => (
-                    StatusCode::BAD_GATEWAY,
-                    format!("front door: the original's answer was cut short: {e}"),
-                )
-                    .into_response(),
-            }
+            // Passed on as it arrives: an answer cut short fails the body, so the client sees an
+            // incomplete response rather than a complete one.
+            let body = axum::http::Response::<reqwest::Body>::from(answer).into_body();
+            response
+                .body(Body::new(body))
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
         }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
@@ -444,6 +508,24 @@ pub async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_core::Stream;
+    use std::pin::Pin;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_child_is_watched_and_stopped_with_sigterm() {
+        let run = |script: &str| {
+            Supervised::new(Command::new("sh").args(["-c", script]).spawn().expect("sh"))
+        };
+        let limit = STOP_TIMEOUT - Duration::from_secs(1);
+
+        tokio::time::timeout(limit, run("exit 3").exited())
+            .await
+            .expect("an exit is noticed");
+        tokio::time::timeout(limit, run("exec sleep 60").stop())
+            .await
+            .expect("SIGTERM ends the child before the kill deadline");
+    }
 
     #[tokio::test]
     async fn proxied_bodies_are_bounded() {
@@ -561,7 +643,45 @@ mod tests {
             .expect("request");
         let response = proxy(State(original), request).await;
 
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_are_streamed_and_a_silent_original_times_out() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        // Sends one chunk and never ends the first answer; never answers the second request.
+        tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.expect("accept");
+            let _ = first.read(&mut [0; 1024]).await;
+            let _ = first
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n")
+                .await;
+            let (_second, _) = listener.accept().await.expect("accept");
+            std::future::pending::<()>().await;
+        });
+
+        let mut original = Original::for_base(format!("http://127.0.0.1:{port}"));
+        original.client = child_client(Duration::from_millis(500));
+        let get = || Request::builder().body(Body::empty()).expect("request");
+
+        let streamed = proxy(State(original.clone()), get()).await;
+        assert_eq!(streamed.status(), StatusCode::OK);
+        let mut body = streamed.into_body().into_data_stream();
+        let chunk = std::future::poll_fn(|cx| Pin::new(&mut body).poll_next(cx)).await;
+        assert_eq!(&chunk.expect("a chunk").expect("data")[..], b"abc");
+        drop(body);
+
+        let silent = proxy(State(original), get()).await;
+        assert_eq!(silent.status(), StatusCode::BAD_GATEWAY);
     }
 
     #[test]
