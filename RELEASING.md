@@ -234,7 +234,7 @@ the tag and the GitHub Release.
    commit.
 5. Cut a release candidate.
 6. With the candidate image: upgrade from the previous release, roll back, and soak for at least
-   4 hours.
+   4 hours ([patch releases](#patch-releases) soak less).
 7. Squash-merge the release PR and check the promotion.
 
 A fix found on the way goes to `main`, and the checklist restarts at step 3.
@@ -242,8 +242,12 @@ A fix found on the way goes to `main`, and the checklist restarts at step 3.
 ## Patch releases
 
 - A bug in security, data, tasks, or a service that does not start gets a patch release within
-  24 hours. Other fixes are released weekly.
+  24 hours. Other fixes are released as soon as they are merged.
 - Every patch goes through a release candidate with `main` frozen.
+- Do not hold a patch to collect more fixes.
+- Step 6 of the checklist is shorter for a patch: upgrade and roll back always; soak for 1 hour when
+  the patch changes the scheduler, the worker or database access, and skip the soak otherwise.
+  Releases with new features keep the 4 hour soak.
 - The fix PR updates the documentation and both READMEs.
 
 ## Local validation
