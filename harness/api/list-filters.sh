@@ -72,6 +72,9 @@ psql_q "update task_instance
            set state='upstream_failed', start_date='2026-11-19T00:00:03Z',
                end_date='2026-11-19T00:00:04Z', duration=1
          where dag_id='canary' and run_id='list_filters_1' and task_id='produce'" >/dev/null
+# `consume` keeps its real state; pin its duration so `duration_gt` does not depend on the runner.
+psql_q "update task_instance set duration=0.1
+         where dag_id='canary' and run_id='list_filters_1' and task_id='consume'" >/dev/null
 psql_q "update dag_run
            set state='failed', logical_date='2026-11-19T00:00:00Z', run_after='2026-11-19T00:00:00Z',
                start_date='2026-11-19T00:00:01Z', end_date='2026-11-19T00:00:02Z'
