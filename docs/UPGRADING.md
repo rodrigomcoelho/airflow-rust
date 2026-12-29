@@ -1,5 +1,23 @@
 # Upgrading and rolling back
 
+## 0.3.1 to 0.3.2
+
+The database schema and the compose file settings do not change. Follow the steps of
+[0.3.0 to 0.3.1](#030-to-031) with the `v0.3.2` compose file. To roll back, restore your 0.3.1
+compose file and run `docker compose up -d`; pause your Dags and drain them first, as for the
+upgrade.
+
+Behaviour that changes with 0.3.2:
+
+- `[celery] worker_concurrency` and `airflow celery worker -c` set the number of task slots. They
+  were ignored, so check the value you have. `RUST_WORKER_CONCURRENCY` still wins, and the default
+  stays 16.
+- `[scheduler] dag_cache_size` is read, with the 3.4.1 default of 512 Dags (it was fixed at 128).
+  With many active Dags the scheduler can use more memory.
+- A connection or variable `extra` that the Fernet key cannot decrypt is an error, as in 3.4.1. It
+  was shown as empty.
+- The date filters of the Jobs page work; a date without a time zone is read as UTC.
+
 ## 0.3.0 to 0.3.1
 
 The database schema does not change. Pause your Dags, wait until no task is queued or running, and
