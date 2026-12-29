@@ -844,14 +844,14 @@ enum SlotSource {
     Plugin(Option<RunInfo>),
 }
 
-/// The run id of the pending slot (none when a run already holds it) and the slot after it, from
-/// the plugin timetable.
+/// The run id of the pending slot (none when a run already holds it), the run to create for it
+/// (`next_run_info_from_dag_model`) and the slot after it, from the plugin timetable.
 async fn plugin_slot(
     timetable: &Value,
     serialized: &Value,
     row: &crate::assets::DueDag,
     existing_run_after: Option<DateTime<Utc>>,
-) -> Result<(Option<String>, Option<RunInfo>), String> {
+) -> Result<(Option<String>, RunInfo, Option<RunInfo>), String> {
     let command = timetable_child::command().ok_or("timetable not ported")?;
     let restriction = airflow_timetable::dag_time_restriction(serialized)?;
     let request = json!({
@@ -874,7 +874,8 @@ async fn plugin_slot(
     });
     let answer = timetable_child::serve(&command, &request).await?;
     let run_id = answer["run_id"].as_str().map(str::to_owned);
-    Ok((run_id, child_run_info(&answer["next"])?))
+    let run = child_run_info(&answer["run"])?.ok_or("timetable child returned no run")?;
+    Ok((run_id, run, child_run_info(&answer["next"])?))
 }
 
 fn child_run_info(value: &Value) -> Result<Option<RunInfo>, String> {
@@ -1851,6 +1852,15 @@ impl Scheduler {
             return Ok(0);
         }
 
+        // A built-in timetable creates the run from the Dag row; a plugin one answers it.
+        let mut created = RunInfo {
+            logical_date,
+            data_interval_start: interval_start,
+            data_interval_end: interval_end,
+            run_after,
+            partition_key: row.next_dagrun_partition_key.clone(),
+            partition_date: row.next_dagrun_partition_date,
+        };
         let (timetable, run_id) = match builtin {
             Some(timetable) => {
                 let run_id = scheduled_run_id(
@@ -1869,7 +1879,10 @@ impl Scheduler {
                 .fetch_optional(&mut **tx)
                 .await?;
                 match plugin_slot(timetable_value, &serialized, row, existing_run_after).await {
-                    Ok((run_id, next)) => (SlotSource::Plugin(next), run_id.unwrap_or_default()),
+                    Ok((run_id, run, next)) => {
+                        created = run;
+                        (SlotSource::Plugin(next), run_id.unwrap_or_default())
+                    }
                     Err(err) => {
                         eprintln!("airflow-scheduler: skipping {dag_id}: {err}");
                         self.back_off(dag_id);
@@ -1959,15 +1972,15 @@ impl Scheduler {
             &NewRun {
                 dag_id,
                 run_id: &run_id,
-                logical_date,
-                data_interval: interval_start.zip(interval_end),
-                run_after,
+                logical_date: created.logical_date,
+                data_interval: created.data_interval_start.zip(created.data_interval_end),
+                run_after: created.run_after,
                 run_type: "scheduled",
                 triggered_by: "TIMETABLE",
                 bundle_version: bundle_version.as_deref(),
                 dag_version_id: &version,
-                partition_key: row.next_dagrun_partition_key.as_deref(),
-                partition_date: row.next_dagrun_partition_date,
+                partition_key: created.partition_key.as_deref(),
+                partition_date: created.partition_date,
             },
             &data,
         )

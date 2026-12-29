@@ -26,6 +26,11 @@ class HarnessTimetable(Timetable):
             return None
         return DagRunInfo.interval(start=start, end=start + timedelta(hours=self.hours))
 
+    def next_run_info_from_dag_model(self, *, dag_model):
+        info = super().next_run_info_from_dag_model(dag_model=dag_model)
+        # The run is created from this answer, not from the Dag row.
+        return info._replace(run_after=info.run_after + timedelta(seconds=1))
+
     def generate_run_id(self, *, run_type, run_after, data_interval, **extra):
         return f"{run_type.value}__harness_{run_after.isoformat()}"
 
