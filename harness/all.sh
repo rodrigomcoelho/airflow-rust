@@ -233,6 +233,11 @@ materialize_ab() {
     sh harness/api/materialize.sh --rust > /tmp/suite-materialize-rust.txt &&
     diff -q /tmp/suite-materialize-original.txt /tmp/suite-materialize-rust.txt
 }
+trigger_params_ab() {
+  sh harness/api/trigger-params.sh original > /tmp/suite-trigger-params-original.txt &&
+    sh harness/api/trigger-params.sh --rust > /tmp/suite-trigger-params-rust.txt &&
+    diff -q /tmp/suite-trigger-params-original.txt /tmp/suite-trigger-params-rust.txt
+}
 list_mapped_ab() {
   sh harness/api/list-mapped.sh original > /tmp/suite-list-mapped-original.txt &&
     sh harness/api/list-mapped.sh --rust > /tmp/suite-list-mapped-rust.txt &&
@@ -464,6 +469,7 @@ step "api/dependencies" dependencies_ab
 step "api/asset-state-store" asset_state_store_ab
 step "api/parse" parse_ab
 step "api/materialize" materialize_ab
+step "api/trigger-params" trigger_params_ab
 step "api/list-mapped" list_mapped_ab
 step "api/upstream-events" upstream_events_ab
 step "api/ops-reads" ops_reads_ab

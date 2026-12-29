@@ -84,6 +84,53 @@ pub fn validate_params_input(params: &Value, params_input: &Value) -> Result<(),
     Ok(())
 }
 
+/// `str(jsonschema.ValidationError)` of `jsonschema.validate(value, schema)`, for Dag run params.
+///
+/// shortcut: the "Failed validating ... On instance" block is written only for a keyword of the
+/// schema itself (nested and combinator errors keep the first line), and `pprint`'s wrapping at
+/// 72 columns is not reproduced; extend when a client depends on the whole text.
+pub(crate) fn validate_instance(value: &Value, schema: &Value) -> Result<(), String> {
+    let mode = mode_for(schema);
+    check_schema(schema, mode, 0)?;
+    let Some(error) = best_match(validate_node(value, schema, schema, mode, 0, &[])?) else {
+        return Ok(());
+    };
+    let top_level = error.path.is_empty()
+        && schema.as_object().is_some_and(|object| {
+            object.contains_key(error.validator)
+                && !["$ref", "allOf", "anyOf", "oneOf"]
+                    .iter()
+                    .any(|key| object.contains_key(*key))
+        });
+    if !top_level {
+        return Err(error.message);
+    }
+    Err(format!(
+        "{}\n\nFailed validating '{}' in schema:\n    {}\n\nOn instance:\n    {}",
+        error.message,
+        error.validator,
+        py_repr(&sorted(schema)),
+        py_repr(&sorted(value))
+    ))
+}
+
+/// `pprint` prints dictionaries with sorted keys.
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        Value::Object(object) => {
+            let mut keys: Vec<&String> = object.keys().collect();
+            keys.sort();
+            Value::Object(
+                keys.into_iter()
+                    .map(|key| (key.clone(), sorted(&object[key])))
+                    .collect(),
+            )
+        }
+        other => other.clone(),
+    }
+}
+
 fn validate_value(
     instance: &Value,
     schema: &Value,
