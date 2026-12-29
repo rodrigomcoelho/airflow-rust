@@ -2324,8 +2324,9 @@ impl Scheduler {
     /// this pass. A paused backfill starts nothing.
     async fn start_queued_runs(&self) -> Result<usize, SchedulerError> {
         // The limits are counted and then applied, so one scheduler at a time does it; the others
-        // skip to their next pass. The lock is released with `section`, on every return path. The
-        // starts themselves stay autocommit, each visible as soon as it is made.
+        // skip to their next pass. The lock is released with `section`, on every return path. All of
+        // it runs on that one connection, so a pool of one is enough, and the starts of a pass
+        // commit together, as the reference's do.
         let mut section = self.pool.begin().await?;
         let locked: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
             .bind(START_RUNS_LOCK)
@@ -2341,7 +2342,7 @@ impl Scheduler {
              group by dag_id, backfill_id
             "#,
         )
-        .fetch_all(self.pool)
+        .fetch_all(&mut *section)
         .await?;
         let mut active: HashMap<(String, Option<i32>), i64> = HashMap::new();
         for row in &running {
@@ -2374,7 +2375,7 @@ impl Scheduler {
             "#,
         )
         .bind(self.config.max_dagruns_per_loop_to_schedule.max(1))
-        .fetch_all(self.pool)
+        .fetch_all(&mut *section)
         .await?;
         let mut started = 0;
         for row in &candidates {
@@ -2388,7 +2389,7 @@ impl Scheduler {
                 "update dag_run set state = 'running', start_date = now() where id = $1 and state = 'queued'",
             )
             .bind(row.get::<i32, _>("id"))
-            .execute(self.pool)
+            .execute(&mut *section)
             .await?
             .rows_affected();
             if updated > 0 {
@@ -3130,6 +3131,22 @@ mod tests {
                 .await
                 .expect("running");
         assert_eq!(running, 1);
+
+        // A pool of one connection is enough for a pass.
+        sqlx::query("update dag set max_active_runs = 2")
+            .execute(pool)
+            .await
+            .expect("room");
+        let mut narrow = scheduler_on(&scratch.dsn()).await;
+        narrow.pool = Box::leak(Box::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(std::time::Duration::from_secs(5))
+                .connect(&scratch.dsn())
+                .await
+                .expect("pool"),
+        ));
+        assert_eq!(narrow.start_queued_runs().await.expect("pool of one"), 1);
     }
 
     /// The log row is the record of what was done (and the stuck counter): a state change does not
