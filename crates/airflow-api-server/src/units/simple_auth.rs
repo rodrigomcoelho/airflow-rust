@@ -94,9 +94,26 @@ fn dev_mode() -> bool {
 pub async fn handle_page(original: Original, req: Request) -> Response {
     match render_page(&root_path()) {
         Some(page) if req.method() == Method::GET && !dev_mode() => {
-            ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
+            page_response(page, simple::all_admins(), req.headers())
         }
         _ => original::proxy(State(original), req).await,
+    }
+}
+
+/// Under `all_admins` the reference's middleware makes every answer a stream, so
+/// `GZipMiddleware` compresses even this short page.
+fn page_response(page: String, streamed: bool, headers: &HeaderMap) -> Response {
+    let html = (header::CONTENT_TYPE, "text/html; charset=utf-8");
+    if !streamed {
+        return ([html], page).into_response();
+    }
+    let vary = (header::VARY, "Accept-Encoding");
+    match accepts_gzip(headers)
+        .then(|| gzip_bytes(page.as_bytes()))
+        .flatten()
+    {
+        Some(body) => ([html, vary, (header::CONTENT_ENCODING, "gzip")], body).into_response(),
+        None => ([html, vary], page).into_response(),
     }
 }
 
@@ -516,6 +533,17 @@ mod tests {
         // The reference's `content-length` under the default root.
         assert_eq!(render_page("/").expect("plain root").len(), 488);
         assert_eq!(render_page("/a'b/"), None);
+    }
+
+    #[test]
+    fn the_page_is_compressed_only_under_all_admins() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, "gzip".parse().expect("header"));
+        let plain = page_response("x".to_string(), false, &headers);
+        assert!(!plain.headers().contains_key(header::VARY));
+        let streamed = page_response("x".to_string(), true, &headers);
+        assert_eq!(streamed.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(streamed.headers()[header::VARY], "Accept-Encoding");
     }
 
     #[test]
