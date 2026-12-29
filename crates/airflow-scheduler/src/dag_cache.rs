@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use crate::state::DagFacts;
 
-/// Default bound: enough for the running set of a medium deployment without unbounded growth.
-pub const DEFAULT_CAPACITY: usize = 128;
+/// `[scheduler] dag_cache_size` as 3.4.1 ships it.
+pub const DEFAULT_CAPACITY: usize = 512;
 
 struct Entry {
     version: String,
@@ -36,12 +36,14 @@ impl DagCache {
         }
     }
 
-    pub fn capacity_from_env() -> usize {
-        std::env::var("RUST_SCHEDULER_DAG_CACHE_SIZE")
+    /// `[scheduler] dag_cache_size`; `RUST_SCHEDULER_DAG_CACHE_SIZE` overrides it.
+    /// shortcut: `dag_cache_ttl` (0, off, by default) is not applied; add it if someone sets it.
+    pub fn configured_capacity() -> Result<usize, crate::port::SchedulerError> {
+        let set = std::env::var("RUST_SCHEDULER_DAG_CACHE_SIZE")
             .ok()
-            .and_then(|value| value.trim().parse().ok())
-            .filter(|value: &usize| *value > 0)
-            .unwrap_or(DEFAULT_CAPACITY)
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| airflow_config::get("scheduler", "dag_cache_size"));
+        parse_capacity(set.as_deref()).map_err(crate::port::SchedulerError::Config)
     }
 
     pub fn len(&self) -> usize {
@@ -113,6 +115,21 @@ impl DagCache {
     }
 }
 
+/// 3.4.1 `_create_scheduler_dag_bag`: 0 means no size limit, a negative or unreadable value is
+/// an error.
+fn parse_capacity(value: Option<&str>) -> Result<usize, String> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(DEFAULT_CAPACITY),
+        Some(value) => match value.parse::<usize>() {
+            Ok(0) => Ok(usize::MAX),
+            Ok(size) => Ok(size),
+            Err(_) => Err(format!(
+                "[scheduler] dag_cache_size must be greater than or equal to 0, got {value:?}"
+            )),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +155,15 @@ mod tests {
         );
         assert!(cache.get("a", "1", "h").is_some());
         assert!(cache.get("c", "1", "h").is_some());
+    }
+
+    #[test]
+    fn the_configured_size_reads_as_in_3_4_1() {
+        assert_eq!(parse_capacity(None), Ok(DEFAULT_CAPACITY));
+        assert_eq!(parse_capacity(Some("2000")), Ok(2000));
+        assert_eq!(parse_capacity(Some("0")), Ok(usize::MAX));
+        assert!(parse_capacity(Some("-1")).is_err());
+        assert!(parse_capacity(Some("many")).is_err());
     }
 
     #[test]

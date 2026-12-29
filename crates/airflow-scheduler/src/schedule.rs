@@ -776,30 +776,9 @@ impl Scheduler {
             ));
         };
 
-        // Effective task settings, shared with the rest of the scheduler and keyed like the
-        // facts; retries, trigger rules and past-dependency flags come from it, never from a
-        // second parse of the raw task payload.
-        let tasks = {
-            let mut cache = self
-                .effective
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match super::effective_cached(&cache, dag_id, version, hash).map(std::sync::Arc::clone)
-            {
-                Some(tasks) => tasks,
-                None => {
-                    let tasks = std::sync::Arc::new(
-                        airflow_dags::task_settings::DagTasks::from_data(&data),
-                    );
-                    cache.insert(
-                        dag_id.to_string(),
-                        (version.to_string(), hash.to_string(), tasks.clone()),
-                    );
-                    tasks
-                }
-            }
-        };
-
+        // Retries, trigger rules and past-dependency flags come from the effective task settings,
+        // never from a second parse of the raw task payload.
+        let tasks = airflow_dags::task_settings::DagTasks::from_data(&data);
         let dag = data.get("dag").unwrap_or(&Value::Null);
         let mut facts = crate::state::DagFacts::from_tasks(&tasks, dag);
         // A document without the key takes `[core] max_consecutive_failed_dag_runs_per_dag`, the
@@ -2688,7 +2667,6 @@ mod tests {
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
-            effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
             local_executor: None,
             callbacks: Default::default(),
@@ -2869,7 +2847,6 @@ mod tests {
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
-            effective: Mutex::new(HashMap::new()),
             executors: Vec::new(),
             local_executor: None,
             callbacks: Default::default(),
