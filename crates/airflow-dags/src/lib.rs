@@ -30,6 +30,7 @@ pub mod hitl_params;
 pub mod log_template;
 pub mod logs;
 pub mod metadata;
+pub mod params;
 pub mod parse;
 pub mod port;
 pub mod query;

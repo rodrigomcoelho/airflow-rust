@@ -1,6 +1,8 @@
-"""Calls the plugin listeners for the writes the Rust API serves (`airflow_db::listeners`).
+"""Calls the plugin listeners for the writes the Rust API serves and for the Dag runs the Rust
+scheduler starts or finishes (`airflow_db::listeners`).
 
-One request per line on stdin, one `{}` per line on stdout once the listeners have run. Rust has
+One request per line on stdin, one JSON line on stdout once the listeners have run (`{}`, or the
+answer of the scheduler's probe). Rust has
 committed already, so the objects are loaded as they are. Whatever a listener changes on them is
 committed, as the reference commits it with the request.
 """
@@ -56,7 +58,8 @@ def state_changes(request, session):
         elif state == "skipped":
             call("on_task_instance_skipped", previous_state=None, task_instance=ti)
     if run is not None:
-        call(f"on_dag_run_{state}", dag_run=run, msg=f"Dag Run's state was manually set to `{state}`.")
+        msg = request.get("msg") or f"Dag Run's state was manually set to `{state}`."
+        call(f"on_dag_run_{state}", dag_run=run, msg=msg)
 
 
 def asset_event(request, session):
@@ -79,13 +82,23 @@ def asset_event(request, session):
 log = logging.getLogger("airflow.listener_child")
 
 
+def probe():
+    """Whether a plugin implements a Dag run hook, the only ones the scheduler calls."""
+    hook = get_listener_manager().hook
+    states = ("running", "success", "failed")
+    return {"dag_run_listeners": any(getattr(hook, f"on_dag_run_{s}").get_hookimpls() for s in states)}
+
+
 def serve():
     for line in sys.stdin:
         # Not the scoped `settings.Session`: a listener's own `create_session()` would share it.
         session = settings.NonScopedSession()
+        answer = {}
         try:
             request = json.loads(line)
-            if "asset_event" in request:
+            if "probe" in request:
+                answer = probe()
+            elif "asset_event" in request:
                 asset_event(request["asset_event"], session)
             else:
                 state_changes(request, session)
@@ -94,7 +107,7 @@ def serve():
             log.exception("error calling listener")
         finally:
             session.close()
-        protocol.write("{}\n")
+        protocol.write(json.dumps(answer) + "\n")
         protocol.flush()
 
 serve()

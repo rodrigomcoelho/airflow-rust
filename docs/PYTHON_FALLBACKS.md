@@ -19,8 +19,8 @@ still to be ported. Missing behaviour is in [FUNCTIONAL_GAPS.md](FUNCTIONAL_GAPS
 | `secrets_child.py` | execution routes | only with a `[secrets] backend` | the request protocol |
 | `metadata_child.py` | api-server (`RUST_API_METADATA_CHILD`) | a snapshot at start; a child per connection test | config values, and FAB login settings read from the Flask app |
 | `extra_links_child.py` | api-server (`RUST_API_CHILD`) | plugin links, or a custom `xcom_backend` | the framing around `get_links` |
-| `listener_child.py` | api-server (`RUST_API_LISTENER_CHILD`) | only when a plugin registers a listener; one warm process, started at the first hook | the framing around the listeners |
-| `backfill_timetable_child.py` | api-server, execution server (`RUST_API_BACKFILL_CHILD`) | backfill, or a manual run with a `logical_date`, of a plugin timetable | nothing beyond decoding the timetable |
+| `listener_child.py` | api-server, scheduler (`RUST_API_LISTENER_CHILD`) | only when a plugin registers a listener; one warm process, started at the first hook. The scheduler first asks a child that exits whether a plugin implements a Dag run hook, at the first run it starts or finishes | the framing around the listeners |
+| `backfill_timetable_child.py` | api-server, execution server, scheduler (`RUST_API_BACKFILL_CHILD`) | backfill, a manual run with a `logical_date`, or a scheduled run of a plugin timetable; one child per request, except in the scheduler: one warm process, started at the first such run | nothing beyond decoding the timetable |
 
 `metadata_reference_child.py` is also copied into the image, only for A/B comparison. The optional
 `flower` compose profile is a Python process. Compose healthchecks and `airflow-init` use the
@@ -67,6 +67,10 @@ and its errors are only logged, as in 3.4.1. Unlike 3.4.1, which calls them befo
 - one child runs the hooks of one request at a time, apart from the serving process, so a
   listener's in-memory state is not shared with other plugin code; a hook is abandoned after 120 s, so a listener
   that calls this API back to fire another hook waits that long.
+
+The scheduler calls `on_dag_run_running`, `on_dag_run_success` and `on_dag_run_failed` through the
+same script, with the same `msg` as 3.4.1 and the same differences: the calls come after the commit,
+and what a listener changes on the run is a second transaction.
 
 `RUST_FALLBACK_LOG` records each proxied request and each CLI fallback, not child processes.
 

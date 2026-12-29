@@ -98,22 +98,7 @@ pub async fn update_variable(
         .map_err(ApiError::Internal)
 }
 
-/// `BulkActionOnExistence` (`datamodels/common.py:252-258`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum BulkOnExistence {
-    #[default]
-    Fail,
-    Skip,
-    Overwrite,
-}
-
-/// `BulkActionNotOnExistence` (`datamodels/common.py:260-265`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum BulkOnNonExistence {
-    #[default]
-    Fail,
-    Skip,
-}
+pub use airflow_conn::{BulkOnExistence, BulkOnNonExistence};
 
 /// One `VariableBody` in a bulk create (`datamodels/variables.py:52-81`), value already serialized.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,113 +122,74 @@ pub struct BulkVariableError {
     pub status_code: u16,
 }
 
-/// `BulkVariableService.handle_bulk_create` (`services/public/variables.py:72-103`).
-pub async fn bulk_create_variables(
-    entities: &[BulkVariableInput],
-    on_existence: BulkOnExistence,
-) -> Result<BulkVariableResult, ApiError> {
-    let mut existing = std::collections::BTreeSet::new();
-    for entity in entities {
-        if airflow_conn::variable_exists(&entity.key)
-            .await
-            .map_err(ApiError::Internal)?
-        {
-            existing.insert(entity.key.clone());
-        }
-    }
-    let mut result = BulkVariableResult::default();
-    if on_existence == BulkOnExistence::Fail && !existing.is_empty() {
-        result.errors.push(BulkVariableError {
-            error: format!(
-                "The variables with these keys: {} already exist.",
-                python_set(&existing)
-            ),
-            status_code: 409,
-        });
-        return Ok(result);
-    }
+/// One action of a variables bulk request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BulkVariableAction {
+    Create {
+        entities: Vec<BulkVariableInput>,
+        on_existence: BulkOnExistence,
+    },
+    Delete {
+        keys: Vec<String>,
+        on_non_existence: BulkOnNonExistence,
+    },
+}
 
-    for entity in entities {
-        let found = existing.contains(&entity.key);
-        if found && on_existence == BulkOnExistence::Skip {
-            continue;
-        }
-        let written = if found {
-            airflow_conn::update_variable(
-                &entity.key,
-                &entity.value,
-                Some(entity.description.as_deref()),
-            )
-            .await
-        } else {
-            airflow_conn::insert_variable(
-                &entity.key,
-                &entity.value,
-                entity.description.as_deref(),
-                None,
-            )
-            .await
+/// `BulkVariableService.handle_request`: the service of the REST route, so the whole request is one
+/// transaction. Returns the `create` and `delete` results.
+pub async fn bulk_variables(
+    actions: &[BulkVariableAction],
+) -> Result<(Option<BulkVariableResult>, Option<BulkVariableResult>), ApiError> {
+    // A key another request inserted meanwhile is a conflict, as on the REST route.
+    let failed = |failure: airflow_conn::BulkFailure| match failure {
+        airflow_conn::BulkFailure::UniqueViolation => ApiError::Response {
+            status: 409,
+            message: "Unique constraint violation".to_string(),
+        },
+        other => ApiError::Internal(format!("{other:?}")),
+    };
+    let mut db = airflow_conn::begin_bulk().await.map_err(failed)?;
+    let (mut create, mut delete) = (None, None);
+    for action in actions {
+        let (slot, done) = match action {
+            BulkVariableAction::Create {
+                entities,
+                on_existence,
+            } => {
+                let entities: Vec<_> = entities
+                    .iter()
+                    .map(|entity| airflow_conn::RestVariableEntity {
+                        key: entity.key.clone(),
+                        value: entity.value.clone(),
+                        description: Some(entity.description.clone()),
+                        team_name: None,
+                    })
+                    .collect();
+                let done =
+                    airflow_conn::bulk_create_variables(&mut db, &entities, *on_existence).await;
+                (&mut create, done)
+            }
+            BulkVariableAction::Delete {
+                keys,
+                on_non_existence,
+            } => {
+                let done =
+                    airflow_conn::bulk_delete_variables(&mut db, keys, *on_non_existence).await;
+                (&mut delete, done)
+            }
         };
-        match written {
-            Ok(_) => result.success.push(entity.key.clone()),
-            Err(error) => result.errors.push(BulkVariableError {
-                error,
-                status_code: 500,
-            }),
-        }
+        let done = done.map_err(failed)?;
+        let result: &mut BulkVariableResult = slot.get_or_insert_default();
+        result.success.extend(done.success);
+        result
+            .errors
+            .extend(done.errors.into_iter().map(|error| BulkVariableError {
+                error: error.error,
+                status_code: error.status_code.unwrap_or(500),
+            }));
     }
-    Ok(result)
-}
-
-/// `BulkVariableService.handle_bulk_delete` (`services/public/variables.py:131-156`).
-pub async fn bulk_delete_variables(
-    keys: &[String],
-    on_non_existence: BulkOnNonExistence,
-) -> Result<BulkVariableResult, ApiError> {
-    let mut missing = std::collections::BTreeSet::new();
-    for key in keys {
-        if !airflow_conn::variable_exists(key)
-            .await
-            .map_err(ApiError::Internal)?
-        {
-            missing.insert(key.clone());
-        }
-    }
-    let mut result = BulkVariableResult::default();
-    if on_non_existence == BulkOnNonExistence::Fail && !missing.is_empty() {
-        result.errors.push(BulkVariableError {
-            error: format!(
-                "The variables with these keys: {} were not found.",
-                python_set(&missing)
-            ),
-            status_code: 404,
-        });
-        return Ok(result);
-    }
-
-    for key in keys {
-        if missing.contains(key) {
-            continue;
-        }
-        match airflow_conn::delete_variable_row(key)
-            .await
-            .map_err(ApiError::Internal)?
-        {
-            true => result.success.push(key.clone()),
-            // Deleted by a concurrent request between the existence check and the delete.
-            false => result.errors.push(BulkVariableError {
-                error: format!("The Variable with key: `{key}` was not found"),
-                status_code: 404,
-            }),
-        }
-    }
-    Ok(result)
-}
-
-/// Python's `set` repr, which the reference embeds in bulk error messages.
-fn python_set(keys: &std::collections::BTreeSet<String>) -> String {
-    let entries: Vec<String> = keys.iter().map(|key| format!("'{key}'")).collect();
-    format!("{{{}}}", entries.join(", "))
+    db.commit().await.map_err(failed)?;
+    Ok((create, delete))
 }
 
 pub async fn connections() -> Result<ConnectionCollection, ApiError> {
@@ -1075,14 +1021,6 @@ fn parse_connection_test(raw: &str) -> Result<ChildConnectionTest, ConnectionTes
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bulk_errors_use_the_python_set_repr() {
-        let keys = ["a", "b"].iter().map(|key| key.to_string()).collect();
-        assert_eq!(python_set(&keys), "{'a', 'b'}");
-        let one = ["a"].iter().map(|key| key.to_string()).collect();
-        assert_eq!(python_set(&one), "{'a'}");
-    }
 
     /// The REST glue relies on these being the domain types, not parallel UI DTOs.
     #[test]

@@ -337,6 +337,9 @@ pub async fn trigger(
         })));
     }
 
+    airflow_dags::params::validate_conf(&serialized["params"], payload.conf.as_ref())
+        .map_err(|message| rejected("value_error", message))?;
+
     let triggering_user_name = triggering_user(pool, parent_ti_id).await?;
     let trace_id = uuid::Uuid::new_v4().simple().to_string();
     let span_id = &uuid::Uuid::new_v4().simple().to_string()[..16];

@@ -25,8 +25,6 @@ Uma comparação que passa cobre o que ela envia, não toda entrada possível. O
 [`docs/FUNCTIONAL_GAPS_SCHEDULER.md`](docs/FUNCTIONAL_GAPS_SCHEDULER.md), por exemplo:
 
 - não há KubernetesExecutor, e só um Celery ou um `LocalExecutor`;
-- um Dag com timetable de um plugin não recebe execuções agendadas;
-- o scheduler não chama os hooks de listener de Dag run (`on_dag_run_success` e os demais);
 - o worker não envia eventos do Celery e responde apenas `ping`, então o Flower não o enxerga;
 - a Execution API só suporta `jwt_secret` com HS512;
 - com um arquivo de certificado raiz do banco, os modos TLS `require` e `verify-*` também confiam
@@ -35,7 +33,7 @@ Uma comparação que passa cobre o que ela envia, não toda entrada possível. O
 | Parte | Rust | Python que ainda roda |
 | --- | --- | --- |
 | api-server (API v2, UI, `/execution/`, autenticação) | front door | o api-server original, iniciado ao lado, responde o que não é nativo; filhos pequenos para links de plugins, configuração, secrets backends, timetables de plugins e listeners de plugins (chamados depois do commit) |
-| scheduler | loop de agendamento | filhos para callbacks de executor e para o hook de mutação de task instance |
+| scheduler | loop de agendamento | filhos para callbacks de executor e para o hook de mutação de task instance; um filho para timetables de plugins e um para os listeners de Dag run |
 | dag-processor | gerenciador | um filho importa, faz o parse e serializa os arquivos de DAG e roda os callbacks deles |
 | worker | worker e supervisor | o task runner do Airflow, um fork por task; um supervisor Python completo com log remoto, OpenTelemetry e algumas outras configurações |
 | triggerer | gerenciador | um runner que hospeda os triggers |
@@ -106,7 +104,7 @@ a ponta.
 
 ### Pré-requisitos
 
-- Docker Engine com Compose v2.14 ou mais novo (Docker Desktop ou colima no macOS).
+- Docker Engine com Compose v2.17 ou mais novo (Docker Desktop ou colima no macOS).
 - No macOS com colima, rode o quick start dentro do seu diretório home (por exemplo `~/airflow`): o
   colima compartilha apenas o home com os containers por padrão, então em `/tmp` ou outros caminhos
   os mounts de `dags/`, `logs/` e `config/` ficam vazios e a DAG nunca aparece.
@@ -285,7 +283,8 @@ Para reaproveitar um compose existente, use
 `AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1`.
 
 Toda imagem de RC é assinada com cosign keyless (OIDC do GitHub) e carrega atestados de SBOM e
-proveniência do build nativo. Verifique a assinatura antes de rodar uma release:
+proveniência do build nativo. Verifique a assinatura antes de rodar uma release, com o cosign v3
+(o cosign 2.4.1 responde `no signatures found`):
 
 ```bash
 cosign verify ghcr.io/rodrigomcoelho/airflow-rust:0.1.0 \

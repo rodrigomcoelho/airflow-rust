@@ -673,7 +673,6 @@ impl Generation {
         transport: &str,
         endpoints: &[String],
     ) -> Result<ForkAck, String> {
-        let _gate = self.fork_gate.lock().expect("fork gate");
         {
             let mut inner = self.shared.inner.lock().expect("generation");
             if inner.retired {
@@ -1113,7 +1112,24 @@ impl Zygote {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("worker is shutting down".to_string());
         }
-        let generation = self.acquire_generation()?;
+        loop {
+            let generation = self.acquire_generation()?;
+            // Held until a planned retirement is done, so no request is in flight on a generation
+            // when it retires: its late child would find the task sockets already removed.
+            let _gate = generation.fork_gate.lock().expect("fork gate");
+            if !generation.is_retired() {
+                return self.fork_on(Arc::clone(&generation), transport, endpoints);
+            }
+        }
+    }
+
+    /// The caller holds `generation.fork_gate`.
+    fn fork_on(
+        &self,
+        generation: Arc<Generation>,
+        transport: &str,
+        endpoints: &[String],
+    ) -> Result<TaskFork, String> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("worker is shutting down".to_string());
         }
@@ -1701,6 +1717,57 @@ mod tests {
         );
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn planned_retirement_leaves_no_fork_request_in_flight() {
+        let root = create_private_socket_root().expect("private socket root");
+        let log = root.join("requests");
+        // A fake zygote that notes its pid per fork request and answers slowly.
+        let script = r#"echo '{"ready":true,"hostname":"h","unixname":"u"}'
+while read -r line; do
+  echo $$ >>"$0"
+  sleep 0.5
+  token=$(echo "$line" | sed 's/.*"token":\([0-9]*\).*/\1/')
+  echo "{\"ok\":true,\"token\":$token,\"pid\":$((2147000000 + token))}"
+done"#;
+        let zygote = Arc::new(Zygote::new(ZygoteConfig {
+            command: ["sh", "-c", script, log.to_str().expect("utf-8 path")]
+                .map(String::from)
+                .to_vec(),
+            env: Vec::new(),
+            idle_secs: 60.0,
+            max_forks: 1,
+            fork_timeout: Duration::from_secs(10),
+            kill_cleanup: Duration::from_millis(100),
+            socket_root: root,
+            container_mode: false,
+        }));
+        // The reaper would wait() on the children of the other tests.
+        zygote.reaper.started.store(true, Ordering::SeqCst);
+        zygote.acquire_generation().expect("first generation");
+        let forks: Vec<_> = (0..2)
+            .map(|_| {
+                let zygote = Arc::clone(&zygote);
+                thread::spawn(move || zygote.fork_task("unix", &[]))
+            })
+            .collect();
+        // One request is in flight and the other waits. Hold back the retirement that follows
+        // the first answer long enough for the waiter to send, if nothing stops it.
+        thread::sleep(Duration::from_millis(200));
+        let state = zygote.state.lock().expect("zygote state");
+        thread::sleep(Duration::from_millis(600));
+        drop(state);
+        let forks: Vec<_> = forks
+            .into_iter()
+            .map(|fork| fork.join().expect("thread").expect("fork"))
+            .collect();
+        let requests = std::fs::read_to_string(&log).expect("request log");
+        let pids: HashSet<_> = requests.lines().collect();
+        assert_eq!((requests.lines().count(), pids.len()), (2, 2), "{requests}");
+        for fork in forks {
+            fork.generation.mark_task_finished(fork.pid);
+        }
     }
 
     #[test]

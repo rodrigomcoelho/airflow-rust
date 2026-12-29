@@ -123,6 +123,12 @@ services:
     <<: *rust-common
     entrypoint: []
     command: ["/usr/local/bin/airflow-scheduler"]
+    environment:
+      <<: *rust-common-env
+      # Scheduled runs of a plugin timetable: one child, started at the first such run.
+      RUST_API_BACKFILL_CHILD: python3.13 /opt/airflow/scripts/backfill_timetable_child.py
+      # Dag run listener hooks: one child, started only when a plugin implements one.
+      RUST_API_LISTENER_CHILD: python3.13 /opt/airflow/scripts/listener_child.py
     # With LocalExecutor the tasks run in this container: SIGTERM waits for them, and docker's
     # default 10 s would SIGKILL them. Raise this above the longest task.
     stop_grace_period: 5m
@@ -135,9 +141,11 @@ services:
     restart: always
     depends_on:
       <<: *rust-common-depends-on
-      # Also the stop order: draining tasks report to the api-server, so it stops after this.
+      # Draining tasks report to the api-server: it stops after this service, and `restart`
+      # makes `up` stop this service before it replaces the api-server.
       airflow-apiserver:
         condition: service_healthy
+        restart: true
       airflow-init:
         condition: service_completed_successfully
 
@@ -179,6 +187,7 @@ services:
       <<: *rust-common-depends-on
       airflow-apiserver:
         condition: service_healthy
+        restart: true
       airflow-init:
         condition: service_completed_successfully
 

@@ -1187,6 +1187,9 @@ pub async fn create_run(
         },
     };
 
+    crate::params::validate_conf(&serialized["params"], body.conf.as_ref())
+        .map_err(ApiError::BadRequest)?;
+
     // A new run traces as a fresh root W3C carrier.
     let trace_id = uuid::Uuid::new_v4().simple().to_string();
     let span_id = &uuid::Uuid::new_v4().simple().to_string()[..16];

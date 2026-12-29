@@ -280,7 +280,8 @@ pub async fn update_variable(
 #[patch("/ui/api/variables/bulk")]
 pub async fn bulk_variables(body: VariableBulkBody) -> Result<VariableBulkResponse, ServerFnError> {
     auth::require_same_origin()?;
-    let mut response = VariableBulkResponse::default();
+    // Every action is authorized and validated before anything is written.
+    let mut actions = Vec::with_capacity(body.actions.len());
     for action in body.actions {
         match action {
             VariableBulkAction::Create {
@@ -301,30 +302,31 @@ pub async fn bulk_variables(body: VariableBulkBody) -> Result<VariableBulkRespon
                         description: entity.description,
                     });
                 }
-                let result = airflow_api_core::admin::bulk_create_variables(
-                    &inputs,
-                    bulk_on_existence(action_on_existence),
-                )
-                .await
-                .map_err(api_error)?;
-                response.create = Some(result.into());
+                actions.push(airflow_api_core::admin::BulkVariableAction::Create {
+                    entities: inputs,
+                    on_existence: bulk_on_existence(action_on_existence),
+                });
             }
             VariableBulkAction::Delete {
                 action_on_non_existence,
                 entities,
             } => {
                 auth::require("can_delete", "Variables").await?;
-                let result = airflow_api_core::admin::bulk_delete_variables(
-                    &entities,
-                    bulk_on_non_existence(action_on_non_existence),
-                )
-                .await
-                .map_err(api_error)?;
-                response.delete = Some(result.into());
+                actions.push(airflow_api_core::admin::BulkVariableAction::Delete {
+                    keys: entities,
+                    on_non_existence: bulk_on_non_existence(action_on_non_existence),
+                });
             }
         }
     }
-    Ok(response)
+    let (create, delete) = airflow_api_core::admin::bulk_variables(&actions)
+        .await
+        .map_err(api_error)?;
+    Ok(VariableBulkResponse {
+        create: create.map(Into::into),
+        delete: delete.map(Into::into),
+        ..Default::default()
+    })
 }
 
 #[cfg(feature = "server")]
