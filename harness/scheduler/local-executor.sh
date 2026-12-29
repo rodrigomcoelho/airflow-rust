@@ -31,8 +31,9 @@ cleanup() {
     kill_own "airflow-scheduler"
   else
     $COMPOSE stop airflow-scheduler >/dev/null 2>&1 || true
-    $COMPOSE up -d --no-deps airflow-scheduler airflow-worker >/dev/null 2>&1 || true
   fi
+  # Both modes stop the reference scheduler and worker: the next step needs them back.
+  $COMPOSE up -d --no-deps airflow-scheduler airflow-worker >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
