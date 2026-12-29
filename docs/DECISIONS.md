@@ -2445,3 +2445,17 @@ e o scheduler espera a resposta, como a referência espera o listener. Alternati
 detectar no Rust: plugins podem vir de entry points e de providers, que só o Python enumera.
 Consequências: as diferenças da ADR-128; um filho que morre é registrado em log e o hook se perde;
 `harness/scheduler/run-listeners.sh` compara.
+
+## ADR-131: O worker tira a mensagem da fila e a registra em `unacked` num passo atômico
+
+Status: accepted (2026-12-29)
+Context: o kombu (e o worker até aqui) faz `BRPOP` e só depois grava a mensagem em `unacked`. Se a
+resposta se perde entre os dois passos (conexão derrubada ou timeout de socket), a mensagem não está
+na fila nem em `unacked`: a task se perde.
+Decision: um script Lua move a mensagem para `unacked`/`unacked_index`, no formato do kombu, e só
+então a remove da fila. Com as filas vazias, o slot espera até 1 s com `BRPOPLPUSH fila fila`, que
+não retira nada. As conexões do broker passam a ter timeout de socket (30 s). Substitui o `BRPOP`
+citado no ADR-046; o resto do ADR-046 vale.
+Consequences: uma resposta perdida atrasa a mensagem até o `visibility_timeout` (24 h por padrão),
+sem perdê-la. A espera acorda para a fila servida por último; numa worker com várias filas, as
+outras são vistas em até 1 s.

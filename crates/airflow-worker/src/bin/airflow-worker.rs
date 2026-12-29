@@ -158,7 +158,7 @@ fn contain_panic(
 }
 
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
-/// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
+/// slot blocks in [`broker::pop`] between tasks (ADR-046, ADR-131) and keeps one warm bridge.
 /// Every popped message is tracked in kombu's unacked hash until it is acked, so a crash or a
 /// failed start restores instead of losing it.
 #[allow(clippy::too_many_arguments)]
