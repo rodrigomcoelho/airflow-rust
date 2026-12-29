@@ -1,9 +1,9 @@
 //! `DagBundleModel.render_url` (`models/dagbundle.py`): the "view this version" link of a bundle,
 //! from the signed template the dag processor stored.
 //!
-//! Plain `{name}` fields over strings and integers are rendered here. Anything else of
-//! `str.format` (format spec, conversion, attribute, index, other value types) goes to the
-//! metadata child, which calls the reference's own `render_url`.
+//! `{name}` fields over strings and integers, and `{name:.7}` over strings, are rendered here.
+//! Anything else of `str.format` (other format specs, conversion, attribute, index, other value
+//! types) goes to the metadata child, which calls the reference's own `render_url`.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -89,9 +89,16 @@ impl BundleLinks {
         match format(&template.url, &template.params, version) {
             Rendered::Url(url) => Ok(Some(url)),
             Rendered::NoLink => Ok(None),
-            Rendered::NeedsPython => from_child(name, template, version)
-                .await
-                .map_err(sqlx::Error::Protocol),
+            // As `render_url`, which answers no link when it cannot render: one bad template
+            // must not fail the whole list.
+            Rendered::NeedsPython => {
+                Ok(from_child(name, template, version)
+                    .await
+                    .unwrap_or_else(|err| {
+                        eprintln!("bundle url of {name}: {err}");
+                        None
+                    }))
+            }
         }
     }
 }
@@ -173,6 +180,15 @@ fn format(template: &str, params: &Map<String, Value>, version: Option<&str>) ->
                         None => return Rendered::NoLink,
                     }
                 }
+                // `{version:.7}`, the short commit id: the one spec rendered here.
+                let precision = field.split_once(":.").and_then(|(name, digits)| {
+                    let digits_only = digits.bytes().all(|b| b.is_ascii_digit());
+                    let precision = digits.parse::<usize>().ok().filter(|_| digits_only)?;
+                    Some((name.len(), precision))
+                });
+                if let Some((end, _)) = precision {
+                    field.truncate(end);
+                }
                 if field.contains([':', '!', '.', '[']) {
                     return Rendered::NeedsPython;
                 }
@@ -185,14 +201,20 @@ fn format(template: &str, params: &Map<String, Value>, version: Option<&str>) ->
                 } else {
                     match params.get(&field) {
                         Some(Value::String(value)) => Some(value.clone()),
-                        Some(Value::Number(value)) if !value.is_f64() => Some(value.to_string()),
+                        // Python refuses a precision on an integer.
+                        Some(Value::Number(value)) if !value.is_f64() && precision.is_none() => {
+                            Some(value.to_string())
+                        }
                         // Python prints floats, booleans, null and containers its own way.
                         Some(_) => return Rendered::NeedsPython,
                         None => None,
                     }
                 };
                 match value {
-                    Some(value) => out.push_str(&value),
+                    Some(value) => match precision {
+                        Some((_, limit)) => out.extend(value.chars().take(limit)),
+                        None => out.push_str(&value),
+                    },
                     None => return Rendered::NoLink,
                 }
             }
@@ -222,7 +244,23 @@ mod tests {
             format("https://h/{subdir}", params, None),
             Rendered::Url("https://h/dags".to_string())
         );
-        for template in ["{version}", "{missing}", "{}", "{0}", "}", "{subdir"] {
+        assert_eq!(
+            format(
+                "https://h/{version:.7}/{subdir:.99}",
+                params,
+                Some("0123456789")
+            ),
+            Rendered::Url("https://h/0123456/dags".to_string())
+        );
+        for template in [
+            "{version}",
+            "{version:.7}",
+            "{missing}",
+            "{}",
+            "{0}",
+            "}",
+            "{subdir",
+        ] {
             assert_eq!(
                 format(template, params, None),
                 Rendered::NoLink,
@@ -231,7 +269,8 @@ mod tests {
         }
         for template in [
             "{subdir!r}",
-            "{version:.7}",
+            "{version:>8}",
+            "{version:.+7}",
             "{version.upper}",
             "{subdir[0]}",
         ] {
