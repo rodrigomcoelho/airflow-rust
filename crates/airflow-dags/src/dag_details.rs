@@ -191,7 +191,7 @@ async fn latest_version(pool: &PgPool, dag_id: &str) -> Result<Option<DagVersion
 
 /// Latest serialized Dag root (`data`, including `client_defaults`) for a Dag.
 pub(crate) async fn latest_serialized_dag(
-    pool: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     dag_id: &str,
 ) -> Result<Option<Value>, sqlx::Error> {
     sqlx::query_scalar(
@@ -201,7 +201,7 @@ pub(crate) async fn latest_serialized_dag(
          order by v.version_number desc, sd.created_at desc limit 1",
     )
     .bind(dag_id)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await
 }
 

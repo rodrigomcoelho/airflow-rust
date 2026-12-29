@@ -32,6 +32,8 @@ mod queueing;
 
 /// `DBLocks.SCHEDULER_CRITICAL_SECTION` (`utils/db.py`).
 const SCHEDULER_LOCK: i64 = 2;
+/// One scheduler at a time starts queued runs ("startrun").
+const START_RUNS_LOCK: i64 = 0x7374_6172_7472_756e;
 
 /// The public map index/region of a TI row (`task_instance.region_index`; the sentinel region is
 /// "no region"). Shared by the Dag and task callback contexts.
@@ -696,8 +698,8 @@ async fn reset_attempt(
 }
 
 /// `Log(event=…, task_instance=…, extra=…)`: the coordinates come from the TI row.
-async fn insert_event_for<'e>(
-    db: impl sqlx::PgExecutor<'e>,
+async fn insert_event_for(
+    executor: impl sqlx::PgExecutor<'_>,
     id: &str,
     event: &str,
     extra: &str,
@@ -717,7 +719,7 @@ async fn insert_event_for<'e>(
     .bind(id)
     .bind(event)
     .bind(extra)
-    .execute(db)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -1595,30 +1597,27 @@ impl Scheduler {
     /// paused and logs `drain_completed`. The backfill-initializing guard is out of scope (no
     /// backfills in v1).
     async fn finalize_draining_dags(&self) -> Result<usize, SchedulerError> {
-        let rows = sqlx::query(
+        // One statement, so a Dag is never paused without its `drain_completed` row.
+        let drained = sqlx::query(
             r#"
-            update dag d
-               set is_paused = true, is_draining = false
-             where d.is_draining
-               and not exists (
-                 select 1 from dag_run dr
-                  where dr.dag_id = d.dag_id and dr.state in ('queued', 'running')
-               )
-            returning d.dag_id
+            with drained as (
+                update dag d
+                   set is_paused = true, is_draining = false
+                 where d.is_draining
+                   and not exists (
+                     select 1 from dag_run dr
+                      where dr.dag_id = d.dag_id and dr.state in ('queued', 'running')
+                   )
+                returning d.dag_id
+            )
+            insert into log (dttm, event, dag_id, owner, owner_display_name)
+            select now(), 'drain_completed', dag_id, 'scheduler', 'Scheduler' from drained
             "#,
         )
-        .fetch_all(self.pool)
-        .await?;
-        for row in &rows {
-            let dag_id: String = row.get("dag_id");
-            sqlx::query(
-                "insert into log (dttm, event, dag_id, owner, owner_display_name) values (now(), 'drain_completed', $1, 'scheduler', 'Scheduler')",
-            )
-            .bind(&dag_id)
-            .execute(self.pool)
-            .await?;
-        }
-        Ok(rows.len())
+        .execute(self.pool)
+        .await?
+        .rows_affected();
+        Ok(drained as usize)
     }
 
     /// `_create_dagruns_for_dags` (`SJR:2674-2698`): the Dag rows stay locked for the whole pass
@@ -2150,22 +2149,20 @@ impl Scheduler {
         .fetch_one(self.pool)
         .await?;
         if stuck < self.config.stuck_retries {
+            // The log row is the retry counter: it commits with the requeue or not at all.
+            let mut tx = self.pool.begin().await?;
             let updated = sqlx::query(
                 "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now(), updated_at = now() where id = $1::uuid and state = 'queued' and working_set",
             )
             .bind(id)
-            .execute(self.pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
             if updated == 1 {
-                insert_event_for(
-                    self.pool,
-                    id,
-                    "stuck in queued reschedule",
-                    reschedule_extra,
-                )
-                .await?;
+                insert_event_for(&mut *tx, id, "stuck in queued reschedule", reschedule_extra)
+                    .await?;
             }
+            tx.commit().await?;
         } else {
             let mut tx = self.pool.begin().await?;
             let attempt = lock_attempt(&mut tx, id, None).await?;
@@ -2190,16 +2187,11 @@ impl Scheduler {
             {
                 queue_task_callback(&mut tx, &row, failed_extra, None).await?;
             }
-            tx.commit().await?;
             if updated == 1 {
-                insert_event_for(
-                    self.pool,
-                    id,
-                    "stuck in queued tries exceeded",
-                    failed_extra,
-                )
-                .await?;
+                insert_event_for(&mut *tx, id, "stuck in queued tries exceeded", failed_extra)
+                    .await?;
             }
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -2335,6 +2327,18 @@ impl Scheduler {
     /// `max_active_runs` and the Dag's own limit are re-checked against the runs already started in
     /// this pass. A paused backfill starts nothing.
     async fn start_queued_runs(&self) -> Result<usize, SchedulerError> {
+        // The limits are counted and then applied, so one scheduler at a time does it; the others
+        // skip to their next pass. The lock is released with `section`, on every return path. All of
+        // it runs on that one connection, so a pool of one is enough, and the starts of a pass
+        // commit together, as the reference's do.
+        let mut section = self.pool.begin().await?;
+        let locked: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
+            .bind(START_RUNS_LOCK)
+            .fetch_one(&mut *section)
+            .await?;
+        if !locked {
+            return Ok(0);
+        }
         let running = sqlx::query(
             r#"
             select dag_id, backfill_id, count(*) as running
@@ -2342,7 +2346,7 @@ impl Scheduler {
              group by dag_id, backfill_id
             "#,
         )
-        .fetch_all(self.pool)
+        .fetch_all(&mut *section)
         .await?;
         let mut active: HashMap<(String, Option<i32>), i64> = HashMap::new();
         for row in &running {
@@ -2375,7 +2379,7 @@ impl Scheduler {
             "#,
         )
         .bind(self.config.max_dagruns_per_loop_to_schedule.max(1))
-        .fetch_all(self.pool)
+        .fetch_all(&mut *section)
         .await?;
         let mut started = 0;
         for row in &candidates {
@@ -2389,7 +2393,7 @@ impl Scheduler {
                 "update dag_run set state = 'running', start_date = now() where id = $1 and state = 'queued'",
             )
             .bind(row.get::<i32, _>("id"))
-            .execute(self.pool)
+            .execute(&mut *section)
             .await?
             .rows_affected();
             if updated > 0 {
@@ -2397,6 +2401,7 @@ impl Scheduler {
                 started += 1;
             }
         }
+        section.commit().await?;
         Ok(started)
     }
 
@@ -3071,5 +3076,153 @@ mod tests {
         assert_eq!(default_executor(&names).module_path, LOCAL_EXECUTOR_PATH);
         let names = executors("MyAlias:CeleryExecutor", false);
         assert_eq!(default_executor(&names).display_name(), "MyAlias");
+    }
+
+    async fn scheduler_on(dsn: &str) -> Scheduler {
+        // The scheduler connects through `airflow_db::pool()`, which reads this setting.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", dsn)
+        };
+        let mut config = SchedulerConfig::from_config().expect("config");
+        config.redis_url = None;
+        Scheduler::start(config).await.expect("scheduler start")
+    }
+
+    /// Two schedulers pass over the same queued runs at once: `max_active_runs` holds.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn two_schedulers_do_not_exceed_max_active_runs() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        let one = scheduler_on(&scratch.dsn()).await;
+        let two = scheduler_on(&scratch.dsn()).await;
+        let pool = one.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks, max_active_runs,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('capped', false, false, 'dags-folder', '/opt/airflow/dags/capped.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 1, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            select nextval('dag_run_id_seq'), 'capped', 'r' || n, 'manual',
+                   now() - make_interval(mins => 10 - n), 'queued',
+                   now() - make_interval(mins => 10 - n)
+              from generate_series(1, 3) n;
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+
+        // Holds the first candidate so both passes are inside the section together.
+        let mut hold = pool.begin().await.expect("begin");
+        sqlx::query("select 1 from dag_run where run_id = 'r1' for update")
+            .execute(&mut *hold)
+            .await
+            .expect("hold");
+        let (first, second, ()) =
+            tokio::join!(one.start_queued_runs(), two.start_queued_runs(), async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                hold.commit().await.expect("release");
+            });
+        assert_eq!(first.expect("first") + second.expect("second"), 1);
+        let running: i64 =
+            sqlx::query_scalar("select count(*) from dag_run where state = 'running'")
+                .fetch_one(pool)
+                .await
+                .expect("running");
+        assert_eq!(running, 1);
+
+        // A pool of one connection is enough for a pass.
+        sqlx::query("update dag set max_active_runs = 2")
+            .execute(pool)
+            .await
+            .expect("room");
+        let mut narrow = scheduler_on(&scratch.dsn()).await;
+        narrow.pool = Box::leak(Box::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(std::time::Duration::from_secs(5))
+                .connect(&scratch.dsn())
+                .await
+                .expect("pool"),
+        ));
+        assert_eq!(narrow.start_queued_runs().await.expect("pool of one"), 1);
+    }
+
+    /// The log row is the record of what was done (and the stuck counter): a state change does not
+    /// survive without it.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_state_change_and_its_log_row_are_written_together() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        let mut scheduler = scheduler_on(&scratch.dsn()).await;
+        let pool = scheduler.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_draining, is_stale, bundle_name, fileloc,
+                             timetable_type, partition_mapper_info, max_active_tasks,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('stuck', false, false, false, 'dags-folder', '/opt/airflow/dags/stuck.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false),
+                   ('drained', false, true, false, 'dags-folder', '/opt/airflow/dags/drained.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            values (nextval('dag_run_id_seq'), 'stuck', 'r', 'manual', now(), 'running', now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, state, working_set)
+            values ('00000000-0000-4000-8000-0000000000cc'::uuid, 't', 'stuck', 'r', 1, 0,
+                    'default_pool', 1, 'default', 'queued', true);
+            create function refuse_log() returns trigger language plpgsql
+                as 'begin raise exception ''log refused''; end';
+            create trigger refuse_log before insert on log
+                for each row execute function refuse_log();
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        let id = "00000000-0000-4000-8000-0000000000cc";
+        let state = "select state from task_instance where working_set";
+
+        // Every case runs; what went wrong is reported together.
+        let mut wrong = Vec::new();
+        for retries in [2, 0] {
+            scheduler.config.stuck_retries = retries;
+            scheduler
+                .requeue_or_fail_stuck(id, "requeued", "failed")
+                .await
+                .expect_err("the log row is refused");
+            let now: String = sqlx::query_scalar(state)
+                .fetch_one(pool)
+                .await
+                .expect("state");
+            if now != "queued" {
+                wrong.push(format!("stuck_retries {retries}: the task is {now}"));
+                sqlx::query("update task_instance set state = 'queued' where working_set")
+                    .execute(pool)
+                    .await
+                    .expect("reset");
+            }
+        }
+
+        scheduler
+            .finalize_draining_dags()
+            .await
+            .expect_err("the log row is refused");
+        let draining: bool =
+            sqlx::query_scalar("select is_draining from dag where dag_id = 'drained'")
+                .fetch_one(pool)
+                .await
+                .expect("dag");
+        if !draining {
+            wrong.push("the drain was finalized without its log row".to_string());
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
