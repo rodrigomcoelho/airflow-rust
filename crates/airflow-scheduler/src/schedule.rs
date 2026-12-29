@@ -911,12 +911,6 @@ impl Scheduler {
                     "no serialized DAG version",
                 ));
             };
-            if facts.fail_fast {
-                // The real fail_fast lands with the executor integration (PR3); until then
-                // the Dag must not fail silently.
-                self.warn_unsupported(&mut tx, dag_id, "", "fail_fast")
-                    .await?;
-            }
             if self
                 .handle_run_timeout(&mut tx, dag_id, run_id, &facts, &version)
                 .await?
@@ -1865,43 +1859,6 @@ impl Scheduler {
         Ok(1)
     }
 
-    /// Record a feature the Rust scheduler runs without support in `dag_warning` (a type the
-    /// dag-processor does not own, so a reparse keeps it). One row per Dag and feature.
-    async fn warn_unsupported(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        dag_id: &str,
-        task_id: &str,
-        feature: &str,
-    ) -> Result<(), SchedulerError> {
-        let message = if task_id.is_empty() {
-            format!(
-                "Rust scheduler: {feature} is not supported yet. See \
-                 docs/FUNCTIONAL_GAPS_SCHEDULER.md#{feature}"
-            )
-        } else {
-            format!(
-                "Rust scheduler: {feature} is not supported yet (task {task_id}); the task is \
-                 queued to a worker instead. See docs/FUNCTIONAL_GAPS_SCHEDULER.md#{feature}"
-            )
-        };
-        sqlx::query(
-            r#"
-            insert into dag_warning (dag_id, warning_type, message, timestamp)
-            values ($1, $2, $3, now())
-            on conflict (dag_id, warning_type) do update
-               set message = excluded.message, timestamp = excluded.timestamp
-             where dag_warning.message is distinct from excluded.message
-            "#,
-        )
-        .bind(dag_id)
-        .bind(WARNING_TYPE)
-        .bind(message)
-        .execute(&mut **tx)
-        .await?;
-        Ok(())
-    }
-
     /// A start-from-trigger task whose args are present but unreadable: warn and do not start it.
     async fn warn_invalid_start_trigger_args(
         &self,
@@ -2713,32 +2670,6 @@ mod tests {
             .expect("cached facts")
             .0;
         assert_eq!(first.order, second.order);
-
-        // The unsupported-feature warning is a real dag_warning row.
-        sqlx::raw_sql(
-            r#"
-            create temp table dag_warning (
-                dag_id varchar(250) not null,
-                warning_type varchar(100) not null,
-                message text,
-                timestamp timestamptz,
-                primary key (dag_id, warning_type)
-            );
-            "#,
-        )
-        .execute(&mut *tx)
-        .await
-        .expect("warning fixture");
-        scheduler
-            .warn_unsupported(&mut tx, "d", "", "fail_fast")
-            .await
-            .expect("warn");
-        let warnings: Vec<(String, String)> =
-            sqlx::query_as("select dag_id, warning_type from dag_warning")
-                .fetch_all(&mut *tx)
-                .await
-                .expect("read warnings");
-        assert_eq!(warnings, [("d".to_string(), WARNING_TYPE.to_string())]);
         tx.rollback().await.expect("rollback");
     }
 

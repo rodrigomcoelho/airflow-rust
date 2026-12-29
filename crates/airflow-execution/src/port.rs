@@ -1143,7 +1143,7 @@ pub async fn update_state(
 /// `_stop_remaining_tasks` (`models/taskinstance.py:213-240`): after a failed task of a
 /// `fail_fast` Dag, every other unfinished task of the run is failed when already running or
 /// skipped otherwise; teardown tasks and tasks missing from the run's Dag version are left alone.
-async fn stop_remaining_tasks(
+pub async fn stop_remaining_tasks(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     row: &sqlx::postgres::PgRow,
 ) -> Result<(), sqlx::Error> {
