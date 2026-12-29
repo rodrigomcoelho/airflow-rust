@@ -49,6 +49,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     ./scripts/build-rust-ui.sh && \
     cp -R "$CARGO_TARGET_DIR/dx/airflow-ui/release/web/public" /opt/airflow-ui
 
+# The React plugin island the UI imports from `/static/rust-ui/plugin-host/`. Plain ES module, so it
+# is built once on the build platform; `npm ci` takes exactly what the lockfile pins.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS plugin-host
+WORKDIR /build
+COPY crates/airflow-ui/plugin-host/package.json crates/airflow-ui/plugin-host/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY crates/airflow-ui/plugin-host/ ./
+RUN npm run build
+
 FROM chef AS build
 WORKDIR /build
 COPY --from=planner /build/recipe.json recipe.json
@@ -80,6 +89,7 @@ COPY --from=build /build/target/release/airflow /home/airflow/.local/bin/airflow
 # `/static/rust-ui/`) and the 3.4.0 React dist (fallback and `AIRFLOW__RUST_UI__MODE=react`).
 # `RUST_UI_DIST`/`DIOXUS_PUBLIC_PATH` tell the front door where they are.
 COPY --from=ui /opt/airflow-ui /opt/airflow/ui-rust
+COPY --from=plugin-host /build/dist/plugin-host.js /opt/airflow/ui-rust/plugin-host/plugin-host.js
 ENV DIOXUS_PUBLIC_PATH=/opt/airflow/ui-rust
 COPY scripts/dagproc_child.py /opt/airflow/scripts/dagproc_child.py
 COPY scripts/extra_links_child.py /opt/airflow/scripts/extra_links_child.py
