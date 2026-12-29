@@ -259,32 +259,29 @@ def insert_history(project: str, per_dag: int) -> dict:
         for column in ("logical_date", "run_after", "queued_at", "start_date", "end_date")
     )
     started = time.monotonic()
+    # The record function sits in FROM so it runs once per row; `(f()).*` runs it once per column.
     psql(
         project,
-        "insert into dag_run select (jsonb_populate_record(null::dag_run, to_jsonb(s) || "
+        f"insert into dag_run select r.* from {seed} "
+        "cross join lateral jsonb_populate_record(null::dag_run, to_jsonb(s) || "
         "jsonb_build_object('id', nextval(pg_get_serial_sequence('dag_run', 'id')), "
-        f"'run_id', 'bench_hist_' || n, {shifted}))).* from {seed}",
+        f"'run_id', 'bench_hist_' || n, {shifted})) r",
         timeout=3600,
     )
-    # Bulk setup only, reset before anything is measured: the default 1 GB of WAL checkpoints
-    # without end while millions of rows go in.
-    psql(project, "alter system set max_wal_size = '8GB'")
-    psql(project, "select pg_reload_conf()")
-    # Time-ordered ids, as Airflow's own uuid7: random ones scatter the primary key writes.
+    # Time-ordered ids, like Airflow's own uuid7.
     task_id = (
         "(lpad(to_hex((extract(epoch from clock_timestamp()) * 1000)::bigint), 12, '0') || "
         "substr(replace(gen_random_uuid()::text, '-', ''), 13))::uuid"
     )
     psql(
         project,
-        "insert into task_instance select (jsonb_populate_record(null::task_instance, "
-        f"to_jsonb(t) || jsonb_build_object('id', {task_id}, "
-        "'run_id', 'bench_hist_' || n))).* "
-        f"from {seed} join task_instance t on t.dag_id = s.dag_id and t.run_id = s.run_id",
-        timeout=14400,
+        f"insert into task_instance select r.* from {seed} "
+        "join task_instance t on t.dag_id = s.dag_id and t.run_id = s.run_id "
+        "cross join lateral jsonb_populate_record(null::task_instance, "
+        f"to_jsonb(t) || jsonb_build_object('id', {task_id}, 'run_id', 'bench_hist_' || n)) r",
+        timeout=3600,
     )
-    psql(project, "alter system reset max_wal_size")
-    psql(project, "select pg_reload_conf()")
+    # So that writing back the bulk insert does not fall into the measured phases.
     psql(project, "checkpoint", timeout=3600)
     psql(project, "analyze", timeout=3600)
     counts = psql(
