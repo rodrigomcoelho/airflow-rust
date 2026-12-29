@@ -97,11 +97,13 @@ call ti-delete /api/v2/dags/canary/dagRuns/ti_del/taskInstances \
   '{"actions":[{"action":"delete","entities":["bash","produce"]}]}'
 tis ti_del
 
-# A per-entity HTTP error is not a failure of the request: what came before it stays.
+# A per-entity HTTP error is not a failure of the request: what came before it stays. One entity per
+# action: the reference walks the entities of one action as a set, in no fixed order.
 call ti-first /api/v2/dags/canary/dagRuns/ti_conflict/taskInstances \
   '{"actions":[{"action":"update","entities":[{"task_id":"produce","new_state":"success"}]}]}'
 call ti-conflict /api/v2/dags/canary/dagRuns/ti_conflict/taskInstances '{"actions":[{"action":"update","entities":[
-  {"task_id":"bash","note":"before"},{"task_id":"produce","new_state":"success","note":"refused"}]}]}'
+  {"task_id":"bash","note":"before"}]},{"action":"update","entities":[
+  {"task_id":"produce","new_state":"success","note":"refused"}]}]}'
 tis ti_conflict
 
 arm boom_var 'insert on variable' "new.key = 'bulk_tx_boom'"
