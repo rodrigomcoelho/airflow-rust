@@ -836,10 +836,12 @@ pub async fn clear(
     }
 
     if body.dry_run {
+        // Give the connection back first: `by_ids` takes another one, and a full pool would
+        // otherwise wait on itself.
+        tx.rollback().await.map_err(internal)?;
         let collection = crate::task_instances::by_ids(pool, &ids)
             .await
             .map_err(internal)?;
-        tx.rollback().await.map_err(internal)?;
         return Ok(collection.to_json());
     }
 
