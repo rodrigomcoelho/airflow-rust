@@ -1,5 +1,17 @@
 # Upgrading and rolling back
 
+## 0.3.0 to 0.3.1
+
+The database schema does not change. Replace the compose file together with the image, as in the
+steps below.
+
+If you keep your own compose file, add these to the `environment` of `airflow-scheduler`, with the
+same values as in the shipped [`docker-compose.yaml`](../docker-compose.yaml):
+
+- `RUST_API_BACKFILL_CHILD`: without it, a Dag with a timetable from a plugin gets no scheduled
+  runs.
+- `RUST_API_LISTENER_CHILD`: without it, the scheduler does not call the Dag run listener hooks.
+
 ## 0.2.0 to 0.3.0
 
 These steps are for the Docker Compose stack of the [quick start](../README.md#quick-start).
