@@ -2445,3 +2445,14 @@ e o scheduler espera a resposta, como a referência espera o listener. Alternati
 detectar no Rust: plugins podem vir de entry points e de providers, que só o Python enumera.
 Consequências: as diferenças da ADR-128; um filho que morre é registrado em log e o hook se perde;
 `harness/scheduler/run-listeners.sh` compara.
+
+## ADR-132: Unported clear and state patch requests go to the reference
+
+Context: ADR-032 answers 501 for mapped, loop, `task_instance_ids`, `task_group_id` and
+`run_on_latest_version` clears, and the state patch did the same for `include_future`/`include_past`
+and loops, although the Python api-server is running behind the front door.
+Decision: the api-server checks, before any write, whether the native code would refuse the request
+and sends it to the reference. This covers `clearTaskInstances`, the task instance and task group
+PATCH routes, the bulk task instance PATCH (run ranges) and, from the Rust UI, the clears and the
+single patch through their REST routes. The native functions keep the 501 for callers with no
+reference. Replaces the 501 part of ADR-032 for these routes. No native port.
