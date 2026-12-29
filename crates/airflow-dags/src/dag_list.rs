@@ -140,6 +140,8 @@ pub enum ListError {
     },
     /// 422 in the pydantic shape: every invalid query parameter, in declaration order.
     InvalidMany(Vec<QueryParamError>),
+    /// 400 with a route's own `detail` string.
+    BadRequest(String),
     /// 422 with a route's own `detail` string, as the enum transforms answer it.
     Message(String),
     /// A query key this native route does not apply: the request must go to the reference
@@ -178,7 +180,7 @@ impl ListError {
                 serde_json::json!({ "detail": [error] }).to_string()
             }
             ListError::InvalidMany(errors) => query::invalid_body(errors),
-            ListError::Message(message) => {
+            ListError::BadRequest(message) | ListError::Message(message) => {
                 serde_json::json!({ "detail": message }).to_string()
             }
             ListError::Unsupported(key) => serde_json::json!({
@@ -190,7 +192,10 @@ impl ListError {
 
     pub fn status(&self) -> u16 {
         match self {
-            ListError::Disallowed(_) | ListError::TooMany(_) | ListError::Unsupported(_) => 400,
+            ListError::Disallowed(_)
+            | ListError::TooMany(_)
+            | ListError::Unsupported(_)
+            | ListError::BadRequest(_) => 400,
             ListError::Invalid { .. } | ListError::InvalidMany(_) | ListError::Message(_) => 422,
         }
     }
@@ -268,12 +273,6 @@ pub fn parse_params(query: &str) -> Result<ListParams, ListError> {
     parse_params_with(query, &ORDER_FIELDS, &[])
 }
 
-/// Same parsing with a route's own ordering and filter allow-lists. A key outside both lists is
-/// not dropped: it is `Unsupported`, and the front door answers with the reference api-server.
-pub fn parse_params_allowing(query: &str, order_fields: &[&str]) -> Result<ListParams, ListError> {
-    parse_params_with(query, order_fields, &[])
-}
-
 pub(crate) struct ParsedParams {
     pub params: ListParams,
     pub validation: Vec<QueryParamError>,
@@ -305,7 +304,7 @@ pub(crate) fn parse_params_query(
 }
 
 /// Like [`parse_params_query`], but unknown query keys are ignored the way FastAPI ignores
-/// parameters a route does not declare. Routes with a native `needs_reference` guard stay strict.
+/// parameters a route does not declare.
 pub(crate) fn parse_params_query_lenient(
     query: &str,
     order_fields: &[&str],
@@ -383,27 +382,6 @@ pub fn parse_params_with(
     }
     check_order(parsed.order_error, &parsed.order_values)?;
     Ok(parsed.params)
-}
-
-/// The query keys each native list answer actually applies. A request naming anything else is not
-/// answered natively: it goes back to the reference api-server, so no filter is silently dropped.
-pub fn needs_reference(route: &str, query: &str) -> bool {
-    let keys: &[&str] = match route {
-        "GET /api/v2/dags/{dag_id}/dagVersions" => &["limit", "offset", "order_by"],
-        // The XCom list applies `limit`, `offset`, `map_index`, `exclude_internal_keys` and the
-        // team filter; ordering and other filters still defer to the reference.
-        "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries" => {
-            crate::xcoms::APPLIED_KEYS
-        }
-        _ => return false,
-    };
-    query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .any(|pair| {
-            let key = percent_decode(pair.split_once('=').map_or(pair, |(key, _)| key));
-            !keys.contains(&key.as_str())
-        })
 }
 
 /// One SQL fragment with `?` placeholders and the values to bind, in order.
@@ -1306,49 +1284,6 @@ mod tests {
         let err = parse_params("dag_id=example_bash_operator&limit=1").expect_err("unsupported");
         assert_eq!(err, ListError::Unsupported("dag_id".to_string()));
         assert_eq!(err.status(), 400);
-    }
-
-    #[test]
-    fn the_guard_defers_only_list_routes_with_unapplied_keys() {
-        // The Dag, DagRun, task-instance and listMapped families are fully native.
-        assert!(!needs_reference("GET /api/v2/dags", "tags=canary"));
-        assert!(!needs_reference(
-            "GET /api/v2/dagTags",
-            "limit=10&offset=0&order_by=name&tag_name_pattern=alp&tag_name_prefix_pattern=alp"
-        ));
-        assert!(!needs_reference("GET /api/v2/dagTags", "bundle_name=x"));
-        assert!(!needs_reference("GET /api/v2/dagStats", "limit=1"));
-        assert!(!needs_reference(
-            "GET /api/v2/dagStats",
-            "dag_ids=a&dag_ids=b"
-        ));
-        assert!(!needs_reference("GET /api/v2/dagWarnings", "unknown=1"));
-        assert!(!needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns",
-            "state=failed&dag_version=1&tags=canary&partition_key_pattern=a%7Cb"
-        ));
-        assert!(!needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
-            "task_display_name_pattern=x&version_number=1&loop_id=l&iteration=2&region_id=00000000-0000-0000-0000-000000000000&region_index=0"
-        ));
-        assert!(!needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
-            "state=failed&state=upstream_failed&limit=1"
-        ));
-        assert!(!needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/listMapped",
-            "state=failed&map_index=1&region_index=0&version_number=2&unknown=1"
-        ));
-        assert!(needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
-            "order_by=key"
-        ));
-        assert!(!needs_reference(
-            "GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/xcomEntries",
-            "limit=10&offset=0&map_index=-1&exclude_internal_keys=true"
-        ));
-        // A non-list route keeps its existing behaviour.
-        assert!(!needs_reference("GET /api/v2/dags/{dag_id}", "anything=1"));
     }
 
     #[test]

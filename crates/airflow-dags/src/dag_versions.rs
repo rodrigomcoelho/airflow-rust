@@ -12,7 +12,9 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
-use crate::dag_list::{ListParams, parse_params_allowing};
+use crate::dag_list::{
+    ListError, ListParams, check_order, int_param, parse_params_query_lenient, validation_error,
+};
 
 const ORDER_FIELDS: [&str; 4] = ["id", "version_number", "bundle_name", "bundle_version"];
 
@@ -46,8 +48,25 @@ impl DagVersionCollection {
     }
 }
 
-pub fn parse_version_params(query: &str) -> Result<ListParams, crate::dag_list::ListError> {
-    parse_params_allowing(query, &ORDER_FIELDS)
+const FILTER_KEYS: [&str; 3] = ["version_number", "bundle_name", "bundle_version"];
+
+pub fn parse_version_params(query: &str) -> Result<ListParams, ListError> {
+    let mut parsed = parse_params_query_lenient(query, &ORDER_FIELDS, &FILTER_KEYS)?;
+    if let Some(raw) = crate::query::last(&parsed.params.filters, "version_number")
+        && let Err(error) = int_param("version_number", raw, None)
+    {
+        parsed.validation.push(error);
+    }
+    if !parsed.validation.is_empty() {
+        return Err(validation_error(parsed.validation));
+    }
+    check_order(parsed.order_error, &parsed.order_values)?;
+    Ok(parsed.params)
+}
+
+/// `FilterParam` equality filters: the last value wins and an empty string is no filter.
+fn filter<'a>(params: &'a ListParams, name: &str) -> Option<&'a str> {
+    crate::query::last(&params.filters, name).filter(|value| !value.is_empty())
 }
 
 fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
@@ -104,16 +123,25 @@ pub async fn versions_scoped(
     params: &ListParams,
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<DagVersionCollection, sqlx::Error> {
-    let filter = dag_filter(dag_id);
+    let filter_dag = dag_filter(dag_id);
     let scope: Option<Vec<String>> = readable_dags.map(|ids| ids.iter().cloned().collect());
+    let number: Option<i64> = filter(params, "version_number").and_then(|raw| raw.parse().ok());
+    let bundle_name = filter(params, "bundle_name");
+    let bundle_version = filter(params, "bundle_version");
     let total_entries: i64 = sqlx::query_scalar(
         "select count(*) from dag_version v
           join dag d on d.dag_id = v.dag_id
          where ($1::text is null or v.dag_id = $1)
-           and ($2::text[] is null or v.dag_id = any($2))",
+           and ($2::text[] is null or v.dag_id = any($2))
+           and ($3::bigint is null or v.version_number = $3)
+           and ($4::text is null or v.bundle_name = $4)
+           and ($5::text is null or v.bundle_version = $5)",
     )
-    .bind(filter)
+    .bind(filter_dag)
     .bind(&scope)
+    .bind(number)
+    .bind(bundle_name)
+    .bind(bundle_version)
     .fetch_one(pool)
     .await?;
 
@@ -127,13 +155,19 @@ pub async fn versions_scoped(
         join dag d on d.dag_id = v.dag_id
         where ($1::text is null or v.dag_id = $1)
           and ($2::text[] is null or v.dag_id = any($2))
+          and ($3::bigint is null or v.version_number = $3)
+          and ($4::text is null or v.bundle_name = $4)
+          and ($5::text is null or v.bundle_version = $5)
         {order}
-        limit $3 offset $4
+        limit $6 offset $7
         "#
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(filter)
+        .bind(filter_dag)
         .bind(&scope)
+        .bind(number)
+        .bind(bundle_name)
+        .bind(bundle_version)
         .bind(params.limit)
         .bind(params.offset)
         .fetch_all(pool)
@@ -216,6 +250,19 @@ mod tests {
     fn order_allow_list_is_the_route_s_own() {
         assert!(parse_version_params("order_by=version_number").is_ok());
         assert!(parse_version_params("order_by=dag_id").is_err());
+    }
+
+    #[test]
+    fn filters_are_validated_and_empty_values_dropped() {
+        let params = parse_version_params("version_number=2&bundle_name=&nope=1").unwrap();
+        assert_eq!(filter(&params, "version_number"), Some("2"));
+        assert_eq!(filter(&params, "bundle_name"), None);
+        assert_eq!(
+            parse_version_params("version_number=x")
+                .unwrap_err()
+                .status(),
+            422
+        );
     }
 
     #[test]

@@ -59,21 +59,6 @@ fn sent_to_original(unit: &str) -> bool {
     std::env::var(format!("RUST_ORIGINAL_UNIT_{unit}")).is_ok_and(|v| v == "original")
 }
 
-/// A native `airflow-dags` list defers to the reference when the request carries a query key the
-/// native answer does not apply, so a filter is never silently dropped (`?state=failed` must not
-/// return successful rows just because the native list only reads limit/offset).
-async fn dags_or_proxy(
-    original: Original,
-    route: &str,
-    params: HashMap<String, String>,
-    req: Request,
-) -> Response {
-    if ::airflow_dags::needs_reference(route, req.uri().query().unwrap_or_default()) {
-        return original::proxy(State(original), req).await;
-    }
-    airflow_dags::handle(route, params, req).await
-}
-
 /// Whether the route admits the caller. The checks that pick between native and original read the
 /// database, so they run only for an admitted caller; anyone else goes to the native handler, which
 /// refuses the request (and logs the action first where the reference does).

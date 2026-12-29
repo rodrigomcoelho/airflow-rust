@@ -240,6 +240,7 @@ pub struct Params {
     pub source_map_index: Option<i64>,
     pub asset_id: Option<i64>,
     pub partition_key: Option<String>,
+    pub partition_key_regexp: Option<String>,
     pub name_pattern: Option<String>,
     pub name_prefix_pattern: Option<String>,
     pub extra: Vec<(String, String)>,
@@ -393,41 +394,20 @@ const ORDER_FIELDS: [&str; 5] = [
 ];
 
 /// The query parameters `GET /assets/events` answers natively (`routes/public/assets.py:298-345`).
-/// `partition_key_regexp_pattern` stays on the proxy: it runs under `[api] regexp_query_timeout`,
-/// which a single sqlx statement cannot set. Values pydantic would reject (UUID, datetime) also
-/// stay on the proxy so the reference's 422 body is the one returned.
+/// Keys the route does not declare are ignored, as FastAPI does. Values pydantic would reject
+/// (UUID, datetime) stay on the proxy so the reference's 422 body is the one returned, and so does
+/// a regexp whose Python `re.compile` answer [`plain_regexp`] cannot vouch for.
 pub fn asset_events_supported(query: &str) -> bool {
-    const KEYS: [&str; 17] = [
-        "limit",
-        "offset",
-        "order_by",
-        "asset_id",
-        "source_dag_id",
-        "source_task_id",
-        "source_task_instance_id",
-        "source_run_id",
-        "source_map_index",
-        "partition_key",
-        "name_pattern",
-        "name_prefix_pattern",
-        "extra",
-        "timestamp_gte",
-        "timestamp_gt",
-        "timestamp_lte",
-        "timestamp_lt",
-    ];
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let key = crate::port::percent_decode(key);
-        if !KEYS.contains(&key.as_str()) {
-            return false;
-        }
         let value = crate::port::percent_decode(value);
         let parsed = match key.as_str() {
             "source_task_instance_id" => is_uuid(&value),
             "timestamp_gte" | "timestamp_gt" | "timestamp_lte" | "timestamp_lt" => {
                 parse_datetime(&value).is_some()
             }
+            "partition_key_regexp_pattern" => plain_regexp(&value),
             _ => true,
         };
         if !parsed {
@@ -437,7 +417,123 @@ pub fn asset_events_supported(query: &str) -> bool {
     true
 }
 
+/// Whether the pattern is in the subset that Python's `re.compile` and PostgreSQL both accept:
+/// literals, `.`, anchors, `|`, `(...)`, `(?:...)`, simple classes, punctuation and `\d \s \w`
+/// escapes, and single quantifiers. The reference validates with Python and matches in the database,
+/// so inside this subset the answer needs no Python.
+fn plain_regexp(pattern: &str) -> bool {
+    let mut chars = pattern.chars().peekable();
+    let (mut depth, mut atom) = (0usize, false);
+    while let Some(c) = chars.next() {
+        atom = match c {
+            '\\' => match chars.next() {
+                Some(e) if e.is_ascii_punctuation() || "dswDSW".contains(e) => true,
+                _ => return false,
+            },
+            '[' => {
+                if !plain_class(&mut chars) {
+                    return false;
+                }
+                true
+            }
+            '(' => {
+                if chars.next_if_eq(&'?').is_some() && chars.next() != Some(':') {
+                    return false;
+                }
+                depth += 1;
+                false
+            }
+            ')' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+                true
+            }
+            '|' | '^' | '$' => false,
+            '*' | '+' | '?' | '{' => {
+                if !atom || (c == '{' && !plain_bounds(&mut chars)) {
+                    return false;
+                }
+                chars.next_if_eq(&'?');
+                false
+            }
+            ']' | '}' => return false,
+            _ => true,
+        };
+    }
+    depth == 0
+}
+
+/// The rest of a `[...]` class. A `-` is a range between two literals, or first or last.
+fn plain_class(chars: &mut std::iter::Peekable<std::str::Chars>) -> bool {
+    chars.next_if_eq(&'^');
+    // The literal that may start a range.
+    let (mut low, mut first) = (None, true);
+    while let Some(c) = chars.next() {
+        match c {
+            ']' => return !first,
+            '[' => return false,
+            '\\' => {
+                match chars.next() {
+                    Some(e) if e.is_ascii_punctuation() || "dsw".contains(e) => {}
+                    _ => return false,
+                }
+                low = None;
+            }
+            '-' if !first && chars.peek() != Some(&']') => match (low.take(), chars.next()) {
+                (Some(low), Some(high)) if !"\\[]-".contains(high) && low <= high => {}
+                _ => return false,
+            },
+            c => low = Some(c),
+        }
+        first = false;
+    }
+    false
+}
+
+/// The rest of `{m}`, `{m,}` or `{m,n}`, up to PostgreSQL's 255.
+fn plain_bounds(chars: &mut std::iter::Peekable<std::str::Chars>) -> bool {
+    let mut body = String::new();
+    loop {
+        match chars.next() {
+            Some('}') => break,
+            Some(c) => body.push(c),
+            None => return false,
+        }
+    }
+    let bound = |text: &str| {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u8>().ok())
+            .flatten()
+    };
+    match body.split_once(',') {
+        None => bound(&body).is_some(),
+        Some((low, "")) => bound(low).is_some(),
+        Some((low, high)) => matches!((bound(low), bound(high)), (Some(l), Some(h)) if l <= h),
+    }
+}
+
+/// `[api] regexp_query_timeout` in milliseconds; `None` leaves regexp filters disabled.
+fn regexp_timeout_millis() -> Option<i64> {
+    airflow_config::get("api", "regexp_query_timeout")
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|seconds| *seconds > 0.0)
+        .map(|seconds| (seconds * 1000.0).max(1.0) as i64)
+}
+
 pub fn parse(query: &str) -> Result<Params, QueryError> {
+    // The reference refuses in the parameter's dependency, before any other check.
+    let partition_key_regexp = query_value(query, "partition_key_regexp_pattern");
+    if partition_key_regexp.is_some() && regexp_timeout_millis().is_none() {
+        return Err(QueryError {
+            status: 400,
+            body: serde_json::json!({
+                "detail": "Regexp query filters are disabled. Set [api] regexp_query_timeout to a positive number of seconds to enable them."
+            })
+            .to_string(),
+        });
+    }
     let mut order = Vec::new();
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -507,6 +603,7 @@ pub fn parse(query: &str) -> Result<Params, QueryError> {
             None => None,
         },
         partition_key: query_value(query, "partition_key"),
+        partition_key_regexp,
         name_pattern: query_value(query, "name_pattern"),
         name_prefix_pattern: query_value(query, "name_prefix_pattern"),
         extra: query_extra(query)?,
@@ -654,6 +751,9 @@ fn push_filters(qb: &mut QueryBuilder<Postgres>, params: &Params) {
     if let Some(value) = &params.partition_key {
         qb.push(" and e.partition_key = ").push_bind(value.clone());
     }
+    if let Some(value) = &params.partition_key_regexp {
+        qb.push(" and e.partition_key ~ ").push_bind(value.clone());
+    }
     if let Some(value) = &params.name_pattern {
         push_name_pattern(qb, value);
     }
@@ -695,7 +795,18 @@ pub async fn asset_events(
     );
     push_filters(&mut count, params);
     push_readable(&mut count, readable_dags);
-    let total_entries: i64 = count.build_query_scalar().fetch_one(pool).await?;
+    // The regexp engine runs in the database, so its runtime is bounded or it is a ReDoS
+    // (`apply_regex_query_timeout`).
+    let mut tx = pool.begin().await?;
+    if params.partition_key_regexp.is_some()
+        && let Some(millis) = regexp_timeout_millis()
+    {
+        sqlx::query("select set_config('statement_timeout', $1, true)")
+            .bind(format!("{millis}ms"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    let total_entries: i64 = count.build_query_scalar().fetch_one(&mut *tx).await?;
 
     let mut list = QueryBuilder::new(format!(
         "select {EVENT_COLUMNS} from asset_event e left join asset a on a.id = e.asset_id \
@@ -709,7 +820,8 @@ pub async fn asset_events(
         .push_bind(params.limit)
         .push(" offset ")
         .push_bind(params.offset);
-    let rows = list.build().fetch_all(pool).await?;
+    let rows = list.build().fetch_all(&mut *tx).await?;
+    tx.commit().await?;
     let asset_events = finish(pool, &rows, readable_dags).await?;
     Ok(Collection {
         total_entries,
@@ -734,5 +846,47 @@ mod tests {
 
         let params = parse("name_prefix_pattern=").ok().expect("valid params");
         assert_eq!(params.name_prefix_pattern.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn only_patterns_python_also_accepts_are_native() {
+        for pattern in [
+            "",
+            "2026-11-19",
+            "^p\\|.*$",
+            "(?:a|b)+?c{2,3}",
+            "[^a-z0-9_-]\\d*",
+            "[-a]",
+        ] {
+            assert!(plain_regexp(pattern), "{pattern}");
+        }
+        for pattern in [
+            "(",
+            ")",
+            "*a",
+            "a**",
+            "a*+",
+            "(?P<n>a)",
+            "(?i)a",
+            "\\",
+            "\\1",
+            "\\m",
+            "[",
+            "[]",
+            "[z-a]",
+            "[a-c-e]",
+            "[\\d-z]",
+            "[[:alpha:]]",
+            "a{3,2}",
+            "a{256}",
+            "a{",
+            "^*",
+        ] {
+            assert!(!plain_regexp(pattern), "{pattern}");
+        }
+        assert!(asset_events_supported(
+            "partition_key_regexp_pattern=%5Ep&unknown=1"
+        ));
+        assert!(!asset_events_supported("partition_key_regexp_pattern=%28"));
     }
 }
