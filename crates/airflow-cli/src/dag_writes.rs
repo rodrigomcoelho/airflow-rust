@@ -143,6 +143,11 @@ async fn trigger(pool: &PgPool, parsed: &Parsed) -> Option<i32> {
         return None;
     }
 
+    // The create path does not validate `conf` against the params.
+    if params_can_refuse(&data) {
+        return None;
+    }
+
     let mut body = serde_json::json!({ "logical_date": null });
     if let Some(conf) = &conf {
         body["conf"] = conf.clone();
@@ -151,42 +156,51 @@ async fn trigger(pool: &PgPool, parsed: &Parsed) -> Option<i32> {
         body["dag_run_id"] = run_id.into();
     }
     let user = airflow_config::port::getuser();
-    let created = airflow_dags::create_dag_run(
+    // An `Err` wrote nothing, so the original can run the command and word the error.
+    let (run_id, committed) = airflow_dags::dags_write::insert_run(
+        pool,
         dag_id,
         &serde_json::to_vec(&body).ok()?,
         airflow_dags::TriggeredBy::Cli,
         airflow_dags::RunKind::Manual,
         Some(&user),
     )
-    .await;
-    let result = match created {
-        Ok(run) => {
-            let run: Value = serde_json::from_str(&run).ok()?;
-            let null = || Value::Null;
-            let text = |value: &str| Value::String(value.to_string());
-            let fields = row([
-                ("conf", conf.unwrap_or_else(|| serde_json::json!({}))),
-                ("dag_id", text(dag_id)),
-                ("dag_run_id", run["dag_run_id"].clone()),
-                ("data_interval_start", null()),
-                ("data_interval_end", null()),
-                ("end_date", null()),
-                ("last_scheduling_decision", null()),
-                ("logical_date", null()),
-                ("run_type", text("manual")),
-                ("start_date", null()),
-                ("state", text("queued")),
-                ("triggering_user_name", text(&user)),
-            ]);
-            Ok(render(&[fields], parsed.output()))
-        }
-        // Possibly after the commit: running the original could create a second run.
-        Err(airflow_dags::ApiError::Internal(err)) => Err(err),
-        // Every other error is raised before the commit; the original words it.
-        Err(_) => return None,
-    };
+    .await
+    .ok()?;
+    // A failed commit may have created the run: running the original could create a second one.
+    let result = committed.map_err(|err| err.to_string()).map(|()| {
+        let null = || Value::Null;
+        let text = |value: &str| Value::String(value.to_string());
+        let fields = row([
+            ("conf", conf.unwrap_or_else(|| serde_json::json!({}))),
+            ("dag_id", text(dag_id)),
+            ("dag_run_id", text(&run_id)),
+            ("data_interval_start", null()),
+            ("data_interval_end", null()),
+            ("end_date", null()),
+            ("last_scheduling_decision", null()),
+            ("logical_date", null()),
+            ("run_type", text("manual")),
+            ("start_date", null()),
+            ("state", text("queued")),
+            ("triggering_user_name", text(&user)),
+        ]);
+        render(&[fields], parsed.output())
+    });
     let command_line = masked_command_line(std::env::args().collect());
     finish(pool, "cli_dag_trigger", dag_id, command_line, result).await
+}
+
+/// Whether a param of the serialized Dag has a schema or no default, so a `conf` can be refused.
+fn params_can_refuse(data: &Value) -> bool {
+    let Some(params) = data.pointer("/dag/params").and_then(Value::as_array) else {
+        return false;
+    };
+    params.iter().any(|pair| {
+        let schema = pair.pointer("/1/schema/__var").and_then(Value::as_object);
+        schema.is_some_and(|schema| !schema.is_empty())
+            || pair.pointer("/1/default/__type").and_then(Value::as_str) == Some("arg_not_set")
+    })
 }
 
 /// `_mask_full_command` for `--conf`: the JSON is re-serialized with sensitive keys masked.
@@ -247,6 +261,26 @@ fn redact(value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dag_whose_params_can_refuse_stays_on_the_original() {
+        let dag = |default: Value, schema: Value| {
+            serde_json::json!({"dag": {"params": [["n", {
+                "__class": "airflow.sdk.definitions.param.Param",
+                "default": default,
+                "schema": {"__type": "dict", "__var": schema},
+            }]]}})
+        };
+        let one = serde_json::json!(1);
+        let unset = serde_json::json!({"__type": "arg_not_set", "__var": null});
+        assert!(!params_can_refuse(&serde_json::json!({"dag": {}})));
+        assert!(!params_can_refuse(&dag(one.clone(), serde_json::json!({}))));
+        assert!(params_can_refuse(&dag(
+            one,
+            serde_json::json!({"type": "integer"})
+        )));
+        assert!(params_can_refuse(&dag(unset, serde_json::json!({}))));
+    }
 
     #[test]
     fn conf_secrets_never_reach_the_audit_row() {

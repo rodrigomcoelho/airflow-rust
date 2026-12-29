@@ -75,7 +75,7 @@ and its errors are only logged, as in 3.4.1. Unlike 3.4.1, which calls them befo
 The native `airflow` handles `version`, `config list`/`get-value`, `dags list`/`pause`/`unpause`/`trigger`, `pools`,
 `variables`, `connections`, `jobs check`, `users create`/`list`/`delete`, `db migrate`/`check`/
 `check-migrations`/`reset`/`shell`, `scheduler`, `triggerer`, `dag-processor` and `celery worker`,
-not in every shape. Anything else runs `python3.13 -m airflow` in the image (`AIRFLOW_PYTHON`
+not in every shape (`dags trigger` of a Dag with a param that has a schema or no default is not native). Anything else runs `python3.13 -m airflow` in the image (`AIRFLOW_PYTHON`
 overrides it), or `scripts/run-original-cli.sh` in a host checkout.
 
 ## Porting order (proposed, efforts not estimated)
