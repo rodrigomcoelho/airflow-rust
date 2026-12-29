@@ -9,6 +9,12 @@ not kept here (see the git history). Scheduler internals have their own inventor
 Severity: `wrong` (different result), `ignored` (setting or behaviour silently without effect),
 `missing` (feature refused or absent), `cosmetic`.
 
+## Proxied routes (`crates/airflow-api-server`)
+
+| ID | Missing compared with 3.4.1 | Severity |
+|---|---|---|
+| PX-01 | A proxied request on which the Python child stays silent for more than 300 s is cut (the reference has no limit): for example a long-polling plugin app, or `.../wait` with `interval` above 300 while its native unit is off | wrong |
+
 ## Execution API (`crates/airflow-execution`)
 
 | ID | Missing compared with 3.4.1 | Severity |
