@@ -858,6 +858,117 @@ pub async fn update_variable(
         .ok_or_else(|| "the variable disappeared after the update".to_string())
 }
 
+/// One `connection_test_request` row (`models/connection_test.py`).
+#[derive(Debug)]
+pub struct ConnectionTest {
+    pub connection_id: String,
+    pub team_name: Option<String>,
+    pub state: String,
+    pub result_message: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn connection_test_by_token(token: &str) -> Result<Option<ConnectionTest>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    let row = sqlx::query(
+        "select connection_id, team_name, state, result_message, created_at
+         from connection_test_request where token = $1",
+    )
+    .bind(token)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?;
+    row.map(|row| {
+        Ok(ConnectionTest {
+            connection_id: row.try_get("connection_id").map_err(database_error)?,
+            team_name: row.try_get("team_name").map_err(database_error)?,
+            state: row.try_get("state").map_err(database_error)?,
+            result_message: row.try_get("result_message").map_err(database_error)?,
+            created_at: row.try_get("created_at").map_err(database_error)?,
+        })
+    })
+    .transpose()
+}
+
+/// The team of a stored connection: `None` when there is no such connection, `Some(None)` when it
+/// has no team.
+pub async fn stored_connection_team(conn_id: &str) -> Result<Option<Option<String>>, String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    sqlx::query_scalar("select team_name from connection where conn_id = $1")
+        .bind(conn_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)
+}
+
+#[derive(Debug)]
+pub struct NewConnectionTest<'a> {
+    pub id: &'a str,
+    pub token: &'a str,
+    pub connection_id: &'a str,
+    pub conn_type: &'a str,
+    pub host: Option<&'a str>,
+    pub login: Option<&'a str>,
+    pub password: Option<&'a str>,
+    pub schema: Option<&'a str>,
+    pub port: Option<i32>,
+    pub extra: Option<&'a str>,
+    pub commit_on_success: bool,
+    pub commit_allows_update: bool,
+    pub executor: Option<&'a str>,
+    pub queue: Option<&'a str>,
+    pub team_name: Option<&'a str>,
+}
+
+/// Inserts a `pending` test; secrets are encrypted at rest. `active_connection_id` is unique, so a
+/// second active test of one connection fails with a unique violation.
+pub async fn insert_connection_test(test: NewConnectionTest<'_>) -> Result<(), String> {
+    let pool = airflow_db::pool()
+        .await
+        .ok_or_else(|| "database unavailable".to_string())?;
+    // The model setters ignore a falsy password or extra.
+    let secret = |value: Option<&str>| match value.filter(|value| !value.is_empty()) {
+        Some(value) => encrypt_stored(value),
+        None => Ok((None, false)),
+    };
+    let (password, is_encrypted) = secret(test.password)?;
+    let (extra, is_extra_encrypted) = secret(test.extra)?;
+    sqlx::query(
+        "insert into connection_test_request
+             (id, token, connection_id, active_connection_id, state, created_at, updated_at,
+              conn_type, host, login, password, \"schema\", port, extra, is_encrypted,
+              is_extra_encrypted, commit_on_success, commit_allows_update, executor, queue,
+              team_name)
+         values ($1::uuid, $2, $3, $3, 'pending', now(), now(), $4, $5, $6, $7, $8, $9, $10,
+                 $11, $12, $13, $14, $15, $16, $17)",
+    )
+    .bind(test.id)
+    .bind(test.token)
+    .bind(test.connection_id)
+    .bind(test.conn_type)
+    .bind(test.host)
+    .bind(test.login)
+    .bind(password)
+    .bind(test.schema)
+    .bind(test.port)
+    .bind(extra)
+    .bind(is_encrypted)
+    .bind(is_extra_encrypted)
+    .bind(test.commit_on_success)
+    .bind(test.commit_allows_update)
+    .bind(test.executor)
+    .bind(test.queue)
+    .bind(test.team_name)
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+    Ok(())
+}
+
 /// `patch_variable` with `update_mask`: `value` `None` keeps the stored (possibly encrypted) value,
 /// `description` `Some(None)` clears the column; `team_name` `Some(None)` clears the team. A masked
 /// `value` restores the stored secret (`services/public/variables.py:67-88`).
