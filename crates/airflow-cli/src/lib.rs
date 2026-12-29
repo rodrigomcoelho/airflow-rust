@@ -5,6 +5,7 @@
 pub mod json;
 
 mod connections;
+mod console;
 mod dags;
 mod db;
 mod jobs;
