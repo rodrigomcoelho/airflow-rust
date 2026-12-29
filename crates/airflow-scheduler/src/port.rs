@@ -2669,13 +2669,23 @@ impl RunCounter {
 
 /// Run passes until the limit is reached. `num_runs <= 0` means unlimited; with `only_idle` only
 /// idle passes count toward the limit.
+/// `stop` resolves on a stop signal: the pass in hand is finished first, so a queued batch is not
+/// left unpublished, and a second signal drops it.
 pub async fn run_loop(
     scheduler: &Scheduler,
     num_runs: i64,
     only_idle: bool,
+    stop: impl AsyncFnMut(),
 ) -> Result<(), SchedulerError> {
     let idle_sleep = std::time::Duration::from_secs_f64(scheduler.idle_sleep_secs());
-    drive(num_runs, only_idle, idle_sleep, || scheduler.run_once()).await
+    drive(
+        num_runs,
+        only_idle,
+        idle_sleep,
+        || scheduler.run_once(),
+        stop,
+    )
+    .await
 }
 
 /// As 3.4.1, sleep only after an idle pass. A pass with handed-back tasks sleeps too: the next
@@ -2685,16 +2695,35 @@ async fn drive(
     only_idle: bool,
     idle_sleep: std::time::Duration,
     mut pass: impl AsyncFnMut() -> Result<RunActions, SchedulerError>,
+    mut stop: impl AsyncFnMut(),
 ) -> Result<(), SchedulerError> {
     let mut counter = RunCounter::default();
     loop {
-        let done = pass().await?;
+        let mut running = std::pin::pin!(pass());
+        let done = tokio::select! {
+            done = &mut running => done?,
+            () = stop() => {
+                tokio::select! {
+                    done = &mut running => { done?; }
+                    () = stop() => {}
+                }
+                return Ok(());
+            }
+        };
         counter.record(done.idle());
         if counter.should_stop(num_runs, only_idle) {
             return Ok(());
         }
-        if done.idle() || done.handed_back > 0 {
-            tokio::time::sleep(idle_sleep).await;
+        let sleep = done.idle() || done.handed_back > 0;
+        // Also between busy passes: a signal that arrived meanwhile must not start another one.
+        tokio::select! {
+            biased;
+            () = stop() => return Ok(()),
+            () = async {
+                if sleep {
+                    tokio::time::sleep(idle_sleep).await;
+                }
+            } => {}
         }
     }
 }
@@ -3047,11 +3076,50 @@ mod tests {
             (pass(1, 0, 1), true),
         ] {
             let hour = std::time::Duration::from_secs(3600);
-            let run = drive(2, false, hour, async || Ok(result));
+            let run = drive(
+                2,
+                false,
+                hour,
+                async || Ok(result),
+                async || std::future::pending().await,
+            );
             let slept = tokio::time::timeout(std::time::Duration::from_millis(100), run)
                 .await
                 .is_err();
             assert_eq!(slept, sleeps, "{result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_signal_finishes_the_pass_in_hand_and_a_second_one_drops_it() {
+        for (signals, finished) in [(1, 1), (2, 0)] {
+            let (send, mut receive) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let (mut started, mut done) = (0, 0);
+            drive(
+                0,
+                false,
+                std::time::Duration::ZERO,
+                async || {
+                    started += 1;
+                    for _ in 0..signals {
+                        send.send(()).expect("signal");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    done += 1;
+                    Ok(RunActions {
+                        actions: 1,
+                        queued_tis: 1,
+                        finished_events: 0,
+                        handed_back: 0,
+                    })
+                },
+                async || {
+                    receive.recv().await;
+                },
+            )
+            .await
+            .expect("stopped");
+            assert_eq!((started, done), (1, finished), "{signals} signals");
         }
     }
 
