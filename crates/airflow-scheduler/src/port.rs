@@ -1537,7 +1537,7 @@ impl Scheduler {
         // Looked at after queueing, so a task queued by this pass is seen when it leaves.
         let finished_events = if self.local_executor.is_none() {
             // Not a sum: a task repaired from its executor event has also left the live set.
-            finished_events.max(self.finished_since_last_pass().await?)
+            finished_events.max(self.finished_since_last_pass().await)
         } else {
             finished_events
         };
@@ -1599,16 +1599,14 @@ impl Scheduler {
     }
 
     /// The reference's executor event count includes successes: a Celery task ends whenever its
-    /// attempt leaves the executor's states. Each attempt is counted once, when it drops out.
-    async fn finished_since_last_pass(&self) -> Result<usize, sqlx::Error> {
-        let live = crate::executor_events::live_attempts(self.pool, self.job_id).await?;
+    /// attempt leaves the executor's states.
+    async fn finished_since_last_pass(&self) -> usize {
+        let live = crate::executor_events::live_attempts(self.pool, self.job_id).await;
         let mut last = self
             .live_attempts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let finished = last.difference(&live).count();
-        *last = live;
-        Ok(finished)
+        count_finished(&mut last, live)
     }
 
     /// `process_executor_events` (`SJR:1471-1860`): a terminal Celery row for a live attempt
@@ -2615,6 +2613,22 @@ impl Scheduler {
     }
 }
 
+/// Each attempt is counted once, when it drops out of the live set. The count only decides whether
+/// to sleep, so a failed read is logged and keeps the previous set for the next pass.
+fn count_finished(last: &mut HashSet<String>, live: Result<HashSet<String>, sqlx::Error>) -> usize {
+    match live {
+        Ok(live) => {
+            let finished = last.difference(&live).count();
+            *last = live;
+            finished
+        }
+        Err(err) => {
+            eprintln!("airflow-scheduler: cannot read the tasks in flight: {err}");
+            0
+        }
+    }
+}
+
 /// `[celery] operation_timeout` bounds one publish and `task_publish_max_retries` retries it
 /// (`celery_executor_utils.py:98,489-492`; `celery_executor.py:159,211-225`), so a broker hiccup
 /// does not abort the scheduler loop.
@@ -3052,6 +3066,14 @@ mod tests {
         assert!(counter.should_stop(3, false));
         assert!(!counter.should_stop(0, false));
         assert!(!counter.should_stop(-1, true));
+    }
+
+    #[test]
+    fn a_failed_in_flight_read_keeps_the_previous_set() {
+        let mut last = HashSet::from(["a".to_string()]);
+        assert_eq!(count_finished(&mut last, Err(sqlx::Error::PoolTimedOut)), 0);
+        assert_eq!(count_finished(&mut last, Ok(HashSet::new())), 1);
+        assert_eq!(count_finished(&mut last, Ok(HashSet::new())), 0);
     }
 
     #[tokio::test]
