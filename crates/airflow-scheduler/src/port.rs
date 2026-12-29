@@ -2488,7 +2488,7 @@ impl Scheduler {
         .bind(self.config.max_dagruns_per_loop_to_schedule.max(1))
         .fetch_all(&mut *section)
         .await?;
-        let mut started = 0;
+        let mut started: Vec<i32> = Vec::new();
         for row in &candidates {
             let key = (row.get("dag_id"), row.get::<Option<i32>, _>("backfill_id"));
             let limit: Option<i32> = row.get("max_active_runs");
@@ -2505,11 +2505,15 @@ impl Scheduler {
             .rows_affected();
             if updated > 0 {
                 *current += 1;
-                started += 1;
+                started.push(row.get("id"));
             }
         }
         section.commit().await?;
-        Ok(started)
+        // After the commit: a slow listener must not hold START_RUNS_LOCK.
+        for id in &started {
+            airflow_db::listeners::scheduler_dag_run(*id, "running", "started").await;
+        }
+        Ok(started.len())
     }
 
     /// `_mark_backfills_complete` (`SJR:2678-2710`): a backfill with an association (or past the

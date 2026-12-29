@@ -2433,3 +2433,15 @@ numa só ida e volta. Sem timetable de plugin nada é iniciado. Diferenças: o f
 transação do scheduler; uma chamada é abandonada depois de 120 s (o filho é morto e o Dag é tentado
 de novo depois de 60 s); o código do plugin fica em cache até o filho reiniciar, como no processo do
 scheduler da referência.
+
+## ADR-130: Listeners de Dag run do scheduler no mesmo filho da API, depois do commit
+
+Contexto: a referência chama `on_dag_run_running/success/failed` (`notify_dagrun_state_changed`)
+dentro do loop do scheduler, antes do commit. O código é do usuário.
+Decisão: o scheduler usa `listener_child.py` (`RUST_API_LISTENER_CHILD`) como o api-server
+(ADR-128). No primeiro run iniciado ou finalizado, um filho que sai em seguida responde se algum
+plugin implementa um hook de Dag run; se não, nada mais é iniciado. A chamada vem depois do commit
+e o scheduler espera a resposta, como a referência espera o listener. Alternativa rejeitada:
+detectar no Rust: plugins podem vir de entry points e de providers, que só o Python enumera.
+Consequências: as diferenças da ADR-128; um filho que morre é registrado em log e o hook se perde;
+`harness/scheduler/run-listeners.sh` compara.
