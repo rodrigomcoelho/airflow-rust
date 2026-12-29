@@ -69,6 +69,11 @@ fn filter<'a>(params: &'a ListParams, name: &str) -> Option<&'a str> {
     crate::query::last(&params.filters, name).filter(|value| !value.is_empty())
 }
 
+/// Read as validation reads it: `str::parse` would drop `+1` or `1_000` and list every version.
+fn number_filter(params: &ListParams) -> Option<i64> {
+    filter(params, "version_number").and_then(|raw| crate::query::parse_integer("", raw).ok())
+}
+
 fn isoformat_z(value: Option<DateTime<Utc>>) -> Option<String> {
     crate::dag_list::isoformat_z(value)
 }
@@ -125,7 +130,7 @@ pub async fn versions_scoped(
 ) -> Result<DagVersionCollection, sqlx::Error> {
     let filter_dag = dag_filter(dag_id);
     let scope: Option<Vec<String>> = readable_dags.map(|ids| ids.iter().cloned().collect());
-    let number: Option<i64> = filter(params, "version_number").and_then(|raw| raw.parse().ok());
+    let number = number_filter(params);
     let bundle_name = filter(params, "bundle_name");
     let bundle_version = filter(params, "bundle_version");
     let total_entries: i64 = sqlx::query_scalar(
@@ -263,6 +268,18 @@ mod tests {
                 .status(),
             422
         );
+    }
+
+    #[test]
+    fn version_number_filters_on_every_accepted_form() {
+        for (raw, number) in [
+            ("+1", 1),
+            ("1_000", 1000),
+            ("99999999999999999999", i64::MAX),
+        ] {
+            let params = parse_version_params(&format!("version_number={raw}")).unwrap();
+            assert_eq!(number_filter(&params), Some(number), "{raw}");
+        }
     }
 
     #[test]
