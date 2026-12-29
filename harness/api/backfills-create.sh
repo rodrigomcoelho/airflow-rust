@@ -74,9 +74,17 @@ REST="$(cat .dev-token)"
 
 create_existing_run() {
   local dag="$1" run="$2" date="$3" state="$4" base="${5:-$BASE}"
-  curl -sS -o /dev/null -X POST -H "Authorization: Bearer $REST" -H 'Content-Type: application/json' \
-    -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"$date\"}" \
-    "$base/api/v2/dags/$dag/dagRuns"
+  # The Dag processor can lose a first-version insert to `reserialize`; the Dag then answers 404
+  # until its next parse, so retry, and never go on without the Run.
+  local code
+  for _ in $(seq 1 30); do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $REST" \
+      -H 'Content-Type: application/json' -d "{\"dag_run_id\":\"$run\",\"logical_date\":\"$date\"}" \
+      "$base/api/v2/dags/$dag/dagRuns")
+    [ "$code" = "404" ] || break
+    sleep 2
+  done
+  [ "$code" = "200" ] || { echo "run $run of $dag was not created (HTTP $code)" >&2; exit 1; }
   psql_q "update dag_run set state='$state' where dag_id='$dag' and run_id='$run';
           update task_instance set state='success' where dag_id='$dag' and run_id='$run'" >/dev/null
 }
