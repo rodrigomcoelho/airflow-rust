@@ -104,12 +104,13 @@ release PR on `main` stays open and **must not be merged**.
 - A fix lands on `main` first, through a normal PR. Then it is cherry-picked on a branch from
   `release/X.Y.x` and merged with a PR into `release/X.Y.x` (`git cherry-pick -x <commit on main>`,
   keeping the commit title, so the changelog has it). No other commit goes to a release branch.
-- A patch of an older line uses the branch of that line. If it was deleted, create it again from the
-  tag `vX.Y.Z`; a tag older than ADR-133 has no release-branch support in its workflows.
+- A patch of an older line uses the branch of that line, see [Patch an older line](#patch-an-older-line).
 - The branch is cut from a `main` that has a feature since the last release only for a minor release:
   the RC workflow refuses a version that does not belong to `X.Y`.
 
 ### After the promotion
+
+For a patch of an older line, follow [Patch an older line](#patch-an-older-line) instead.
 
 The release commit is on the branch only, so bring it to `main` in a PR titled
 `chore: port the X.Y.Z release files to main`, before anything else is released:
@@ -122,6 +123,34 @@ The release commit is on the branch only, so bring it to `main` in a PR titled
    find `vX.Y.Z` in its history and lists up to 500 old commits in the next changelog. Fixes that
    were cherry-picked appear again in that changelog; remove them from the release PR if needed.
 3. Close the old release PR of `main` if release-please does not rewrite it.
+
+### Patch an older line
+
+A patch `X.Y.Z` whose line has no branch, or whose `main` already has work for the next minor, starts
+from the last tag of the line:
+
+```bash
+git fetch origin --tags && git push origin vX.Y.W:refs/heads/release/X.Y.x   # W: last patch of X.Y
+```
+
+A tag older than ADR-133, such as `v0.3.1`, has workflows that ignore release branches, so
+release-please opens nothing. For `0.3.2`, create `release/0.3.x` from `v0.3.1`, then merge this into
+it with a PR before the fixes:
+
+```bash
+git switch -c ci/release-0.3.x origin/release/0.3.x
+git checkout origin/main -- .github/workflows/release-please.yml .github/workflows/lint.yml \
+  .github/workflows/parity-harness.yml
+git commit -m "ci: accept release branches"
+```
+
+Then cherry-pick the fixes and release as usual. What goes back to `main` depends on the line:
+
+- **It is still the newest release** (no later `X.Y` is out): do all of
+  [After the promotion](#after-the-promotion).
+- **A later `X.Y` is already out:** port only the new `CHANGELOG.md` section. Do not cherry-pick the
+  release commit, which would take the version, manifest and compose file of `main` back, and leave
+  `last-release-sha` as it is.
 
 ## 3. Cut a release candidate
 

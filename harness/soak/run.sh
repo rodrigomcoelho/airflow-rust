@@ -133,13 +133,13 @@ T0=$(date +%s)
 END=$((T0 + MINUTES * 60))
 echo "$T0" > "$OUT/t0"
 echo "$END" > "$OUT/end"
-containers '{{.Name}}|{{.RestartCount}}|{{.State.StartedAt}}' > "$OUT/baseline.containers"
 : > "$OUT/errors.log"
 sample &
 load &
 wait
 
 # The last minute is left out: its runs may not be created yet.
-sql "select dag_id, count(*) from dag_run where run_type='scheduled' and run_after>=to_timestamp($T0) and run_after<to_timestamp($END-60) group by 1" > "$OUT/schedule.psv"
+sql "select dag_id, count(*) from dag_run where run_type='scheduled' and run_after>=to_timestamp($T0) and run_after<to_timestamp($END-60) group by 1
+  union all select 'soak_consumer', count(*) from dag_run where dag_id='soak_consumer' and state='success' and run_after>=to_timestamp($T0)" > "$OUT/schedule.psv"
 docker compose logs --no-color > "$OUT/compose.log" 2>&1 || true
 python3 -I "$SRC/analyze.py" "$OUT"

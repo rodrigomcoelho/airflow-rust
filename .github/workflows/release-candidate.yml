@@ -5,9 +5,9 @@ on:
     inputs:
       branch:
         description: Branch of the release PR (release/X.Y.x, or main)
-        required: false
+        # No default: after a freeze, an RC of main would outrank the RC of the release branch.
+        required: true
         type: string
-        default: main
       rc:
         description: RC number (leave empty to use the next free one)
         required: false
