@@ -12,9 +12,11 @@
 
 #![deny(unsafe_code)]
 
+mod dag;
 pub mod port;
 pub mod strptime;
 
+pub use dag::{dag_time_restriction, parse_datetime};
 pub use port::{
     RunInfo, TimeRestriction, Timetable, TimetableError, expand_preset, from_serialized,
     manual_data_interval,

@@ -4,9 +4,11 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use airflow_db::line_child::{self, LineChild};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Mutex;
 
 type Interval = (DateTime<Utc>, DateTime<Utc>);
 
@@ -45,6 +47,21 @@ pub async fn run(command: &str, request: &Value) -> Result<Value, String> {
         .find(|line| !line.trim().is_empty())
         .unwrap_or("");
     serde_json::from_str(line).map_err(|_| failed(&String::from_utf8_lossy(&output.stderr).trim()))
+}
+
+/// One request to the scheduler's long-lived child (`--serve`), started at the first use: a
+/// scheduled run would otherwise pay an interpreter and Airflow import each time.
+pub async fn serve(command: &str, request: &Value) -> Result<Value, String> {
+    static HOST: Mutex<Option<LineChild>> = Mutex::const_new(None);
+    let line = line_child::call(&HOST, &format!("{command} --serve"), request)
+        .await
+        .map_err(|err| format!("timetable child: {err}"))?;
+    let answer: Value =
+        serde_json::from_str(&line).map_err(|err| format!("timetable child: {err}"))?;
+    match answer.get("detail").and_then(Value::as_str) {
+        Some(detail) => Err(detail.to_string()),
+        None => Ok(answer),
+    }
 }
 
 /// The data interval of a manual run at `at`. `Ok(None)`: a plugin timetable and no child

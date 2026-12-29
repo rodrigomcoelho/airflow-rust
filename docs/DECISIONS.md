@@ -2421,3 +2421,27 @@ carrega os objetos ORM numa sessão própria, chama os hooks e faz commit do que
 neles. Alternativa rejeitada: chamar antes do commit, de outro processo: o listener não vê a
 transação aberta, as mudanças no objeto se perdem ou esperam os locks do pedido. Consequências: as
 diferenças estão em `PYTHON_FALLBACKS.md`; `harness/api/listeners.sh` compara.
+
+## ADR-129: Timetable de plugin no scheduler num filho Python de vida longa
+
+Contexto: a referência chama `next_run_info_from_dag_model`, `generate_run_id`,
+`run_info_from_dag_run` e `next_dagrun_info_v2` da timetable a cada run agendado; o código é do
+usuário. Um processo por chamada importaria o Airflow de novo, segurando as linhas de `dag`.
+Decisão: o scheduler usa `backfill_timetable_child.py --serve` (`RUST_API_BACKFILL_CHILD`), um
+processo iniciado no primeiro run de uma timetable de plugin, que responde o run e o slot seguinte
+numa só ida e volta. Sem timetable de plugin nada é iniciado. Diferenças: o filho não vê a
+transação do scheduler; uma chamada é abandonada depois de 120 s (o filho é morto e o Dag é tentado
+de novo depois de 60 s); o código do plugin fica em cache até o filho reiniciar, como no processo do
+scheduler da referência.
+
+## ADR-130: Listeners de Dag run do scheduler no mesmo filho da API, depois do commit
+
+Contexto: a referência chama `on_dag_run_running/success/failed` (`notify_dagrun_state_changed`)
+dentro do loop do scheduler, antes do commit. O código é do usuário.
+Decisão: o scheduler usa `listener_child.py` (`RUST_API_LISTENER_CHILD`) como o api-server
+(ADR-128). No primeiro run iniciado ou finalizado, um filho que sai em seguida responde se algum
+plugin implementa um hook de Dag run; se não, nada mais é iniciado. A chamada vem depois do commit
+e o scheduler espera a resposta, como a referência espera o listener. Alternativa rejeitada:
+detectar no Rust: plugins podem vir de entry points e de providers, que só o Python enumera.
+Consequências: as diferenças da ADR-128; um filho que morre é registrado em log e o hook se perde;
+`harness/scheduler/run-listeners.sh` compara.

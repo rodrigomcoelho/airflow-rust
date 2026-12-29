@@ -123,6 +123,12 @@ services:
     <<: *rust-common
     entrypoint: []
     command: ["/usr/local/bin/airflow-scheduler"]
+    environment:
+      <<: *rust-common-env
+      # Scheduled runs of a plugin timetable: one child, started at the first such run.
+      RUST_API_BACKFILL_CHILD: python3.13 /opt/airflow/scripts/backfill_timetable_child.py
+      # Dag run listener hooks: one child, started only when a plugin implements one.
+      RUST_API_LISTENER_CHILD: python3.13 /opt/airflow/scripts/listener_child.py
     # With LocalExecutor the tasks run in this container: SIGTERM waits for them, and docker's
     # default 10 s would SIGKILL them. Raise this above the longest task.
     stop_grace_period: 5m
