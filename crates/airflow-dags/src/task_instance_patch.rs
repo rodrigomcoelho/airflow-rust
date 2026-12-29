@@ -462,12 +462,6 @@ async fn set_states(
     Ok(())
 }
 
-fn new_carrier() -> Value {
-    let trace_id = uuid::Uuid::new_v4().simple().to_string();
-    let span_id = &uuid::Uuid::new_v4().simple().to_string()[..16];
-    json!({ "traceparent": format!("00-{trace_id}-{span_id}-01") })
-}
-
 /// Archive `old` and insert the successor `prepare_db_for_next_try` returns
 /// (`cleared` failed attempts are archived and replaced, `models/taskinstance.py:1773-1812`).
 async fn next_attempt(
@@ -554,6 +548,7 @@ async fn touch_run(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
+    carrier: &Value,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     let state: Option<String> = sqlx::query_scalar(
@@ -580,7 +575,7 @@ async fn touch_run(
     .bind(dag_id)
     .bind(run_id)
     .bind(now)
-    .bind(json!({ "__var": new_carrier(), "__type": "dict" }))
+    .bind(crate::task_carrier::encode_carrier(carrier))
     .bind(finished)
     .execute(&mut **tx)
     .await?;
@@ -628,15 +623,18 @@ async fn clear_failed_downstream(
         return Ok(());
     }
 
-    let run_version: Option<String> = sqlx::query_scalar(
-        "select created_dag_version_id::text from dag_run where dag_id = $1 and run_id = $2",
+    let (run_version, conf): (Option<String>, Option<Value>) = sqlx::query_as(
+        "select created_dag_version_id::text, conf from dag_run where dag_id = $1 and run_id = $2",
     )
     .bind(dag_id)
     .bind(run_id)
     .fetch_one(&mut **tx)
     .await?;
     let now = Utc::now();
-    let carrier = new_carrier();
+    // `clear_task_instances`: a new run trace, sampled only as the run's conf says, and each
+    // successor's carrier derived from it.
+    let run_carrier = crate::task_carrier::new_dagrun_trace_carrier(&conf.unwrap_or_default());
+    let carrier = crate::task_carrier::new_task_run_carrier(Some(&run_carrier));
     for row in &rows {
         let old_id: String = row.try_get("id")?;
         let failed_task_id: String = row.try_get("task_id")?;
@@ -647,7 +645,7 @@ async fn clear_failed_downstream(
         };
         next_attempt(tx, &old_id, &settings, run_version.as_deref(), &carrier).await?;
     }
-    touch_run(tx, dag_id, run_id, now).await
+    touch_run(tx, dag_id, run_id, &run_carrier, now).await
 }
 
 fn internal(err: impl std::fmt::Display) -> ApiError {
