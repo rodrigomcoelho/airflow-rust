@@ -43,8 +43,8 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | WK-04 | No Celery task or worker events: Flower and event monitors see no worker | missing |
 | WK-05 | Remote control answers `ping` and applies `revoke` (without `terminate`); no `shutdown`, `active_queues` or add/cancel consumer | missing |
 | WK-06 | Only `ExecuteTask` workloads are decoded (no `ExecuteCallback`) | missing |
-| WK-08 | `airflow celery worker` accepts only `-q` and `-n`; any other flag exits 2 | missing |
-| WK-09 | Concurrency comes only from `RUST_WORKER_CONCURRENCY` (default 16); `[celery] worker_concurrency`, `worker_autoscale`, pool and umask options are not read | ignored |
+| WK-08 | `airflow celery worker` accepts only `-q`, `-n` and `-c`; any other flag exits 2 | missing |
+| WK-09 | `[celery] worker_autoscale`, pool and umask options are not read | ignored |
 | WK-10 | Result backend: only `db+postgresql`; others are named at start and disabled. `flower_*`, `extra_celery_config`, `celery_app_name` and `[celery_result_backend_transport_options]` are not read | missing |
 | WK-12 | One Celery or one `LocalExecutor` only: multiple or per-team executors are refused, `executor_config` is ignored, and an unknown task executor is not rejected at parse time | missing |
 | WK-13 | No KubernetesExecutor (nor the hybrid Celery/Local Kubernetes ones) | missing |
