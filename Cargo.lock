@@ -42,6 +42,7 @@ dependencies = [
  "airflow-ops",
  "airflow-ui-api",
  "chrono",
+ "flate2",
  "form_urlencoded",
  "serde",
  "serde_json",

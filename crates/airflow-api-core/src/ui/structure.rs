@@ -96,7 +96,7 @@ pub async fn structure_data(
     let dag: Value = match query.version_number {
         Some(version) => {
             let row = sqlx::query(
-                "select sd.data->'dag' as dag from serialized_dag sd \
+                "select sd.data->'dag' as dag, sd.data_compressed from serialized_dag sd \
                  join dag_version v on v.id = sd.dag_version_id \
                  where sd.dag_id = $1 and v.version_number = $2 \
                  order by sd.created_at desc limit 1",
@@ -111,11 +111,11 @@ pub async fn structure_data(
                     "Dag with id {dag_id} and version number {version} was not found"
                 )));
             };
-            row.try_get("dag").map_err(internal)?
+            airflow_db::serialized_row_dag(&row).map_err(internal)?
         }
         None => {
             let row = sqlx::query(
-                "select sd.data->'dag' as dag from serialized_dag sd \
+                "select sd.data->'dag' as dag, sd.data_compressed from serialized_dag sd \
                  join dag_version v on v.id = sd.dag_version_id \
                  where sd.dag_id = $1 \
                  order by v.version_number desc, sd.created_at desc limit 1",
@@ -127,7 +127,7 @@ pub async fn structure_data(
             let Some(row) = row else {
                 return Err(not_found(format!("Dag with id {dag_id} was not found")));
             };
-            row.try_get("dag").map_err(internal)?
+            airflow_db::serialized_row_dag(&row).map_err(internal)?
         }
     };
     let order = airflow_config::get("api", "grid_view_sorting_order")

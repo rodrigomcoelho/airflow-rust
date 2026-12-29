@@ -570,7 +570,7 @@ async fn latest_serialized(
     dag_id: &str,
 ) -> Result<Option<(String, Value)>, ApiError> {
     let row = sqlx::query(
-        "select id::text as id, data->'dag' as dag from serialized_dag \
+        "select id::text as id, data->'dag' as dag, data_compressed from serialized_dag \
          where dag_id = $1 order by created_at desc, id desc limit 1",
     )
     .bind(dag_id)
@@ -580,7 +580,7 @@ async fn latest_serialized(
     row.map(|row| {
         Ok((
             row.try_get("id").map_err(internal)?,
-            row.try_get("dag").map_err(internal)?,
+            airflow_db::serialized_row_dag(&row).map_err(internal)?,
         ))
     })
     .transpose()
@@ -590,13 +590,18 @@ async fn serialized_for_version(
     pool: &PgPool,
     dag_version_id: &str,
 ) -> Result<Option<Value>, ApiError> {
-    sqlx::query_scalar(
-        "select data->'dag' from serialized_dag where dag_version_id = $1::uuid limit 1",
+    let row = sqlx::query(
+        "select data->'dag' as dag, data_compressed from serialized_dag \
+         where dag_version_id = $1::uuid limit 1",
     )
     .bind(dag_version_id)
     .fetch_optional(pool)
     .await
-    .map_err(internal)
+    .map_err(internal)?;
+    row.as_ref()
+        .map(airflow_db::serialized_row_dag)
+        .transpose()
+        .map_err(internal)
 }
 
 fn dag_not_found(dag_id: &str) -> ApiError {
