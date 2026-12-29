@@ -1432,7 +1432,6 @@ pub async fn execute_bulk_dag_runs(
                     if !body.is_empty() {
                         let encoded = Value::Object(body).to_string();
                         match crate::dag_run_patch::write(
-                            pool,
                             &mut tx,
                             &key.0,
                             &key.1,
@@ -1802,12 +1801,12 @@ const SENTINEL_REGION: &str = "00000000-0000-0000-0000-000000000000";
 
 /// `_reject_unscoped_loop_tasks`' 409 if a `(dag_id, task_id, version)` row is inside a loop group.
 async fn loop_refusal(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     rows: BTreeSet<(&str, &str, Option<&str>)>,
 ) -> Result<Option<BulkActionError>, ApiError> {
     for (dag_id, task_id, version) in rows {
         let dag = match version {
-            Some(id) => crate::dependencies::serialized_by_version(pool, id)
+            Some(id) => crate::dependencies::serialized_by_version(&mut *conn, id)
                 .await
                 .map_err(ApiError::Internal)?,
             None => None,
@@ -1832,7 +1831,6 @@ fn loop_error() -> BulkActionError {
 /// The "all map indexes" batch of the reference: live rows of every requested Dag x run x task,
 /// a wider set than the requested keys. One loop row there refuses all of them.
 async fn reject_loop_batch(
-    pool: &PgPool,
     conn: &mut PgConnection,
     keys: &BTreeSet<TiKey>,
 ) -> Result<Option<BulkActionError>, ApiError> {
@@ -1855,21 +1853,20 @@ async fn reject_loop_batch(
     .bind(runs)
     .bind(tasks)
     .bind(SENTINEL_REGION)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await
     .map_err(|error| ApiError::Internal(error.to_string()))?;
     let rows = rows
         .iter()
         .map(|(dag, task, version)| (dag.as_str(), task.as_str(), version.as_deref()))
         .collect();
-    loop_refusal(pool, rows).await
+    loop_refusal(conn, rows).await
 }
 
 /// The indexes of the live rows the public `map_index` names (`None`: all rows of the task, after
 /// `reject_loop_batch`), as `_categorize_task_instances` reads them. The inner error is the 409 for
 /// loop rows.
 async fn live_rows(
-    pool: &PgPool,
     conn: &mut PgConnection,
     dag_id: &str,
     run_id: &str,
@@ -1891,7 +1888,7 @@ async fn live_rows(
     .bind(task_id)
     .bind(map_index)
     .bind(SENTINEL_REGION)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await
     .map_err(internal)?;
     if map_index.is_some() {
@@ -1903,7 +1900,7 @@ async fn live_rows(
             .filter(|(_, regional, _)| *regional)
             .map(|(_, _, version)| (dag_id, task_id, version.as_deref()))
             .collect();
-        if let Some(error) = loop_refusal(pool, regional).await? {
+        if let Some(error) = loop_refusal(conn, regional).await? {
             return Ok(Err(error));
         }
     }
@@ -2025,15 +2022,14 @@ pub async fn execute_bulk_task_instances(
                     let TiKey::Specific(dag_id, run_id, task_id, index) = key else {
                         continue;
                     };
-                    let rows = match live_rows(pool, &mut tx, dag_id, run_id, task_id, Some(*index))
-                        .await?
-                    {
-                        Ok(rows) => rows,
-                        Err(error) => {
-                            refused = Some(error);
-                            break;
-                        }
-                    };
+                    let rows =
+                        match live_rows(&mut tx, dag_id, run_id, task_id, Some(*index)).await? {
+                            Ok(rows) => rows,
+                            Err(error) => {
+                                refused = Some(error);
+                                break;
+                            }
+                        };
                     if rows.is_empty() {
                         missing.push((dag_id.clone(), run_id.clone(), task_id.clone(), *index));
                     } else {
@@ -2080,7 +2076,6 @@ pub async fn execute_bulk_task_instances(
                         continue;
                     };
                     match perform_ti_update(
-                        pool,
                         &mut tx,
                         dag_id,
                         run_id,
@@ -2117,7 +2112,7 @@ pub async fn execute_bulk_task_instances(
             }
             // All map indexes.
             if !all_keys.is_empty() {
-                if let Some(error) = reject_loop_batch(pool, &mut tx, &all_keys).await? {
+                if let Some(error) = reject_loop_batch(&mut tx, &all_keys).await? {
                     action.action.result_mut(&mut envelope).errors.push(error);
                     continue;
                 }
@@ -2126,8 +2121,7 @@ pub async fn execute_bulk_task_instances(
                     let TiKey::All(dag_id, run_id, task_id) = key else {
                         continue;
                     };
-                    let rows = match live_rows(pool, &mut tx, dag_id, run_id, task_id, None).await?
-                    {
+                    let rows = match live_rows(&mut tx, dag_id, run_id, task_id, None).await? {
                         Ok(rows) => rows,
                         Err(error) => {
                             action.action.result_mut(&mut envelope).errors.push(error);
@@ -2155,7 +2149,6 @@ pub async fn execute_bulk_task_instances(
                     let mut abort = false;
                     for &index in &rows {
                         match perform_ti_update(
-                            pool,
                             &mut tx,
                             dag_id,
                             run_id,
@@ -2205,15 +2198,14 @@ pub async fn execute_bulk_task_instances(
                     let TiKey::Specific(dag_id, run_id, task_id, index) = key else {
                         continue;
                     };
-                    let rows = match live_rows(pool, &mut tx, dag_id, run_id, task_id, Some(*index))
-                        .await?
-                    {
-                        Ok(rows) => rows,
-                        Err(error) => {
-                            refused = Some(error);
-                            break;
-                        }
-                    };
+                    let rows =
+                        match live_rows(&mut tx, dag_id, run_id, task_id, Some(*index)).await? {
+                            Ok(rows) => rows,
+                            Err(error) => {
+                                refused = Some(error);
+                                break;
+                            }
+                        };
                     if rows.is_empty() {
                         missing.push((dag_id.clone(), run_id.clone(), task_id.clone(), *index));
                     } else {
@@ -2275,7 +2267,7 @@ pub async fn execute_bulk_task_instances(
             }
             // Delete all map indexes.
             if !all_keys.is_empty() {
-                if let Some(error) = reject_loop_batch(pool, &mut tx, &all_keys).await? {
+                if let Some(error) = reject_loop_batch(&mut tx, &all_keys).await? {
                     action.action.result_mut(&mut envelope).errors.push(error);
                     continue;
                 }
@@ -2283,8 +2275,7 @@ pub async fn execute_bulk_task_instances(
                     let TiKey::All(dag_id, run_id, task_id) = key else {
                         continue;
                     };
-                    let rows = match live_rows(pool, &mut tx, dag_id, run_id, task_id, None).await?
-                    {
+                    let rows = match live_rows(&mut tx, dag_id, run_id, task_id, None).await? {
                         Ok(rows) => rows,
                         Err(error) => {
                             action.action.result_mut(&mut envelope).errors.push(error);
@@ -2335,7 +2326,6 @@ pub async fn execute_bulk_task_instances(
 
 #[allow(clippy::too_many_arguments)]
 async fn perform_ti_update(
-    pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
@@ -2364,7 +2354,6 @@ async fn perform_ti_update(
     }
     let encoded = Value::Object(body).to_string();
     crate::task_instance_patch::write(
-        pool,
         tx,
         dag_id,
         run_id,

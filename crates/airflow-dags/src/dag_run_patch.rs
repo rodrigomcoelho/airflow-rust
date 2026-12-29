@@ -284,12 +284,11 @@ async fn terminal_task_instances(
 /// `killed_tis` of `_set_dag_run_terminal_state`: the running, non-teardown task instances of the
 /// Dag's tasks, read before the state change.
 async fn running_task_instances(
-    pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
-    let Some(data) = crate::dag_details::latest_serialized_dag(pool, dag_id).await? else {
+    let Some(data) = crate::dag_details::latest_serialized_dag(&mut **tx, dag_id).await? else {
         return Ok(Vec::new());
     };
     let tasks: Vec<String> = crate::task_settings::DagTasks::from_data(&data)
@@ -323,7 +322,7 @@ pub async fn patch(
     user_id: Option<&str>,
 ) -> Result<String, ApiError> {
     let mut tx = pool.begin().await.map_err(internal)?;
-    let hooks = write(pool, &mut tx, dag_id, run_id, bytes, update_mask, user_id).await?;
+    let hooks = write(&mut tx, dag_id, run_id, bytes, update_mask, user_id).await?;
     tx.commit().await.map_err(internal)?;
     if let Some(hooks) = hooks {
         hooks.fire().await;
@@ -351,7 +350,6 @@ impl Hooks {
 
 /// The writes of [`patch`] inside the caller's transaction.
 pub(crate) async fn write(
-    pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
@@ -406,7 +404,7 @@ pub(crate) async fn write(
     {
         // `patch_dag_run_state` notifies `success` and `failed`; `queued` is silent.
         if state != "queued" && airflow_db::listeners::enabled() {
-            let killed = running_task_instances(pool, tx, dag_id, run_id)
+            let killed = running_task_instances(tx, dag_id, run_id)
                 .await
                 .map_err(internal)?;
             hooks = Some(Hooks {

@@ -670,7 +670,6 @@ pub async fn patch(
 ) -> Result<String, ApiError> {
     let mut tx = pool.begin().await.map_err(internal)?;
     let written = write(
-        pool,
         &mut tx,
         dag_id,
         run_id,
@@ -720,7 +719,6 @@ impl Written {
 /// The writes of [`patch`] inside the caller's transaction.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn write(
-    pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
@@ -745,7 +743,8 @@ pub(crate) async fn write(
     let mask_present = update_mask.as_ref().is_some_and(|mask| !mask.is_empty());
     let fields = update_set(&body, update_mask.as_deref());
 
-    let Some(data) = crate::dag_details::latest_serialized_dag(pool, dag_id)
+    // On the transaction: a second pool connection per request can exhaust the pool.
+    let Some(data) = crate::dag_details::latest_serialized_dag(&mut **tx, dag_id)
         .await
         .map_err(internal)?
     else {
