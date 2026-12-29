@@ -1,4 +1,4 @@
-//! `airflow dags` write commands (`pause`, `unpause`, `trigger`, `delete`), matching Airflow
+//! `airflow dags` write commands (`pause`, `unpause`, `trigger`), matching Airflow
 //! 3.4.1 (`cli/commands/dag_command.py`).
 //!
 //! Only the successful shapes are native. A command that would fail, prompt or need more than the
@@ -20,7 +20,6 @@ pub async fn dispatch(args: &[String]) -> Option<i32> {
     let (value_flags, bool_flags): (&[&str], &[&str]) = match command.as_str() {
         "pause" | "unpause" => (&["--output"], &["--yes", "--treat-dag-id-as-regex"]),
         "trigger" => (&["--output", "--conf", "--run-id"], &[]),
-        "delete" => (&[], &["--yes"]),
         _ => return None,
     };
     let parsed = Parsed::new(rest, value_flags, bool_flags)?;
@@ -34,7 +33,6 @@ pub async fn dispatch(args: &[String]) -> Option<i32> {
     let pool = airflow_db::pool().await?;
     match command.as_str() {
         "trigger" => trigger(pool, &parsed).await,
-        "delete" => delete(pool, &parsed).await,
         _ => set_is_paused(pool, &parsed, command == "pause").await,
     }
 }
@@ -111,21 +109,6 @@ async fn set_is_paused(pool: &PgPool, parsed: &Parsed, is_paused: bool) -> Optio
     };
     let command_line = std::env::args().collect();
     finish(pool, event, dag_id, command_line, Ok(stdout)).await
-}
-
-async fn delete(pool: &PgPool, parsed: &Parsed) -> Option<i32> {
-    if !parsed.switch("--yes") {
-        return None;
-    }
-    let dag_id = parsed.positionals[0].as_str();
-    // A missing Dag or a running task is a traceback of the original: let it print it.
-    let result = match airflow_dags::delete_dag(dag_id).await {
-        Ok(count) => Ok(format!("Removed {count} record(s)\n")),
-        Err(airflow_dags::DeleteDagError::Database(err)) => Err(err),
-        Err(_) => return None,
-    };
-    let command_line = std::env::args().collect();
-    finish(pool, "cli_dag_delete", dag_id, command_line, result).await
 }
 
 async fn trigger(pool: &PgPool, parsed: &Parsed) -> Option<i32> {

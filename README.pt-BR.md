@@ -337,7 +337,7 @@ docker compose exec airflow-apiserver airflow dags list
 docker compose run --rm airflow-cli airflow dags list
 ```
 
-No `main`, `version`, `config list`/`get-value`, `dags list`/`pause`/`unpause`/`trigger`/`delete`, `pools`, `variables`, `connections`,
+No `main`, `version`, `config list`/`get-value`, `dags list`/`pause`/`unpause`/`trigger`, `pools`, `variables`, `connections`,
 `jobs check`, `users create`/`list`/`delete`, `db migrate`/`check`/`check-migrations`/`reset`/
 `shell`, `scheduler`, `triggerer`, `dag-processor` e `celery worker` são nativos, mas não em todo
 formato (`celery worker` aceita apenas `-q` e `-n`). O restante roda `python -m airflow` na imagem,

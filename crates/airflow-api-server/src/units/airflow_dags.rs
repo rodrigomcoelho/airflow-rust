@@ -829,7 +829,7 @@ pub async fn handle(route: &str, params: HashMap<String, String>, req: Request) 
         )
         .await;
         return match airflow_dags::delete_dag(dag_id).await {
-            Ok(_) => StatusCode::NO_CONTENT.into_response(),
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(airflow_dags::DeleteDagError::NotFound) => json(
                 StatusCode::NOT_FOUND,
                 serde_json::json!({ "detail": format!("Dag with id: {dag_id} was not found") })

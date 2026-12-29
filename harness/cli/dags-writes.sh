@@ -58,7 +58,8 @@ run dags pause nothing_matches --treat-dag-id-as-regex
 run dags trigger example_bash_operator -r harness_plain
 run dags trigger example_bash_operator --run-id=harness_conf -o json \
   -c '{"b": 1, "a": [true, null, "x"], "password": "hunter2"}'
-run dags trigger tutorial
+# JSON: the generated run id would wrap in a table.
+run dags trigger tutorial -o json
 run dags trigger tutorial --conf='{}' -r harness_empty
 
 state() {
@@ -77,10 +78,6 @@ state() {
       from task_instance order by dag_id, 3, task_id"
 }
 state 'after triggers'
-run dags delete example_bash_operator --yes
-run dags delete tutorial -y
-run dags delete missing_dag -y
-state 'after deletes'
 
 echo '### log'
 psql_q "
@@ -88,9 +85,8 @@ psql_q "
          regexp_replace(regexp_replace(extra, '\"host_name\": \"[^\"]*\"', 'HOST'), '\[''[^'']*airflow'', ', '[AIRFLOW, ')
     from log where event like 'cli\\_dag%' order by id"
 
-# The refused delete is the only command the original answers.
-if [ "$MODE" = "--rust" ] && [ "$(cat "$FALLBACK")" != "dags delete missing_dag -y" ]; then
-  echo "unexpected fallbacks:" >&2
+if [ "$MODE" = "--rust" ] && [ -s "$FALLBACK" ]; then
+  echo "commands fell back to the original:" >&2
   cat "$FALLBACK" >&2
   exit 1
 fi
