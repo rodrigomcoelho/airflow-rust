@@ -2045,6 +2045,7 @@ impl DagProcessor {
                 .get(&spec.name)
                 .is_none_or(|previous| previous != &names);
             if inventory_changed {
+                store::clear_orphaned_import_errors(self.pool, &spec.name, &names).await?;
                 for dag_id in store::mark_stale(self.pool, &spec.name, &names).await? {
                     println!("airflow-dagproc: {dag_id} is stale");
                     actions += 1;
@@ -4652,6 +4653,36 @@ done
                 .await
                 .expect("flags");
         assert_eq!(flagged, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn the_import_error_of_a_deleted_file_goes_away() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        sqlx::query(
+            "insert into import_error (timestamp, filename, stacktrace, bundle_name) \
+             values (now(), 'kept.py', 'x', 'b1'), (now(), 'gone.py', 'x', 'b1'), \
+                    (now(), 'gone.py', 'x', 'b2')",
+        )
+        .execute(&pool)
+        .await
+        .expect("import errors");
+        store::clear_orphaned_import_errors(&pool, "b1", &["kept.py".to_string()])
+            .await
+            .expect("clear");
+        let left: Vec<(String, String)> =
+            sqlx::query_as("select bundle_name, filename from import_error order by 1, 2")
+                .fetch_all(&pool)
+                .await
+                .expect("left");
+        assert_eq!(
+            left,
+            [
+                ("b1".to_string(), "kept.py".to_string()),
+                ("b2".to_string(), "gone.py".to_string())
+            ]
+        );
     }
 
     #[tokio::test]
