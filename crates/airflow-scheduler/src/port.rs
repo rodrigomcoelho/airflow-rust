@@ -930,7 +930,7 @@ async fn lock_attempt(
                )::text as dag_version_id,
                ti.region_index as map_index, ti.region_id::text as region_id, ti.region_index,
                ti.hostname, ti.context_carrier, ti.queue,
-               d.relative_fileloc, d.bundle_name,
+               d.relative_fileloc, d.bundle_name, d.fail_fast, dr.created_dag_version_id,
                dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
                dr.start_date, dr.end_date, dr.clear_number, dr.run_type, dr.state,
                dr.bundle_version, dr.created_dag_version_id::text as created_version, dr.conf, dr.triggering_user_name, dr.partition_key,
@@ -1049,6 +1049,22 @@ pub(crate) async fn handle_attempt_failure(
     guard: Option<FailureGuard<'_>>,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    // A `fail_fast` failure also writes the run's other tasks: lock the DagRun row first, the
+    // order the Execution API and clear use. A Dag without `fail_fast` locks nothing.
+    sqlx::query(
+        r#"
+        select dr.id from dag_run dr
+         where exists (
+             select 1 from task_instance ti
+              join dag d on d.dag_id = ti.dag_id
+              where ti.id = $1::uuid and ti.dag_id = dr.dag_id and ti.run_id = dr.run_id
+                and d.fail_fast)
+         for update of dr
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     let row = lock_attempt(&mut tx, id, heartbeat_timeout).await?;
     let Some(row) = row else {
         return Ok(false);
@@ -1107,6 +1123,9 @@ pub(crate) async fn handle_attempt_failure(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        if row.get::<bool, _>("fail_fast") {
+            airflow_execution::port::stop_remaining_tasks(&mut tx, &row).await?;
+        }
     }
     // `TaskCallbackRequest` (`SJR:4120-4170`): the killed task's callback is queued for the
     // dag-processor while `handle_failure` moves the TI out of its state.
@@ -3377,6 +3396,67 @@ mod tests {
                 .expect("pool"),
         ));
         assert_eq!(narrow.start_queued_runs().await.expect("pool of one"), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_failure_the_scheduler_finds_stops_a_fail_fast_run() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        let pool = scheduler_on(&scratch.dsn()).await.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_draining, is_stale, bundle_name, fileloc,
+                             timetable_type, partition_mapper_info, max_active_tasks,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits,
+                             fail_fast)
+            values ('ff', false, false, false, 'dags-folder', '/opt/airflow/dags/ff.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false, true);
+            insert into dag_version (id, version_number, dag_id, bundle_name, created_at, last_updated)
+            values ('00000000-0000-4000-8000-0000000000f1'::uuid, 1, 'ff', 'dags-folder', now(), now());
+            insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash, dag_version_id)
+            values (gen_random_uuid(), 'ff',
+                    '{"dag": {"tasks": [{"__var": {"task_id": "a"}, "__type": "operator"}, {"__var": {"task_id": "b"}, "__type": "operator"}]}}',
+                    now(), now(), 'h', '00000000-0000-4000-8000-0000000000f1'::uuid);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            values (nextval('dag_run_id_seq'), 'ff', 'r', 'manual', now(), 'running', now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, state, working_set)
+            values ('00000000-0000-4000-8000-0000000000fa'::uuid, 'a', 'ff', 'r', 1, 0,
+                    'default_pool', 1, 'default', 'running', true),
+                   ('00000000-0000-4000-8000-0000000000fb'::uuid, 'b', 'ff', 'r', 0, 0,
+                    'default_pool', 1, 'default', 'scheduled', true);
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        assert!(
+            handle_attempt_failure(
+                pool,
+                "00000000-0000-4000-8000-0000000000fa",
+                &["running"],
+                "lost",
+                None,
+                None,
+            )
+            .await
+            .expect("failure")
+        );
+        let states: Vec<(String, String)> = sqlx::query_as(
+            "select task_id, state from task_instance where working_set order by task_id",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("states");
+        assert_eq!(
+            states,
+            [
+                ("a".to_string(), "failed".to_string()),
+                ("b".to_string(), "skipped".to_string())
+            ]
+        );
     }
 
     /// The log row is the record of what was done (and the stuck counter): a state change does not
