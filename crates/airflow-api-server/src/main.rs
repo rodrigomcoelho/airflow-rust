@@ -59,7 +59,12 @@ async fn main() {
     .with_graceful_shutdown(async move {
         tokio::select! {
             biased;
-            () = shutdown_signal() => {}
+            () = shutdown_signal() => {
+                // Told now, not after the drain: an open stream can outlast the time Docker gives,
+                // and the child finishes its own requests on SIGTERM.
+                let child = watched.clone();
+                tokio::spawn(async move { child.stop().await });
+            }
             () = watched.exited() => {
                 let _ = lost.send(());
             }
