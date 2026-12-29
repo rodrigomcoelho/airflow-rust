@@ -27,7 +27,7 @@ values
    '{"name": "bob", "n": [1, 2.5, true, null], "u": "é"}'),
   ('example_bash_operator', 'scheduled__b', 'scheduled', 'failed', '2026-01-02 00:00:00+00',
    '2026-01-02 00:00:00+00', null, null, '{}'),
-  ('example_bash_operator', 'backfill__c', 'backfill_job', 'success', '2026-01-01 00:00:00+00',
+  ('example_bash_operator', 'backfill__c', 'backfill', 'success', '2026-01-01 00:00:00+00',
    '2026-01-01 00:00:00+00', null, null, null),
   ('example_bash_operator', 'manual__d', 'manual', 'queued', '2026-01-04 00:00:00+00',
    null, null, null, null);

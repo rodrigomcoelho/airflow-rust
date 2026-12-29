@@ -217,7 +217,7 @@ async fn list_runs(pool: &PgPool, parsed: &Parsed) -> Option<Outcome> {
         "select run_id, state, run_after, logical_date, start_date, end_date from dag_run \
          where dag_id = $1 \
            and ($2::text is null or state = $2) \
-           and (not $3 or run_type <> 'backfill_job') \
+           and (not $3 or run_type <> 'backfill') \
            and ($4::timestamptz is null or logical_date >= $4) \
            and ($5::timestamptz is null or logical_date <= $5) \
          order by run_after desc, logical_date limit $6",
