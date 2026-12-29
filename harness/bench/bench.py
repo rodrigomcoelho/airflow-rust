@@ -179,10 +179,13 @@ def wait_popen(proc: subprocess.Popen, log_path: Path, timeout: float) -> None:
         raise BenchError(f"compose command failed ({code}):\n{tail_file(log_path)}")
 
 
-def psql(project: str, sql: str, *, timeout: float = 60) -> str:
+def psql(project: str, sql: str, *, timeout: float = 60, user: str = "bench") -> str:
     c = container_name(project, "postgres")
     out = run_capture(
-        ["docker", "exec", c, "psql", "-U", "airflow", "-d", "airflow", "-X", "-A", "-t", "-c", sql],
+        [
+            "docker", "exec", c, "psql", "-U", user, "-d", "airflow",
+            "-v", "ON_ERROR_STOP=1", "-X", "-q", "-A", "-t", "-c", sql,
+        ],
         timeout=timeout,
     )
     return out.strip()
@@ -754,6 +757,8 @@ def run_stack(
     compose_logs = stack_dir / "stack.log"
     expected_dags = set(manifest["dag_ids"])
     expected_count = len(expected_dags)
+    import load  # imports helpers back from this module, so not at the top
+
     stack_result: dict = {"stack": stack, "project": project}
     peak_sampler: PeakSampler | None = None
 
@@ -788,6 +793,7 @@ def run_stack(
             stack_dir / "init.log",
             timeout=600,
         )
+        load.prepare_database(project)
         import_errors = int(psql(project, "select count(*) from import_error"))
         if import_errors:
             raise BenchError(f"unexpected import errors before parsing: {import_errors}")
@@ -1104,6 +1110,14 @@ def run_stack(
             "samples": queue_samples,
         }
 
+        if args.active_dags or args.backlog or args.mapped:
+            stack_result["load"] = {}
+            try:
+                load.run(stack, project, token, args, stack_result["load"])
+            except Exception as exc:  # keep what was already measured
+                print(f"ERROR in load phases: {exc}", file=sys.stderr)
+                stack_result["load"]["error"] = str(exc)
+
         peak_sampler.stop()
         stack_result["resources"]["peak_rss_mib"] = {
             k: round(v, 2) for k, v in sorted(peak_sampler.peak_rss.items())
@@ -1287,6 +1301,9 @@ def markdown_report(result: dict) -> str:
                 cells.append(str(best["queued_db"]) if best else "n/a")
             lines.append(f"| {stack} | " + " | ".join(cells) + " |")
     lines.append("")
+    import load
+
+    lines += load.markdown(result["stacks"])
     return "\n".join(lines)
 
 
@@ -1336,7 +1353,27 @@ def parse_args():
         action="store_true",
         help="keep the work directory (generated Dags and per-service logs) after the run",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--active-dags",
+        type=int,
+        default=0,
+        help="load mode: this many Dags, each one run of a 5-task chain, all started at once",
+    )
+    parser.add_argument(
+        "--backlog", type=int, default=0, help="queued runs of one Dag with max_active_runs=16"
+    )
+    parser.add_argument("--mapped", type=int, default=0, help="size of one mapped task")
+    parser.add_argument(
+        "--history",
+        type=int,
+        default=0,
+        help="finished runs per active Dag inserted before the API latency phase",
+    )
+    parser.add_argument("--load-timeout", type=float, default=1800.0)
+    args = parser.parse_args()
+    if args.history and not args.active_dags:
+        parser.error("--history needs --active-dags")
+    return args
 
 
 def image_exists() -> bool:
@@ -1455,10 +1492,17 @@ def main() -> int:
             "min_serialized_dag_update_interval": 0,
             "steady_samples": STEADY_SAMPLES,
             "queue_sample_interval": QUEUE_SAMPLE_INTERVAL,
+            "scheduler_dag_cache_size": os.environ.get("RUST_SCHEDULER_DAG_CACHE_SIZE") or "128",
         },
     }
     try:
         manifest = generate_dags(dags_template, args.dags, args.wide_tasks)
+        import load
+
+        manifest["dag_ids"] += load.generate(
+            dags_template, args.active_dags, args.backlog, args.mapped
+        )
+        manifest["dags"] = len(manifest["dag_ids"])
         result["generator"] = {k: v for k, v in manifest.items() if k != "dag_ids"}
         result["generator"]["dag_ids_count"] = len(manifest["dag_ids"])
         print(

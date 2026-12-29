@@ -28,7 +28,11 @@ for arg in "$@"; do
   esac
 done
 
-if [ "$rebuild" = "1" ] || ! docker image inspect rust-airflow:bench >/dev/null 2>&1; then
+# bench.py --build-only keeps an existing tag, so a rebuild has to drop it first.
+if [ "$rebuild" = "1" ]; then
+  docker image rm -f rust-airflow:bench >/dev/null 2>&1 || true
+fi
+if ! docker image inspect rust-airflow:bench >/dev/null 2>&1; then
   python3 harness/bench/bench.py --build-only
 fi
 if [ "$build_only" = "1" ]; then

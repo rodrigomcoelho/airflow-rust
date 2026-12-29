@@ -72,6 +72,38 @@ stacks so the comparison can still run; the default-timeout failure is reported,
    0.5s until every run/task is terminal (`--run-timeout`, default 300s). Reports success rates,
    tasks/s, drain time, peak queues and the full sample series in JSON.
 
+## Load mode
+
+Off unless one of these is given. It runs after the metrics above, on the same stack.
+
+```bash
+bash harness/bench/run.sh --dags 10 --skip-change --active-dags 100 --history 100
+bash harness/bench/run.sh --dags 10 --skip-change --active-dags 1000 --history 1000
+bash harness/bench/run.sh --dags 10 --skip-change --backlog 5000 --mapped 5000
+RUST_SCHEDULER_DAG_CACHE_SIZE=2000 bash harness/bench/run.sh --dags 10 --skip-change --active-dags 1000 --stack rust
+```
+
+The load Dags are part of the cold parse, so compare cold-parse times only between runs with the
+same flags. In every phase the runs are created while the Dags are paused, then unpaused together.
+
+- `--active-dags K`: K Dags (10 per file), each one run of a chain of 5 no-op tasks. Tasks/s, drain
+  time, and p50/p95 from the upstream `end_date` to the downstream `scheduled_dttm`.
+- `--backlog Q`: Q queued runs of a one-task Dag with `max_active_runs=16`.
+- `--mapped M`: one run with M mapped instances. `MAX_MAP_LENGTH=10000` is set on both stacks.
+- `--history R` (needs `--active-dags`): R finished runs per active Dag, cloned in SQL from a real
+  successful run, then `ANALYZE`.
+- With `--active-dags`, a 30 s idle window follows, then p50/p95 of 50 sequential calls each to the
+  Dag list, home page, grid and dashboard. The reference is called on the React UI routes and the
+  Rust stack on the routes of its own UI, so compare the response bytes too.
+
+Each phase records `pg_stat_statements` (totals, top 20 by time and by calls, in the JSON), CPU
+seconds per container (cgroup `cpu.stat`) and anonymous memory at its end. The benchmark's own
+queries run as another role and are left out. The longest transaction is sampled about twice a
+second, so it is a lower bound.
+Container CPU includes the health checks, and Postgres CPU also the benchmark's polling. `pg_stat_statements` is loaded in both Postgres for every run.
+
+Each command measures once. Repeat it and report the median and range.
+
 ## Output and cleanup
 
 Each run writes `harness/bench/results/<timestamp>-n<N>.json` (machine-readable, including queue
