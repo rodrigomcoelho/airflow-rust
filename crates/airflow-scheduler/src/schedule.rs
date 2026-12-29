@@ -886,6 +886,8 @@ impl Scheduler {
         // Set where `update_state` stamps `last_scheduling_decision` in 3.4.1: a failure after it
         // keeps the stamp there, so the run goes to the back of the batch.
         let mut examined = false;
+        // The state and message of a run this decision finishes, for the listeners.
+        let mut finished = None;
         let outcome: Result<usize, SchedulerError> = async {
             let requested_version = match &run_version {
                 super::dag_changed::RunVersion::Pinned(version) => Some(version.as_str()),
@@ -919,6 +921,7 @@ impl Scheduler {
                 .handle_run_timeout(&mut tx, dag_id, run_id, &facts, &version)
                 .await?
             {
+                finished = Some(("failed", "timed_out"));
                 return Ok(1);
             }
             // `SJR:3404-3406`: a logical date in the future stops the run before anything else.
@@ -963,21 +966,24 @@ impl Scheduler {
             }
             examined = true;
             let ready = self.get_ready(&mut tx, dag_id, run_id, &facts).await?;
-            let actions = self
+            finished = self
                 .update_run_state(&mut tx, dag_id, run_id, &ready, &facts, &version)
                 .await?;
-            if actions == 0 {
+            if finished.is_none() {
                 return self
                     .schedule_tis(&mut tx, dag_id, run_id, &version, &facts, &ready)
                     .await;
             }
-            Ok(actions)
+            Ok(1)
         }
         .await;
         match outcome {
             Ok(actions) => {
                 tx.commit().await?;
                 self.clear_backoff(&key);
+                if let Some((state, msg)) = finished {
+                    airflow_db::listeners::scheduler_dag_run(locked.get("id"), state, msg).await;
+                }
                 Ok(actions)
             }
             Err(err) => {
@@ -1681,7 +1687,7 @@ impl Scheduler {
         outcome: &ReadyOutcome,
         facts: &crate::state::DagFacts,
         version: &str,
-    ) -> Result<usize, SchedulerError> {
+    ) -> Result<Option<(&'static str, &'static str)>, SchedulerError> {
         // `update_state` stamps the decision before evaluating dependencies; the reference
         // also records which scheduler job is responsible for the run.
         sqlx::query(
@@ -1702,7 +1708,7 @@ impl Scheduler {
             outcome.runnable,
         );
         let (next, reason) = match verdict {
-            RunVerdict::Running => return Ok(0),
+            RunVerdict::Running => return Ok(None),
             RunVerdict::Success => ("success", "success"),
             RunVerdict::Failed => ("failed", "task_failure"),
             RunVerdict::Deadlocked => ("failed", "all_tasks_deadlocked"),
@@ -1745,9 +1751,9 @@ impl Scheduler {
                 )
                 .await?;
             }
-            return Ok(1);
+            return Ok(Some((next, reason)));
         }
-        Ok(0)
+        Ok(None)
     }
 
     /// `DagRun.produce_dag_callback` (`models/dagrun.py:1607-1650`): the `DagCallbackRequest`
