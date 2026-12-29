@@ -1552,7 +1552,7 @@ pub async fn delete_run(dag_id: &str, run_id: &str) -> Result<(), DeleteRunError
 
 /// Deletes the run only while it is in a state the API may delete.
 pub(crate) async fn delete_finished_run(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     dag_id: &str,
     run_id: &str,
 ) -> Result<bool, sqlx::Error> {
@@ -1562,7 +1562,7 @@ pub(crate) async fn delete_finished_run(
     )
     .bind(dag_id)
     .bind(run_id)
-    .execute(pool)
+    .execute(executor)
     .await?
     .rows_affected();
     Ok(deleted == 1)
