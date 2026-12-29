@@ -90,9 +90,14 @@ struct Mapped {
 /// Intercept a bridged UI write and answer it from the REST router. `Err(request)` means the
 /// request is not a bridged write (or not in Simple + multi_team + rust UI mode).
 pub(crate) async fn dispatch(original: Original, req: Request) -> Result<Response, Box<Request>> {
-    if !super::simple_auth::multi_team_enabled() || !super::airflow_ui::mode().is_rust() {
+    if !super::airflow_ui::mode().is_rust() {
         return Err(Box::new(req));
     }
+    let req = if super::simple_auth::multi_team_enabled() {
+        req
+    } else {
+        only_the_reference_answers(req).await?
+    };
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
     let Some(pattern) = route_pattern(&method, &path) else {
@@ -221,6 +226,99 @@ pub(crate) async fn dispatch(original: Original, req: Request) -> Result<Respons
         StatusCode::INTERNAL_SERVER_ERROR,
         "empty mapped request",
     ))
+}
+
+/// Without multi_team the server functions answer themselves. `Ok` hands back a clear or state
+/// patch they would refuse with 501, for the REST route to send to the reference; the check writes
+/// nothing, and covers every run of the request before the first one is changed.
+async fn only_the_reference_answers(req: Request) -> Result<Request, Box<Request>> {
+    let pattern = route_pattern(req.method().as_str(), req.uri().path());
+    let Some(
+        pattern @ ("/ui/api/dag_runs/clear"
+        | "/ui/api/task_instances/clear"
+        | "/ui/api/task_instances/patch"),
+    ) = pattern
+    else {
+        return Err(Box::new(req));
+    };
+    // Read up front: the request body is not `Sync`.
+    let token = crate::auth::token(&req);
+    if !::airflow_ui::data::auth::same_origin(req.headers())
+        || crate::auth::require(token).await.is_some()
+    {
+        return Err(Box::new(req));
+    }
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await else {
+        return Err(Box::new(Request::from_parts(parts, Body::empty())));
+    };
+    let needed = needs_reference(pattern, &bytes).await;
+    let req = Request::from_parts(parts, Body::from(bytes));
+    if needed { Ok(req) } else { Err(Box::new(req)) }
+}
+
+/// An unreadable request or a failed check stays native, which reports its own error.
+async fn needs_reference(pattern: &str, bytes: &[u8]) -> bool {
+    let clears: Vec<(String, Vec<u8>)> = match pattern {
+        "/ui/api/task_instances/patch" => {
+            let Ok(patch) = map_write("POST", pattern, &HashMap::new(), "", bytes).await else {
+                return false;
+            };
+            let params = super::path_params(
+                "/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}",
+                &patch.path,
+            );
+            return ::airflow_dags::patch_needs_proxy(
+                &params["dag_id"],
+                &params["dag_run_id"],
+                &patch.body,
+                false,
+            )
+            .await
+            .unwrap_or(false);
+        }
+        "/ui/api/task_instances/clear" => map_task_instance_clear(bytes)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|clear| {
+                let params =
+                    super::path_params("/api/v2/dags/{dag_id}/clearTaskInstances", &clear.path);
+                (params["dag_id"].clone(), clear.body)
+            })
+            .collect(),
+        _ => dag_run_clears(bytes),
+    };
+    for (dag_id, body) in clears {
+        if ::airflow_dags::clear_task_instances_needs_proxy(&dag_id, &body)
+            .await
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The `(dag_id, clear body)` the server function builds for each run of a Dag run clear
+/// (`airflow_api_core::ui::runs::clear_dag_runs`).
+fn dag_run_clears(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let Ok(request) = wrapped_value(bytes, "request") else {
+        return Vec::new();
+    };
+    let Some(runs) = request["dag_runs"].as_array() else {
+        return Vec::new();
+    };
+    runs.iter()
+        .filter_map(|run| {
+            let body = json!({
+                "dry_run": request["dry_run"],
+                "only_failed": request["only_failed"].as_bool().unwrap_or(false),
+                "dag_run_id": run["dag_run_id"].as_str()?,
+                "run_on_latest_version": request["run_on_latest_version"],
+            });
+            Some((run["dag_id"].as_str()?.to_string(), json_bytes(&body)))
+        })
+        .collect()
 }
 
 fn error_response(status: StatusCode, message: &str) -> Response {
@@ -1219,6 +1317,20 @@ mod tests {
         ] {
             assert!(!is_write_route(method, path), "{method} {path}");
         }
+    }
+
+    #[test]
+    fn a_dag_run_clear_is_checked_run_by_run() {
+        let clears = dag_run_clears(
+            br#"{"request":{"dag_runs":[{"dag_id":"d","dag_run_id":"r"},{"dag_id":"e","dag_run_id":"s"}],"dry_run":true}}"#,
+        );
+        assert_eq!(clears.len(), 2);
+        assert_eq!(clears[1].0, "e");
+        assert_eq!(
+            clears[1].1,
+            br#"{"dry_run":true,"only_failed":false,"dag_run_id":"s","run_on_latest_version":null}"#
+        );
+        assert!(dag_run_clears(b"{}").is_empty());
     }
 
     #[tokio::test]

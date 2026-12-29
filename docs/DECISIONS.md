@@ -2467,3 +2467,14 @@ fila (rollback para workers Python), confira `LLEN` e devolva o que restar, até
 `redis-cli -n <db> RPOPLPUSH $'<fila>\x06\x16rust-hold' <fila>`. A espera acorda para uma fila, só na prioridade
 0, e passa à fila seguinte quando expira; o resto é visto em até 1 s. O Redis precisa permitir `EVAL` e `BRPOPLPUSH`; em `maxmemory` com
 `noeviction`, a mensagem continua na fila e o slot registra o erro até haver memória.
+
+## ADR-132: Unported clear and state patch requests go to the reference
+
+Context: ADR-032 answers 501 for mapped, loop, `task_instance_ids`, `task_group_id` and
+`run_on_latest_version` clears, and the state patch did the same for `include_future`/`include_past`
+and loops, although the Python api-server is running behind the front door.
+Decision: the api-server checks, before any write, whether the native code would refuse the request
+and sends it to the reference. This covers `clearTaskInstances`, the task instance and task group
+PATCH routes, the bulk task instance PATCH (run ranges) and, from the Rust UI, the clears and the
+single patch through their REST routes. The native functions keep the 501 for callers with no
+reference. Replaces the 501 part of ADR-032 for these routes. No native port.

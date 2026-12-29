@@ -879,6 +879,28 @@ pub(crate) async fn write(
     })
 }
 
+/// Whether [`patch`] or [`patch_task_group`] would refuse this request with 501: a run range, a
+/// region coordinate or a loop. An invalid body is answered natively.
+pub async fn patch_needs_proxy(
+    dag_id: &str,
+    run_id: &str,
+    bytes: &[u8],
+    region_query: bool,
+) -> Result<bool, ApiError> {
+    let Ok(body) = parse_patch(bytes) else {
+        return Ok(false);
+    };
+    if region_query
+        || body.include_future
+        || body.include_past
+        || body.region_id.is_some()
+        || body.region_index.is_some()
+    {
+        return Ok(true);
+    }
+    crate::clear_api::run_has_loop(dag_id, run_id).await
+}
+
 /// `PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}` against the shared pool.
 #[allow(clippy::too_many_arguments)]
 pub async fn patch_task_instance(

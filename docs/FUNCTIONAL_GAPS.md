@@ -29,7 +29,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 |---|---|---|
 | EX-13 | Only HS512 `jwt_secret`: `jwt_private_key_path`, `trusted_jwks_url`, `jwt_algorithm` and `jwt_kid` are not supported (a warning names the first two at start) | missing |
 | EX-15 | The API version header is negotiated, but only some version-dependent behaviour is applied; older Task SDKs mostly get head-shape answers | wrong |
-| EX-20 | Clear answers 501 for `run_on_latest_version` / `rerun_with_latest_version` and for mapped and loop selections | missing |
+| EX-20 | Execution API clear answers 501 for `run_on_latest_version` / `rerun_with_latest_version` and for mapped and loop selections (the REST API and UI send those to the Python api-server) | missing |
 | EX-25 | `previous-successful-dagrun` ignores archived attempts, so an archived attempt gets all-null | cosmetic |
 | EX-27 | A custom `PartitionMapper` class, or a `strftime`/`strptime` directive the port lacks, records the asset event but does not queue that consumer | missing |
 | EX-28 | `deferred` without `classpath` answers 400, the reference 422 | cosmetic |

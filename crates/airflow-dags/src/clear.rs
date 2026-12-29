@@ -6,9 +6,9 @@
 //! selection) and `models/taskinstance.py:445-700` (`clear_task_instances`: archive the attempt,
 //! create its successor, requeue the run).
 //!
-//! Scope: the non-loop path the UI uses. Loop-aware selections (`task_instance_ids`,
-//! `task_group_id`, DAGs with a loop gate) answer 501 instead of guessing; they need
-//! `dynamic_region` rows that none of the corpus DAGs produce.
+//! Scope: whole-task, unmapped selections on the run's own Dag version. Mapped and loop rows,
+//! `task_instance_ids`, `task_group_id` and `run_on_latest_version` are refused with 501 here; the
+//! api-server asks [`clear_task_instances_needs_proxy`] first and sends those to the reference.
 
 use std::collections::{HashMap, HashSet};
 
@@ -1239,6 +1239,8 @@ pub use crate::clear_api::{
     clear_run_needs_proxy, parse_bulk_clear, validate_bulk_clear,
 };
 
+/// Whether [`clear`] would refuse this request (dry run included), or would have to refresh an
+/// `executor_config` it cannot read. Writes nothing.
 pub async fn clear_task_instances_needs_proxy(
     dag_id: &str,
     bytes: &[u8],
@@ -1246,8 +1248,8 @@ pub async fn clear_task_instances_needs_proxy(
     let Ok(body) = parse_clear(bytes) else {
         return Ok(false);
     };
-    if body.loop_selection.is_some() || body.dry_run {
-        return Ok(false);
+    if body.loop_selection.is_some() {
+        return Ok(true);
     }
     let mut run_version_id: Option<String> = None;
     let mut run_logical_date: Option<DateTime<Utc>> = None;
@@ -1281,7 +1283,7 @@ pub async fn clear_task_instances_needs_proxy(
     };
     let tasks = serialized_tasks(&dag_value, client_defaults.as_ref());
     if resolve_run_on_latest_version(body.run_on_latest_version, &dag_value) {
-        return Ok(false);
+        return Ok(true);
     }
     let mut markers = body.task_ids.clone();
     if let Some(markers) = markers.as_mut()
@@ -1312,6 +1314,9 @@ pub async fn clear_task_instances_needs_proxy(
         };
         let ids = candidates(&mut tx, dag_id, &body, run_logical_date, markers.as_deref()).await?;
         if unported_selection(&mut tx, &ids).await?.is_some() {
+            return Ok(true);
+        }
+        if body.dry_run {
             return Ok(false);
         }
         for id in &ids {

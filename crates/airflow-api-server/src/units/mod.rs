@@ -98,8 +98,8 @@ fn admitted<'a>(
     }
 }
 
-/// The PATCH routes that can prepare a downstream attempt: an unsupported `executor_config`
-/// encoding goes to the reference server before anything is written.
+/// The task instance and task group PATCH routes: an unsupported `executor_config` encoding, a
+/// run range or a loop goes to the reference server before anything is written.
 async fn dags_write_or_proxy(
     original: Original,
     route: &str,
@@ -110,13 +110,34 @@ async fn dags_write_or_proxy(
         Ok(admitted) => admitted,
         Err(response) => return response,
     };
-    if admitted
-        && let Some(dag_id) = params.get("dag_id")
+    if !admitted {
+        return airflow_dags::handle(route, params, req).await;
+    }
+    if let Some(dag_id) = params.get("dag_id")
         && ::airflow_dags::dag_has_unsupported_executor_config(dag_id).await
     {
         return original::proxy(State(original), req).await;
     }
-    airflow_dags::handle(route, params, req).await
+    let (Some(dag_id), Some(run_id)) = (params.get("dag_id"), params.get("dag_run_id")) else {
+        return airflow_dags::handle(route, params, req).await;
+    };
+    let region_query = req.uri().query().is_some_and(|query| {
+        form_urlencoded::parse(query.as_bytes())
+            .any(|(name, _)| name == "region_id" || name == "region_index")
+    });
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, original::MAX_PROXY_BODY).await else {
+        return json_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            r#"{"detail":"body too large"}"#.to_string(),
+        );
+    };
+    let needed = ::airflow_dags::patch_needs_proxy(dag_id, run_id, &bytes, region_query).await;
+    match checked_proxy_needed(needed).await {
+        Ok(true) => original::proxy(State(original), rebuild(&parts, bytes)).await,
+        Ok(false) => airflow_dags::handle(route, params, rebuild(&parts, bytes)).await,
+        Err(response) => response,
+    }
 }
 
 /// The parameters of `route` (`/users/{id}`, `/files/{*rest}`) in `path`, percent-decoded; one

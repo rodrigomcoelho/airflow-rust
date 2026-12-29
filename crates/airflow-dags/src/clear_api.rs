@@ -2824,6 +2824,18 @@ async fn run_has_gate_ti(
     Ok(exists)
 }
 
+/// A loop in the latest or the run's Dag, or a loop gate row in the run.
+pub(crate) async fn run_has_loop(dag_id: &str, run_id: &str) -> Result<bool, ApiError> {
+    let mut conn = pool().await?.acquire().await.map_err(internal)?;
+    Ok(dag_has_loop(&mut conn, dag_id).await.map_err(internal)?
+        || run_version_has_loop(&mut conn, dag_id, run_id)
+            .await
+            .map_err(internal)?
+        || run_has_gate_ti(&mut conn, dag_id, Some(run_id))
+            .await
+            .map_err(internal)?)
+}
+
 async fn latest_timetable_supported(
     executor: &mut sqlx::PgConnection,
     dag_id: &str,

@@ -102,7 +102,7 @@ pub use port::{
 };
 pub use task_coordinates::resolve_scope;
 pub use task_instance_history::{task_instance_tries, task_instance_try};
-pub use task_instance_patch::{patch_task_group, patch_task_instance};
+pub use task_instance_patch::{patch_needs_proxy, patch_task_group, patch_task_instance};
 pub use task_instances::{
     TaskInstanceCollection, TaskInstanceListParams, delete_task_instance_attempts,
     mapped_task_instances, parse_mapped_list_params, parse_ti_list_params,
