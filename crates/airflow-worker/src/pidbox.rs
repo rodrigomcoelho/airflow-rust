@@ -4,6 +4,7 @@
 //! replies go to `<oid>.reply.celery.pidbox`. `ping` is answered and `revoke` is applied (without
 //! `terminate`); `shutdown`/`active_queues` are not (W4 partial).
 
+use crate::broker;
 use airflow_executor::{RedisTls, keys};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -38,8 +39,9 @@ fn pidbox_topic(client: &redis::Client) -> String {
 fn listen(url: &str, node: &str, on_revoke: &dyn Fn(&str)) -> Result<(), BoxError> {
     let client = RedisTls::broker_client(url)?;
     let topic = pidbox_topic(&client);
-    let mut subscriber = client.get_connection()?;
-    let mut publisher = client.get_connection()?;
+    // The subscriber waits for messages without a read timeout: it only bounds the connect.
+    let mut subscriber = client.get_connection_with_timeout(broker::SOCKET_TIMEOUT)?;
+    let mut publisher = broker::connect(&client, broker::SOCKET_TIMEOUT)?;
     let mut pubsub = subscriber.as_pubsub();
     pubsub.psubscribe(&topic)?;
     println!("airflow-worker: pidbox listening on {topic} as {node}");
@@ -231,7 +233,7 @@ fn cleanup(
     member: &str,
     queue: &str,
 ) -> Result<(), BoxError> {
-    let mut connection = client.get_connection()?;
+    let mut connection = broker::connect(client, broker::SOCKET_TIMEOUT)?;
     let _: i64 = redis::cmd("SREM")
         .arg(binding_key)
         .arg(member)
@@ -244,7 +246,7 @@ fn cleanup(
 /// binding and list are removed on every exit path, including timeout.
 pub fn check(url: &str, node: &str, timeout: Duration) -> Result<(), BoxError> {
     let client = RedisTls::broker_client(url)?;
-    let mut connection = client.get_connection()?;
+    let mut connection = broker::connect(&client, broker::SOCKET_TIMEOUT)?;
     let topic = pidbox_topic(&client);
     let ticket = uuid::Uuid::new_v4().to_string();
     let oid = uuid::Uuid::new_v4().to_string();

@@ -268,7 +268,7 @@ pub(crate) async fn cached_dag(
     };
     let data: Option<Value> = row.try_get("data")?;
     let compressed: Option<Vec<u8>> = row.try_get("data_compressed")?;
-    let document = match data.filter(|value| !value.is_null()) {
+    let mut document = match data.filter(|value| !value.is_null()) {
         Some(document) => document,
         None => match compressed {
             Some(blob) => airflow_db::decode_compressed_payload(&blob)
@@ -276,7 +276,7 @@ pub(crate) async fn cached_dag(
             None => return Ok(None),
         },
     };
-    let Some(root) = document.get("dag").cloned() else {
+    let Some(root) = document.get_mut("dag").map(Value::take) else {
         return Ok(None);
     };
     let dag = Arc::new(PinnedDag { root });

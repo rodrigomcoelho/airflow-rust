@@ -332,11 +332,11 @@ async fn load_snapshot(pool: &PgPool, dag_id: &str, run_id: &str, task_id: &str)
 async fn load_dags(pool: &PgPool, versions: &[String]) -> Result<HashMap<Uuid, Option<Dag>>, sqlx::Error> {
     let mut dags = HashMap::new();
     if versions.is_empty() { return Ok(dags); }
-    let dag_rows = sqlx::query("select dag_version_id::text as id, data from serialized_dag where dag_version_id = any($1::uuid[])")
+    let dag_rows = sqlx::query("select dag_version_id::text as id, data, data_compressed from serialized_dag where dag_version_id = any($1::uuid[])")
         .bind(versions).fetch_all(pool).await?;
     for row in &dag_rows {
         if let Ok(id) = Uuid::parse_str(&row.try_get::<String, _>("id")?) {
-            dags.insert(id, Dag::parse(&row.try_get::<Value, _>("data")?));
+            dags.insert(id, Dag::parse(&airflow_db::serialized_row_data(row)?.unwrap_or_default()));
         }
     }
     Ok(dags)

@@ -19,7 +19,9 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 
 | ID | Missing compared with 3.4.1 | Severity |
 |---|---|---|
-| UI-01 | The image does not build the React plugin host (`crates/airflow-ui/plugin-host`), so React plugins (`react_apps`, React `ui_actions`) do not load in the Rust UI; `AIRFLOW__RUST_UI__MODE=react` serves the original UI | missing |
+| UI-01 | A React plugin is mounted in its own `MemoryRouter`: its `Link` and `useNavigate` do not move the real page, and `useParams` does not see the page's route parameters | wrong |
+| UI-02 | The plugin host ships Chakra UI 3.37.0 and React Router 7.18.5; 3.4.1 declares `~3.38.0` and `^7.18.7` | cosmetic |
+| UI-03 | No test mounts a plugin in the host: CI only imports the module in a browser | missing |
 
 ## Execution API (`crates/airflow-execution`)
 
