@@ -51,6 +51,16 @@ pub struct BundleSpec {
     /// `BaseDagBundle.supports_versioning` of the configured class.
     #[serde(default)]
     pub supports_versioning: bool,
+    /// The signed `view_url_template` and its parameters; absent when the class could not give
+    /// them, which keeps the stored ones.
+    #[serde(default)]
+    pub url_template: Option<UrlTemplate>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UrlTemplate {
+    pub signed: Option<String>,
+    pub params: serde_json::Value,
 }
 
 /// Whether the configured class is the native local folder bundle.
@@ -117,17 +127,22 @@ pub async fn sync(
     validate(specs)?;
     let mut tx = pool.begin().await?;
     for spec in specs {
+        let template = spec.url_template.as_ref();
         sqlx::query(
             r#"
             insert into dag_bundle (name, active, signed_url_template, template_params)
-            values ($1, true, null, '{}'::json)
+            values ($1, true, $2, coalesce($3, '{}')::json)
             on conflict (name) do update set
                 active = true,
-                signed_url_template = null,
-                template_params = '{}'::json
+                signed_url_template =
+                    case when $3 is null then dag_bundle.signed_url_template else $2 end,
+                template_params =
+                    case when $3 is null then dag_bundle.template_params else $3::json end
             "#,
         )
         .bind(&spec.name)
+        .bind(template.and_then(|t| t.signed.as_deref()))
+        .bind(template.map(|t| t.params.to_string()))
         .execute(&mut *tx)
         .await?;
     }

@@ -17,7 +17,7 @@ still to be ported. Missing behaviour is in [FUNCTIONAL_GAPS.md](FUNCTIONAL_GAPS
 | `executor_callback_child.py` | scheduler | one per executor callback | loading and framing around the callback |
 | `ti_mutation_child.py` | scheduler, api-server, execution server | a probe at start, even with no hook; it stays alive only if a `task_instance_mutation_hook` exists | the probe |
 | `secrets_child.py` | execution routes | only with a `[secrets] backend` | the request protocol |
-| `metadata_child.py` | api-server (`RUST_API_METADATA_CHILD`) | a snapshot at start; a child per connection test | config values, and FAB login settings read from the Flask app |
+| `metadata_child.py` | api-server (`RUST_API_METADATA_CHILD`) | a snapshot at start; a child per connection test, and per bundle view URL whose template needs more of `str.format` than plain fields | config values, FAB login settings read from the Flask app, and that URL formatting |
 | `extra_links_child.py` | api-server (`RUST_API_CHILD`) | plugin links, or a custom `xcom_backend` | the framing around `get_links` |
 | `listener_child.py` | api-server (`RUST_API_LISTENER_CHILD`) | only when a plugin registers a listener; one warm process, started at the first hook | the framing around the listeners |
 | `backfill_timetable_child.py` | api-server, execution server (`RUST_API_BACKFILL_CHILD`) | backfill, or a manual run with a `logical_date`, of a plugin timetable | nothing beyond decoding the timetable |

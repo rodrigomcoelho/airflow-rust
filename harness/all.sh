@@ -106,6 +106,11 @@ list_filters_ab() {
     sh harness/api/list-filters.sh --rust > /tmp/suite-list-filters-rust.txt &&
     diff -q /tmp/suite-list-filters-original.txt /tmp/suite-list-filters-rust.txt
 }
+dag_bundles_ab() {
+  sh harness/api/dag-bundles.sh original > /tmp/suite-dag-bundles-original.txt &&
+    sh harness/api/dag-bundles.sh --rust > /tmp/suite-dag-bundles-rust.txt &&
+    diff /tmp/suite-dag-bundles-original.txt /tmp/suite-dag-bundles-rust.txt
+}
 run_delete_ab() {
   sh harness/api/run-delete.sh original > /tmp/suite-run-delete-original.txt &&
     sh harness/api/run-delete.sh --rust > /tmp/suite-run-delete-rust.txt &&
@@ -486,6 +491,7 @@ step "api/docs-pages" bash harness/api/docs-pages.sh
 step "api/deadlines" deadlines_ab
 step "api/xcom" xcom_ab
 step "api/list-filters" list_filters_ab
+step "api/dag-bundles" dag_bundles_ab
 step "api/fab-manager" bash harness/api/fab-manager.sh
 step "api/default-connections" bash harness/api/default-connections.sh
 step "api/batch-lists" bash harness/api/batch-lists.sh

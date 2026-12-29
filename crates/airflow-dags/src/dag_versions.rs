@@ -3,8 +3,7 @@
 //!
 //! Source: `core_api/routes/public/dag_versions.py:53,144-200` (prefix, `SortParam` allow-list) and
 //! the `DagVersionCollectionResponse` datamodel; the single route is `:144-171` and answers the
-//! same `DagVersionResponse` item. `bundle_url` is null without a signed URL template, as in
-//! `dagBundles`.
+//! same `DagVersionResponse` item.
 
 use std::collections::HashSet;
 
@@ -178,6 +177,8 @@ pub async fn versions_scoped(
         dag_versions.push(from_row(row)?);
     }
 
+    crate::bundle_links::fill(pool, &mut dag_versions).await?;
+
     Ok(DagVersionCollection {
         dag_versions,
         total_entries,
@@ -204,7 +205,9 @@ pub async fn version(
     .fetch_optional(pool)
     .await?;
 
-    row.as_ref().map(from_row).transpose()
+    let mut version = row.as_ref().map(from_row).transpose()?;
+    crate::bundle_links::fill(pool, version.as_mut_slice()).await?;
+    Ok(version)
 }
 
 pub async fn dag_versions(

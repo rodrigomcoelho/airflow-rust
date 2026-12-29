@@ -1423,7 +1423,11 @@ def bundles() -> list[dict]:
     (`dag_processing/bundles/manager.py:113-128,160-249`): the configured list plus, with
     `[core] load_examples`, the core `example_dags` folder and every provider's `example_dags`.
     """
-    from airflow.dag_processing.bundles.manager import DagBundlesManager
+    from airflow.dag_processing.bundles.manager import (
+        DagBundlesManager,
+        _is_safe_bundle_url,
+        _sign_bundle_url,
+    )
 
     manager = DagBundlesManager()
     specs = []
@@ -1441,9 +1445,22 @@ def bundles() -> list[dict]:
             path = ""
             refresh_interval = None
             supports_versioning = bool(getattr(bundle_class, "supports_versioning", False))
+        # `sync_bundles_to_db` (`manager.py:367-398`); left out on failure, so the sync keeps
+        # what is stored.
+        url_template = None
+        try:
+            bundle = manager.get_bundle(name)
+            template = bundle.view_url_template()
+            params = json.loads(json.dumps(manager._extract_template_params(bundle)))
+            if template:
+                template = _sign_bundle_url(template, name) if _is_safe_bundle_url(template) else None
+            url_template = {"signed": template, "params": params}
+        except Exception:
+            print(f"bundle {name} view url: {traceback.format_exc()}", file=sys.stderr)
         specs.append(
             {
                 "name": name,
+                "url_template": url_template,
                 "classpath": f"{bundle_class.__module__}.{bundle_class.__qualname__}",
                 "kwargs": dict(config.kwargs),
                 "path": path,

@@ -20,6 +20,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
+use airflow_dags::bundle_links::BundleLinks;
 use airflow_ui_api::QueryParams;
 use airflow_ui_api::dto::bundles::{
     DagBundleCollection, DagBundleDetail, DagBundleFileCollection, DagBundleFileResponse,
@@ -153,10 +154,19 @@ pub async fn bundles(
     let names: Vec<String> = rows.iter().map(|row| row.get("name")).collect();
     let counts = import_error_counts(pool, &names).await?;
     let team_names = bundle_team_names(pool, &names).await?;
-    let bundles = rows
+    let mut bundles: Vec<DagBundleResponse> = rows
         .iter()
         .map(|row| bundle_response(row, &counts, &team_names))
         .collect();
+    let links = BundleLinks::load(pool, names.iter().map(String::as_str).collect())
+        .await
+        .map_err(ApiError::from)?;
+    for bundle in &mut bundles {
+        bundle.bundle_url = links
+            .url(Some(&bundle.name), bundle.version.as_deref())
+            .await
+            .map_err(ApiError::from)?;
+    }
     Ok(DagBundleCollection {
         dag_bundles: bundles,
         total_entries,
@@ -179,12 +189,19 @@ pub async fn bundle(
     let counts = import_error_counts(pool, &names).await?;
     let team_names = bundle_team_names(pool, &names).await?;
     let response = bundle_response(&row, &counts, &team_names);
+    let links = BundleLinks::load(pool, vec![bundle_name])
+        .await
+        .map_err(ApiError::from)?;
+    let bundle_url = links
+        .url(Some(bundle_name), response.version.as_deref())
+        .await
+        .map_err(ApiError::from)?;
     Ok(DagBundleDetail {
         name: response.name,
         active: response.active,
         version: response.version,
         last_refreshed: response.last_refreshed,
-        bundle_url: response.bundle_url,
+        bundle_url,
         team_name: response.team_name,
         import_error_count: response.import_error_count,
         dag_count,
@@ -491,9 +508,7 @@ fn bundle_response(
 ) -> DagBundleResponse {
     let name: String = row.get("name");
     DagBundleResponse {
-        // shortcut: the reference signs and renders `signed_url_template` with the bundle version;
-        // no native stack configures one, so both answer null. Upgrade when the parity stack adds
-        // a bundle with a view URL.
+        // Set by the caller from the bundle's URL template.
         bundle_url: None,
         import_error_count: counts.get(&name).copied().unwrap_or(0),
         team_name: team_names.get(&name).cloned(),
