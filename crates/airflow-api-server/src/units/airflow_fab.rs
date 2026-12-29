@@ -56,7 +56,7 @@ pub async fn handle_login(original: Original, req: Request, cli: bool) -> Respon
     };
     let client = super::fab_login::request_remote(&req);
     let is_json = super::airflow_conn::is_json_content_type(req.headers());
-    let body = match axum::body::to_bytes(req.into_body(), crate::original::MAX_PROXY_BODY).await {
+    let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
         Ok(body) => body,
         Err(_) => return json(StatusCode::BAD_REQUEST, detail("Invalid request body")),
     };
@@ -421,7 +421,7 @@ pub async fn handle_ui_token(req: Request) -> Response {
             Err(err) => return json(StatusCode::INTERNAL_SERVER_ERROR, crate::error::body(&err)),
         }
     };
-    let body = match axum::body::to_bytes(req.into_body(), crate::original::MAX_PROXY_BODY).await {
+    let body = match axum::body::to_bytes(req.into_body(), 1 << 20).await {
         Ok(body) => body,
         Err(_) => return json(StatusCode::UNPROCESSABLE_ENTITY, detail("invalid body")),
     };
