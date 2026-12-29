@@ -34,6 +34,9 @@ fn child_command(port: u16) -> (Vec<OsString>, Option<&'static str>) {
         ),
     }
 }
+/// The longest the child may stay silent, before or during an answer; an active stream is not cut.
+// shortcut: fixed, make it an option if a proxied route is legitimately quiet for longer.
+const CHILD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const FALLBACK_LOG: &str = "RUST_FALLBACK_LOG";
 /// Carries the secret of the child's eviction endpoint; never taken from a client.
 const EVICT_KEY_HEADER: &str = "x-rust-evict-key";
@@ -150,11 +153,7 @@ impl Original {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("an HTTP client");
+        let client = child_client(CHILD_IDLE_TIMEOUT);
         Original {
             base: format!("http://127.0.0.1:{port}"),
             prefix: crate::base_path::root_path()
@@ -239,11 +238,7 @@ impl Original {
         Self {
             base,
             prefix: String::new(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("an HTTP client"),
+            client: child_client(CHILD_IDLE_TIMEOUT),
             child: Arc::new(Mutex::new(None)),
             // Their own queue: what other tests write must not reach these originals.
             evictions: Box::leak(Box::default()),
@@ -251,6 +246,16 @@ impl Original {
             delivering: Arc::default(),
         }
     }
+}
+
+fn child_client(idle: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(idle)
+        .build()
+        .expect("an HTTP client")
 }
 
 /// The reference's two `GET /api/...` catch-alls (`core_api/app.py:211-224`).
@@ -407,16 +412,12 @@ pub async fn proxy(State(original): State<Original>, req: Request) -> Response {
                 }
                 response = response.header(name, value);
             }
-            match answer.bytes().await {
-                Ok(body) => response
-                    .body(Body::from(body))
-                    .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response()),
-                Err(e) => (
-                    StatusCode::BAD_GATEWAY,
-                    format!("front door: the original's answer was cut short: {e}"),
-                )
-                    .into_response(),
-            }
+            // Passed on as it arrives: an answer cut short fails the body, so the client sees an
+            // incomplete response rather than a complete one.
+            let body = axum::http::Response::<reqwest::Body>::from(answer).into_body();
+            response
+                .body(Body::new(body))
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
         }
         Err(e) => (
             StatusCode::BAD_GATEWAY,
@@ -446,6 +447,8 @@ pub async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_core::Stream;
+    use std::pin::Pin;
 
     #[tokio::test]
     async fn proxied_bodies_are_bounded() {
@@ -563,7 +566,45 @@ mod tests {
             .expect("request");
         let response = proxy(State(original), request).await;
 
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_are_streamed_and_a_silent_original_times_out() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        // Sends one chunk and never ends the first answer; never answers the second request.
+        tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.expect("accept");
+            let _ = first.read(&mut [0; 1024]).await;
+            let _ = first
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n")
+                .await;
+            let (_second, _) = listener.accept().await.expect("accept");
+            std::future::pending::<()>().await;
+        });
+
+        let mut original = Original::for_base(format!("http://127.0.0.1:{port}"));
+        original.client = child_client(Duration::from_millis(500));
+        let get = || Request::builder().body(Body::empty()).expect("request");
+
+        let streamed = proxy(State(original.clone()), get()).await;
+        assert_eq!(streamed.status(), StatusCode::OK);
+        let mut body = streamed.into_body().into_data_stream();
+        let chunk = std::future::poll_fn(|cx| Pin::new(&mut body).poll_next(cx)).await;
+        assert_eq!(&chunk.expect("a chunk").expect("data")[..], b"abc");
+        drop(body);
+
+        let silent = proxy(State(original), get()).await;
+        assert_eq!(silent.status(), StatusCode::BAD_GATEWAY);
     }
 
     #[test]
