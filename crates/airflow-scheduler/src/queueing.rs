@@ -1212,6 +1212,7 @@ mod tests {
             run_failures: Mutex::new(HashMap::new()),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
+            live_attempts: Default::default(),
             not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Metadata,
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)

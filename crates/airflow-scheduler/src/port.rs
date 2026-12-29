@@ -451,6 +451,8 @@ pub struct Scheduler {
     last_orphanage: std::sync::Mutex<Option<std::time::Instant>>,
     last_executor_events: std::sync::Mutex<Option<std::time::Instant>>,
     executor_events_down: std::sync::Mutex<Option<std::time::Instant>>,
+    /// This scheduler's attempts that were with Celery at the end of the previous pass.
+    live_attempts: std::sync::Mutex<HashSet<String>>,
     /// Due Dags whose timetable is not ported, left out of the selection until the given instant.
     not_ported: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Where the Celery result rows live; `Unsupported` for a redis:// or rpc:// backend.
@@ -1226,6 +1228,7 @@ impl Scheduler {
             last_orphanage: std::sync::Mutex::new(None),
             last_executor_events: std::sync::Mutex::new(None),
             executor_events_down: std::sync::Mutex::new(None),
+            live_attempts: Default::default(),
             not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
@@ -1309,6 +1312,7 @@ impl Scheduler {
             last_orphanage: std::sync::Mutex::new(None),
             last_executor_events: std::sync::Mutex::new(None),
             executor_events_down: std::sync::Mutex::new(None),
+            live_attempts: Default::default(),
             not_ported: Default::default(),
             result_source,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
@@ -1500,6 +1504,13 @@ impl Scheduler {
         actions += self.mark_backfills_complete().await?;
         let (queued_tis, unsent) = self.queue_scheduled().await?;
         actions += queued_tis;
+        // Looked at after queueing, so a task queued by this pass is seen when it leaves.
+        let finished_events = if self.local_executor.is_none() {
+            // Not a sum: a task repaired from its executor event has also left the live set.
+            finished_events.max(self.finished_since_last_pass().await)
+        } else {
+            finished_events
+        };
         Ok(RunActions {
             actions,
             queued_tis,
@@ -1555,6 +1566,17 @@ impl Scheduler {
         airflow_config::get("scheduler", "task_instance_heartbeat_timeout")
             .and_then(|value| value.trim().parse::<f64>().ok())
             .unwrap_or(300.0)
+    }
+
+    /// The reference's executor event count includes successes: a Celery task ends whenever its
+    /// attempt leaves the executor's states.
+    async fn finished_since_last_pass(&self) -> usize {
+        let live = crate::executor_events::live_attempts(self.pool, self.job_id).await;
+        let mut last = self
+            .live_attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        count_finished(&mut last, live)
     }
 
     /// `process_executor_events` (`SJR:1471-1860`): a terminal Celery row for a live attempt
@@ -2561,6 +2583,22 @@ impl Scheduler {
     }
 }
 
+/// Each attempt is counted once, when it drops out of the live set. The count only decides whether
+/// to sleep, so a failed read is logged and keeps the previous set for the next pass.
+fn count_finished(last: &mut HashSet<String>, live: Result<HashSet<String>, sqlx::Error>) -> usize {
+    match live {
+        Ok(live) => {
+            let finished = last.difference(&live).count();
+            *last = live;
+            finished
+        }
+        Err(err) => {
+            eprintln!("airflow-scheduler: cannot read the tasks in flight: {err}");
+            0
+        }
+    }
+}
+
 /// `[celery] operation_timeout` bounds one publish and `task_publish_max_retries` retries it
 /// (`celery_executor_utils.py:98,489-492`; `celery_executor.py:159,211-225`), so a broker hiccup
 /// does not abort the scheduler loop.
@@ -3053,6 +3091,14 @@ mod tests {
         assert!(!counter.should_stop(-1, true));
     }
 
+    #[test]
+    fn a_failed_in_flight_read_keeps_the_previous_set() {
+        let mut last = HashSet::from(["a".to_string()]);
+        assert_eq!(count_finished(&mut last, Err(sqlx::Error::PoolTimedOut)), 0);
+        assert_eq!(count_finished(&mut last, Ok(HashSet::new())), 1);
+        assert_eq!(count_finished(&mut last, Ok(HashSet::new())), 0);
+    }
+
     #[tokio::test]
     async fn only_a_pass_without_progress_sleeps() {
         let pass = |queued_tis, finished_events, handed_back| RunActions {
@@ -3201,6 +3247,7 @@ mod tests {
             last_orphanage: Mutex::new(None),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
+            live_attempts: Default::default(),
             not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Metadata,
             warned_asset_timetables: Mutex::new(HashSet::new()),
