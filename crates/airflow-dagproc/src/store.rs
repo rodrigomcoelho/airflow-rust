@@ -28,6 +28,21 @@ pub async fn mark_stale(
     .await
 }
 
+/// `clear_orphaned_import_errors` (`manager.py`): a file that is gone has no error any more.
+/// `live` holds the parse units and the definitions inside them.
+pub async fn clear_orphaned_import_errors(
+    pool: &PgPool,
+    bundle_name: &str,
+    live: &[String],
+) -> sqlx::Result<()> {
+    sqlx::query("delete from import_error where bundle_name = $1 and filename <> all($2)")
+        .bind(bundle_name)
+        .bind(live)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 type StaleDagRow = (
     String,
     Option<String>,

@@ -76,7 +76,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | DP-04 | A file parse timeout creates an import error and stales its Dags; 3.4.1 keeps them | wrong |
 | DP-05 | No `parsing_pre_import_modules` and no `file_parsing_sort_mode` | ignored |
 | DP-06 | No parse statistics table, `dag_processing.*` metrics or per-file log files | missing |
-| DP-07 | Import errors of deleted files stay until the bundle is deactivated; no import error listeners | wrong |
+| DP-07 | No import error listeners | missing |
 | DP-08 | The multi-team checks on plugin classes and timetables are not ported | missing |
 | DP-13 | `--num-runs` counts loop passes, not parses per file | wrong |
 
