@@ -4,7 +4,7 @@
 //! `Refreshed-API-Token`, the `airflow-api-version` header, retries on transport errors and 5xx
 //! (never on heartbeats) and the same error envelope returned to the task-runner.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use reqwest::Method;
@@ -164,6 +164,29 @@ fn build_http_client(timeout: f64) -> Result<Client, String> {
         .map_err(|err| format!("cannot create the Execution API client: {err}"))
 }
 
+/// One connection pool for every task of the process: building a client loads the TLS roots, and a
+/// new pool opens a new connection. With certificate files configured each task still builds its
+/// own, so a rotated file is read without a restart.
+fn http_client(timeout: f64) -> Result<Client, String> {
+    static SHARED: OnceLock<Client> = OnceLock::new();
+    if [
+        "ssl_cert",
+        "ssl_ca_file",
+        "client_ssl_cert",
+        "client_ssl_key",
+    ]
+    .iter()
+    .any(|key| config_nonempty("api", key).is_some())
+    {
+        return build_http_client(timeout);
+    }
+    if let Some(client) = SHARED.get() {
+        return Ok(client.clone());
+    }
+    let client = build_http_client(timeout)?;
+    Ok(SHARED.get_or_init(|| client).clone())
+}
+
 impl ApiClient {
     pub fn from_env(token: &str, _container_mode: bool) -> Result<Self, String> {
         let mut base = resolve_base_url();
@@ -171,7 +194,7 @@ impl ApiClient {
             base.push('/');
         }
         let timeout = number("workers", "execution_api_timeout", 5.0);
-        let http = build_http_client(timeout)?;
+        let http = http_client(timeout)?;
         let retries = airflow_config::get("workers", "execution_api_retries")
             .and_then(|value| value.trim().parse::<u32>().ok())
             .filter(|value| *value > 0)
@@ -356,11 +379,36 @@ pub(crate) fn fake_api(responses: Vec<String>) -> ApiClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{Method, execution_url_from, fake_api};
+    use super::{ApiClient, Method, execution_url_from, fake_api};
 
     const CUT: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 9\r\n\r\n{\"a\"";
     const WHOLE: &str =
         "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 9\r\n\r\n{\"a\": 10}";
+
+    #[test]
+    fn two_tasks_share_one_connection() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}/", listener.local_addr().expect("address"));
+        // One connection only: a second `accept` never happens.
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            while matches!(stream.read(&mut [0; 4096]), Ok(read) if read > 0) {
+                let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
+                if stream.write_all(reply).is_err() {
+                    break;
+                }
+            }
+        });
+        for token in ["first", "second"] {
+            let mut api = ApiClient::from_env(token, false).expect("client");
+            api.base = base.clone();
+            let reply = api
+                .request(Method::GET, &["xcoms"], &[], None, false)
+                .expect("reply");
+            assert_eq!(reply.status, 200);
+        }
+    }
 
     #[test]
     fn a_body_cut_short_is_retried() {
