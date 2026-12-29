@@ -425,22 +425,41 @@ impl Triggerer {
         // during `run_once`.
         let stop = shutdown();
         tokio::pin!(stop);
-        loop {
-            self.run_once().await?;
-            tokio::select! {
-                _ = &mut stop => break,
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        // `[database] max_db_retries` passes in a row, as `run_with_db_retries`: one dropped
+        // connection must not end the triggerer and every trigger it runs.
+        let attempts = airflow_config::get("database", "max_db_retries")
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .unwrap_or(3);
+        let mut failures = 0;
+        let outcome = loop {
+            match self.run_once().await {
+                Ok(()) => failures = 0,
+                Err(TriggererError::Database(err)) if failures + 1 < attempts => {
+                    failures += 1;
+                    eprintln!(
+                        "airflow-triggerer: database: {err}; retrying ({failures}/{attempts})"
+                    );
+                }
+                Err(err) => break Err(err),
             }
-        }
+            tokio::select! {
+                _ = &mut stop => break Ok(()),
+                _ = tokio::time::sleep(Duration::from_secs(1) * (failures + 1)) => {}
+            }
+        };
         if let Some(server) = log_server {
             server.abort();
         }
-        self.stop().await;
-        Ok(())
+        self.stop(if outcome.is_ok() { "success" } else { "failed" })
+            .await;
+        outcome
     }
 
     pub async fn run_once(&self) -> Result<(), TriggererError> {
-        self.heartbeat().await?;
+        // `perform_heartbeat`: a failed heartbeat is logged and the loop goes on.
+        if let Err(err) = self.heartbeat().await {
+            eprintln!("airflow-triggerer: heartbeat failed: {err}");
+        }
         self.check_runner().await;
         self.assign_unassigned().await?;
         clean_unused(self.pool).await?;
@@ -1147,7 +1166,7 @@ impl Triggerer {
     }
 
     /// Stop the runner gracefully (cancel, `cleanup()`, no `on_kill()`) and close the job.
-    async fn stop(&self) {
+    async fn stop(&self, job_state: &str) {
         {
             let mut state = self.state.lock().await;
             if let Some(runner) = state.runner.as_mut() {
@@ -1166,8 +1185,9 @@ impl Triggerer {
         {
             let _ = kill.send(());
         }
-        let _ = sqlx::query("update job set state = 'success', end_date = now() where id = $1")
+        let _ = sqlx::query("update job set state = $2, end_date = now() where id = $1")
             .bind(self.job_id)
+            .bind(job_state)
             .execute(self.pool)
             .await;
     }
@@ -1457,6 +1477,20 @@ fn epoch_now() -> f64 {
         .unwrap_or(0.0)
 }
 
+const STDERR_TAIL: usize = 16 * 1024;
+
+/// Keeps the last `STDERR_TAIL` bytes: the traceback that explains a death comes last.
+fn keep_tail(tail: &mut String, line: &str) {
+    tail.push_str(line);
+    if tail.len() > STDERR_TAIL {
+        let mut cut = tail.len() - STDERR_TAIL;
+        while !tail.is_char_boundary(cut) {
+            cut += 1;
+        }
+        tail.drain(..cut);
+    }
+}
+
 fn spawn_reader(
     mut child: tokio::process::Child,
     stdout: tokio::process::ChildStdout,
@@ -1478,9 +1512,7 @@ fn spawn_reader(
                         // Trigger code writes here too: stopping at a stray byte breaks its pipe.
                         let line = String::from_utf8_lossy(&bytes);
                         eprint!("{line}");
-                        if tail.len() < 16 * 1024 {
-                            tail.push_str(&line);
-                        }
+                        keep_tail(&mut tail, &line);
                     }
                 }
             }
@@ -2725,6 +2757,15 @@ async fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_stderr_tail_keeps_the_end() {
+        let mut tail = String::new();
+        super::keep_tail(&mut tail, &"é".repeat(super::STDERR_TAIL));
+        super::keep_tail(&mut tail, "last line\n");
+        assert!(tail.len() <= super::STDERR_TAIL);
+        assert!(tail.ends_with("last line\n"));
+    }
+
     use super::*;
 
     #[tokio::test]
