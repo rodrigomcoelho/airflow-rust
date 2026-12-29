@@ -1008,10 +1008,11 @@ async fn task_needs_expansion(
     .fetch_optional(pool)
     .await?
     .flatten();
-    let data: Option<serde_json::Value> = match version {
+    let row = match version {
         Some(version) => {
-            sqlx::query_scalar(
-                "select data from serialized_dag where dag_version_id = $1::uuid limit 1",
+            sqlx::query(
+                "select data, data_compressed from serialized_dag \
+                 where dag_version_id = $1::uuid limit 1",
             )
             .bind(version)
             .fetch_optional(pool)
@@ -1019,17 +1020,23 @@ async fn task_needs_expansion(
         }
         None => None,
     };
-    let data =
-        match data {
-            Some(data) => Some(data),
-            None => sqlx::query_scalar(
-                "select s.data from dag_version v join serialized_dag s on s.dag_version_id = v.id \
+    let row = match row {
+        Some(row) => Some(row),
+        None => {
+            sqlx::query(
+                "select s.data, s.data_compressed from dag_version v \
+                 join serialized_dag s on s.dag_version_id = v.id \
                  where v.dag_id = $1 order by v.version_number desc limit 1",
             )
             .bind(dag_id)
             .fetch_optional(pool)
-            .await?,
-        };
+            .await?
+        }
+    };
+    let data = match row {
+        Some(row) => airflow_db::serialized_row_data(&row)?,
+        None => None,
+    };
     let Some(data) = data else {
         return Err(ApiError::NotFound(format!(
             "The Dag with ID: `{dag_id}` was not found"
@@ -1553,16 +1560,16 @@ async fn dag_for_run_or_latest(
         .await?;
         if let Some((version_id, bundle_version)) = row {
             if let Some(version_id) = version_id.as_deref() {
-                let dag: Option<serde_json::Value> = sqlx::query_scalar(
-                    "select s.data->'dag' from dag_version v \
+                let row = sqlx::query(
+                    "select s.data->'dag' as dag, s.data_compressed from dag_version v \
                      join serialized_dag s on s.dag_version_id = v.id \
                      where v.id = $1::uuid limit 1",
                 )
                 .bind(version_id)
                 .fetch_optional(pool)
                 .await?;
-                if dag.is_some() {
-                    return Ok(dag);
+                if let Some(row) = row {
+                    return airflow_db::serialized_row_dag(&row).map(Some);
                 }
             }
             if version_id.is_none() || bundle_version.as_deref().is_none_or(str::is_empty) {

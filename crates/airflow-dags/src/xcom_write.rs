@@ -352,16 +352,21 @@ async fn dag_for_run_or_latest(
     let run_exists = run_version.is_some();
     let mut data: Option<Value> = None;
     if let Some(Some(version)) = &run_version {
-        data =
-            sqlx::query_scalar("select data from serialized_dag where dag_version_id = $1::uuid")
-                .bind(version)
-                .fetch_optional(pool)
-                .await
+        let row = sqlx::query(
+            "select data, data_compressed from serialized_dag where dag_version_id = $1::uuid",
+        )
+        .bind(version)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| ApiError::Internal(err.to_string()))?;
+        if let Some(row) = row {
+            data = airflow_db::serialized_row_data(&row)
                 .map_err(|err| ApiError::Internal(err.to_string()))?;
+        }
     }
     if data.is_none() {
-        data = sqlx::query_scalar(
-            "select s.data from dag_version v \
+        let row = sqlx::query(
+            "select s.data, s.data_compressed from dag_version v \
                join serialized_dag s on s.dag_version_id = v.id \
               where v.dag_id = $1 order by v.version_number desc limit 1",
         )
@@ -369,6 +374,10 @@ async fn dag_for_run_or_latest(
         .fetch_optional(pool)
         .await
         .map_err(|err| ApiError::Internal(err.to_string()))?;
+        if let Some(row) = row {
+            data = airflow_db::serialized_row_data(&row)
+                .map_err(|err| ApiError::Internal(err.to_string()))?;
+        }
     }
     Ok(data.map(|data| (run_exists, Some(data))))
 }

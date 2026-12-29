@@ -6,9 +6,9 @@
 //! selection) and `models/taskinstance.py:445-700` (`clear_task_instances`: archive the attempt,
 //! create its successor, requeue the run).
 //!
-//! Scope: the non-loop path the UI uses. Loop-aware selections (`task_instance_ids`,
-//! `task_group_id`, DAGs with a loop gate) answer 501 instead of guessing; they need
-//! `dynamic_region` rows that none of the corpus DAGs produce.
+//! Scope: whole-task, unmapped selections on the run's own Dag version. Mapped and loop rows,
+//! `task_instance_ids`, `task_group_id` and `run_on_latest_version` are refused with 501 here; the
+//! api-server asks [`clear_task_instances_needs_proxy`] first and sends those to the reference.
 
 use std::collections::{HashMap, HashSet};
 
@@ -876,28 +876,25 @@ async fn serialized_for(
     dag_id: &str,
     run_version: Option<&str>,
 ) -> Result<Option<(Value, Option<Value>)>, sqlx::Error> {
-    let load = |row: Option<sqlx::postgres::PgRow>| -> Option<(Value, Option<Value>)> {
-        let row = row?;
-        let dag: Option<Value> = row.try_get("dag").ok().flatten();
-        let dag = dag?;
-        let client_defaults: Option<Value> = row.try_get("client_defaults").ok().flatten();
-        Some((dag, client_defaults.filter(|value| !value.is_null())))
+    let load = |row: Option<sqlx::postgres::PgRow>| match row {
+        Some(row) => dag_and_client_defaults(&row),
+        None => Ok(None),
     };
     if let Some(version) = run_version {
         let row = sqlx::query(
-            "select data->'dag' as dag, data->'client_defaults' as client_defaults \
-             from serialized_dag s where s.dag_version_id = $1::uuid",
+            "select data->'dag' as dag, data->'client_defaults' as client_defaults, \
+             data_compressed from serialized_dag s where s.dag_version_id = $1::uuid",
         )
         .bind(version)
         .fetch_optional(pool)
         .await?;
-        if let Some(serialized) = load(row) {
+        if let Some(serialized) = load(row)? {
             return Ok(Some(serialized));
         }
     }
     let row = sqlx::query(
         r#"
-        select s.data->'dag' as dag, s.data->'client_defaults' as client_defaults
+        select s.data->'dag' as dag, s.data->'client_defaults' as client_defaults, s.data_compressed
         from dag_version v
         join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -908,7 +905,22 @@ async fn serialized_for(
     .bind(dag_id)
     .fetch_optional(pool)
     .await?;
-    Ok(load(row))
+    load(row)
+}
+
+/// `(dag, client_defaults)` of a row selected as `data->'dag' as dag,
+/// data->'client_defaults' as client_defaults, data_compressed`.
+pub(crate) fn dag_and_client_defaults(
+    row: &sqlx::postgres::PgRow,
+) -> Result<Option<(Value, Option<Value>)>, sqlx::Error> {
+    let (dag, client_defaults) = match airflow_db::serialized_row_compressed(row)? {
+        Some(mut document) => (
+            document.get_mut("dag").map(Value::take),
+            document.get_mut("client_defaults").map(Value::take),
+        ),
+        None => (row.try_get("dag")?, row.try_get("client_defaults")?),
+    };
+    Ok(dag.map(|dag| (dag, client_defaults.filter(|value| !value.is_null()))))
 }
 
 /// A finished run the shared clear engine can reprocess exactly for a backfill, preflighted
@@ -1011,7 +1023,7 @@ pub async fn prepare_backfill_reprocess(
     };
     let shared_has_created = match created.as_deref() {
         Some(version) => sqlx::query_scalar(
-            "select exists(select 1 from serialized_dag where dag_version_id = $1::uuid and data->'dag' is not null)",
+            "select exists(select 1 from serialized_dag where dag_version_id = $1::uuid and (data->'dag' is not null or data_compressed is not null))",
         )
         .bind(version)
         .fetch_one(&mut **tx)
@@ -1227,6 +1239,8 @@ pub use crate::clear_api::{
     clear_run_needs_proxy, parse_bulk_clear, validate_bulk_clear,
 };
 
+/// Whether [`clear`] would refuse this request (dry run included), or would have to refresh an
+/// `executor_config` it cannot read. Writes nothing.
 pub async fn clear_task_instances_needs_proxy(
     dag_id: &str,
     bytes: &[u8],
@@ -1234,8 +1248,8 @@ pub async fn clear_task_instances_needs_proxy(
     let Ok(body) = parse_clear(bytes) else {
         return Ok(false);
     };
-    if body.loop_selection.is_some() || body.dry_run {
-        return Ok(false);
+    if body.loop_selection.is_some() {
+        return Ok(true);
     }
     let mut run_version_id: Option<String> = None;
     let mut run_logical_date: Option<DateTime<Utc>> = None;
@@ -1269,7 +1283,7 @@ pub async fn clear_task_instances_needs_proxy(
     };
     let tasks = serialized_tasks(&dag_value, client_defaults.as_ref());
     if resolve_run_on_latest_version(body.run_on_latest_version, &dag_value) {
-        return Ok(false);
+        return Ok(true);
     }
     let mut markers = body.task_ids.clone();
     if let Some(markers) = markers.as_mut()
@@ -1300,6 +1314,9 @@ pub async fn clear_task_instances_needs_proxy(
         };
         let ids = candidates(&mut tx, dag_id, &body, run_logical_date, markers.as_deref()).await?;
         if unported_selection(&mut tx, &ids).await?.is_some() {
+            return Ok(true);
+        }
+        if body.dry_run {
             return Ok(false);
         }
         for id in &ids {

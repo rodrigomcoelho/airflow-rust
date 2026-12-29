@@ -19,7 +19,9 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 
 | ID | Missing compared with 3.4.1 | Severity |
 |---|---|---|
-| UI-01 | The image does not build the React plugin host (`crates/airflow-ui/plugin-host`), so React plugins (`react_apps`, React `ui_actions`) do not load in the Rust UI; `AIRFLOW__RUST_UI__MODE=react` serves the original UI | missing |
+| UI-01 | A React plugin is mounted in its own `MemoryRouter`: its `Link` and `useNavigate` do not move the real page, and `useParams` does not see the page's route parameters | wrong |
+| UI-02 | The plugin host ships Chakra UI 3.37.0 and React Router 7.18.5; 3.4.1 declares `~3.38.0` and `^7.18.7` | cosmetic |
+| UI-03 | No test mounts a plugin in the host: CI only imports the module in a browser | missing |
 
 ## Execution API (`crates/airflow-execution`)
 
@@ -27,7 +29,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 |---|---|---|
 | EX-13 | Only HS512 `jwt_secret`: `jwt_private_key_path`, `trusted_jwks_url`, `jwt_algorithm` and `jwt_kid` are not supported (a warning names the first two at start) | missing |
 | EX-15 | The API version header is negotiated, but only some version-dependent behaviour is applied; older Task SDKs mostly get head-shape answers | wrong |
-| EX-20 | Clear answers 501 for `run_on_latest_version` / `rerun_with_latest_version` and for mapped and loop selections | missing |
+| EX-20 | Execution API clear answers 501 for `run_on_latest_version` / `rerun_with_latest_version` and for mapped and loop selections (the REST API and UI send those to the Python api-server) | missing |
 | EX-25 | `previous-successful-dagrun` ignores archived attempts, so an archived attempt gets all-null | cosmetic |
 | EX-27 | A custom `PartitionMapper` class, or a `strftime`/`strptime` directive the port lacks, records the asset event but does not queue that consumer | missing |
 | EX-28 | `deferred` without `classpath` answers 400, the reference 422 | cosmetic |

@@ -355,9 +355,9 @@ fn is_teardown(task: Option<&Value>) -> bool {
 
 /// The latest version of the Dag, the one `get_latest_version_of_dag` answers with.
 pub(crate) async fn latest_dag(pool: &PgPool, dag_id: &str) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar(
+    let row = sqlx::query(
         r#"
-        select s.data->'dag'
+        select s.data->'dag' as dag, s.data_compressed
         from dag_version v
         join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -367,7 +367,8 @@ pub(crate) async fn latest_dag(pool: &PgPool, dag_id: &str) -> Result<Option<Val
     )
     .bind(dag_id)
     .fetch_optional(pool)
-    .await
+    .await?;
+    row.as_ref().map(airflow_db::serialized_row_dag).transpose()
 }
 
 /// `_patch_task_instance_note`: `""` drops the note, a value inserts or overwrites it in place.
@@ -876,6 +877,28 @@ pub(crate) async fn write(
         affected: response_ids,
         state: hooks,
     })
+}
+
+/// Whether [`patch`] or [`patch_task_group`] would refuse this request with 501: a run range, a
+/// region coordinate or a loop. An invalid body is answered natively.
+pub async fn patch_needs_proxy(
+    dag_id: &str,
+    run_id: &str,
+    bytes: &[u8],
+    region_query: bool,
+) -> Result<bool, ApiError> {
+    let Ok(body) = parse_patch(bytes) else {
+        return Ok(false);
+    };
+    if region_query
+        || body.include_future
+        || body.include_past
+        || body.region_id.is_some()
+        || body.region_index.is_some()
+    {
+        return Ok(true);
+    }
+    crate::clear_api::run_has_loop(dag_id, run_id).await
 }
 
 /// `PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}` against the shared pool.

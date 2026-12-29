@@ -2,7 +2,10 @@
 //! its live attempt only, a restarting attempt completes its restart from the event, and an
 //! attempt requeued between the poll and the repair is left alone.
 
+mod common;
+
 use airflow_db::scratch::ScratchDatabase;
+use airflow_scheduler::Scheduler;
 use airflow_scheduler::executor_events::{Event, apply, complete_restart, poll, should_process};
 
 const DAG: &str = "events_dag";
@@ -398,4 +401,44 @@ async fn a_row_in_a_second_database_repairs_the_metadata_attempt() {
         .await,
         0
     );
+}
+
+/// A success is an executor event too (the loop must not sleep on it), and every attempt is
+/// counted once: also the one that the event repair and the live set both see.
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server in AIRFLOW_SCHEDULER_DSN"]
+async fn a_finished_attempt_is_counted_in_one_pass_only() {
+    let scratch = scratch().await;
+    // The scheduler opens the process-wide pool from the environment.
+    unsafe {
+        std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", scratch.dsn());
+        std::env::set_var("AIRFLOW__CORE__EXECUTOR", "CeleryExecutor");
+    }
+    let pool = scratch.pool();
+    let scheduler = Scheduler::start(common::config()).await.expect("scheduler");
+    seed(pool, TI, "running", "celery-ok", None).await;
+    seed(pool, OTHER_TI, "queued", "celery-failed", None).await;
+    // The run itself is not under test: keep the pass from scheduling it.
+    sqlx::query("update dag_run set state = 'success'")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("update task_instance set queued_by_job_id = $1")
+        .bind(scheduler.job_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let pass = async || scheduler.run_once().await.expect("pass").finished_events;
+    assert_eq!(pass().await, 0, "both are still with the executor");
+
+    sqlx::query("update task_instance set state = 'success' where id = $1::uuid")
+        .bind(TI)
+        .execute(pool)
+        .await
+        .unwrap();
+    store(pool, "celery-failed", "FAILURE").await;
+    // Executor events are polled at most once per second.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(pass().await, 2);
+    assert_eq!(pass().await, 0);
 }

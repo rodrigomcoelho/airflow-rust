@@ -10,6 +10,12 @@ pub enum FavoriteError {
     NotFound,
     AlreadyFavorite,
     NotFavorite,
+    Database,
+}
+
+fn database(err: sqlx::Error) -> FavoriteError {
+    eprintln!("airflow: dag favorite: {err}");
+    FavoriteError::Database
 }
 
 /// Adds or removes the caller's favorite row; `favorite=false` is the unfavorite route.
@@ -18,7 +24,7 @@ pub async fn set_favorite(
     user_id: &str,
     favorite: bool,
 ) -> Result<(), FavoriteError> {
-    let pool = airflow_db::pool().await.ok_or(FavoriteError::NotFound)?;
+    let pool = airflow_db::pool().await.ok_or(FavoriteError::Database)?;
     set_favorite_in(pool, dag_id, user_id, favorite).await
 }
 
@@ -32,7 +38,7 @@ async fn set_favorite_in(
         .bind(dag_id)
         .fetch_one(pool)
         .await
-        .map_err(|_| FavoriteError::NotFound)?;
+        .map_err(database)?;
     if !exists {
         return Err(FavoriteError::NotFound);
     }
@@ -43,7 +49,7 @@ async fn set_favorite_in(
     .bind(user_id)
     .fetch_one(pool)
     .await
-    .map_err(|_| FavoriteError::NotFound)?;
+    .map_err(database)?;
     match (favorite, marked) {
         (true, true) => Err(FavoriteError::AlreadyFavorite),
         (false, false) => Err(FavoriteError::NotFavorite),
@@ -53,7 +59,7 @@ async fn set_favorite_in(
                 .bind(dag_id)
                 .execute(pool)
                 .await
-                .map_err(|_| FavoriteError::NotFound)?;
+                .map_err(database)?;
             Ok(())
         }
         (false, true) => {
@@ -62,7 +68,7 @@ async fn set_favorite_in(
                 .bind(user_id)
                 .execute(pool)
                 .await
-                .map_err(|_| FavoriteError::NotFound)?;
+                .map_err(database)?;
             Ok(())
         }
     }
@@ -73,6 +79,7 @@ impl FavoriteError {
         match self {
             FavoriteError::NotFound => 404,
             FavoriteError::AlreadyFavorite | FavoriteError::NotFavorite => 409,
+            FavoriteError::Database => 500,
         }
     }
 
@@ -81,6 +88,7 @@ impl FavoriteError {
             FavoriteError::NotFound => format!("Dag with id '{dag_id}' not found"),
             FavoriteError::AlreadyFavorite => "Dag is already marked as favorite".to_string(),
             FavoriteError::NotFavorite => "Dag is not marked as favorite".to_string(),
+            FavoriteError::Database => "Internal Server Error".to_string(),
         };
         format!(
             r#"{{"detail":{}}}"#,

@@ -46,6 +46,11 @@ The router is `crates/airflow-api-server/src/units/mod.rs`. A request reaches Py
   `connections/enqueue-test`), including the router catch-all;
 - a list request carries a query parameter the native answer does not apply;
 - a handler meets a shape it does not support and defers;
+- a clear (REST API and Rust UI) selects mapped or loop task instances, `task_instance_ids` or a
+  `task_group_id`, or resolves `run_on_latest_version` to true, dry run included;
+- a task instance or task group state patch asks for `include_future`/`include_past`, names a region,
+  or targets a Dag with a loop (bulk patch: `include_future`/`include_past` only). The Rust UI sends
+  these clears and single patches through the REST route;
 - a plugin registers a listener and `RUST_API_LISTENER_CHILD` is unset (bulk Dag Run and Task
   Instance writes, asset events), or an asset event names a `partition_key` while a custom
   partition mapper is registered;

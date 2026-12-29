@@ -143,7 +143,7 @@ wait_unacked_empty() {
 }
 
 # Pop a published frame off the queue and leave it in kombu's unacked hash, exactly as a worker
-# killed between BRPOP and the task start would. Prints the frame.
+# killed between pop and the task start would. Prints the frame.
 park_unacked() {
   local dag="$1" run="$2" logical="$3" frame tag payload score
   submit "$dag" "$run" "$logical"
@@ -283,9 +283,9 @@ if text:
 restored=false
 for attempt in 1 2 3; do
   # A long running task keeps the worker alive after the signal, so the idle slot is still
-  # blocked in BRPOP when the held frame is pushed: it pops the message while shutting down,
+  # blocked in pop when the held frame is pushed: it pops the message while shutting down,
   # the path that must restore instead of ack. The push is right after the signal; if the
-  # BRPOP had just timed out (1 s) the frame stays queued and the attempt repeats.
+  # pop had just timed out (1 s) the frame stays queued and the attempt repeats.
   start_worker 30 2
   submit late_ack_kill "shutdown_slow_$attempt" "2026-11-2$((attempt + 3))T00:00:00Z"
   for _ in $(seq 1 120); do

@@ -2446,6 +2446,39 @@ detectar no Rust: plugins podem vir de entry points e de providers, que só o Py
 Consequências: as diferenças da ADR-128; um filho que morre é registrado em log e o hook se perde;
 `harness/scheduler/run-listeners.sh` compara.
 
+## ADR-131: O worker tira a mensagem da fila e a registra em `unacked` num passo atômico
+
+Status: accepted (2026-12-29)
+Context: o kombu (e o worker até aqui) faz `BRPOP` e só depois grava a mensagem em `unacked`. Se a
+resposta se perde entre os dois passos (conexão derrubada ou timeout de socket), a mensagem não está
+na fila nem em `unacked`: a task se perde.
+Decision: um script Lua move a mensagem para `unacked`/`unacked_index`, no formato do kombu, e só
+então a remove da lista. Com as filas vazias, o slot espera até 1 s com
+`BRPOPLPUSH fila "fila\x06\x16rust-hold"`: a espera retira a mensagem, por isso divide o consumo com
+o `BRPOP` de workers Python na mesma fila, e o script lê as listas `rust-hold` antes das filas. Ao
+parar, o worker devolve às filas o que restar nelas. As conexões do broker passam a ter timeout de
+socket (30 s). Substitui o `BRPOP` citado no ADR-046; o resto do ADR-046 vale.
+Consequences: uma resposta perdida no script atrasa a mensagem até o `visibility_timeout` (24 h por
+padrão), e na espera ela fica em `rust-hold` até o próximo slot Rust (até 1 s); em nenhum caso se
+perde. Limite: workers Python não leem `rust-hold`, então uma mensagem deixada ali por um worker
+morto à força espera algum worker Rust daquela fila. Antes de tirar o último worker Rust de uma
+fila (rollback para workers Python), confira `LLEN` e devolva o que restar, até a resposta vir vazia
+(com `global_keyprefix`, as duas chaves levam o prefixo):
+`redis-cli -n <db> RPOPLPUSH $'<fila>\x06\x16rust-hold' <fila>`. A espera acorda para uma fila, só na prioridade
+0, e passa à fila seguinte quando expira; o resto é visto em até 1 s. O Redis precisa permitir `EVAL` e `BRPOPLPUSH`; em `maxmemory` com
+`noeviction`, a mensagem continua na fila e o slot registra o erro até haver memória.
+
+## ADR-132: Unported clear and state patch requests go to the reference
+
+Context: ADR-032 answers 501 for mapped, loop, `task_instance_ids`, `task_group_id` and
+`run_on_latest_version` clears, and the state patch did the same for `include_future`/`include_past`
+and loops, although the Python api-server is running behind the front door.
+Decision: the api-server checks, before any write, whether the native code would refuse the request
+and sends it to the reference. This covers `clearTaskInstances`, the task instance and task group
+PATCH routes, the bulk task instance PATCH (run ranges) and, from the Rust UI, the clears and the
+single patch through their REST routes. The native functions keep the 501 for callers with no
+reference. Replaces the 501 part of ADR-032 for these routes. No native port.
+
 ## ADR-133: Releases are cut from a release/X.Y.x branch, and the soak runs in CI
 
 Context: the released tree must be the tested tree (`tree(vX.Y.Z) == tree(rc)`), so `main` was
