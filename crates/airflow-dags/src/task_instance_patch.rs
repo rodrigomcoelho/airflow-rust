@@ -668,6 +668,70 @@ pub async fn patch(
     user_id: Option<&str>,
     dry_run: bool,
 ) -> Result<String, ApiError> {
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let written = write(
+        pool,
+        &mut tx,
+        dag_id,
+        run_id,
+        task_id,
+        bytes,
+        update_mask,
+        map_index,
+        region_id,
+        region_index,
+        user_id,
+    )
+    .await?;
+    if dry_run {
+        // The reference reloads the rows after the uncommitted change, so the response is the
+        // selected/affected TaskInstances with their current values (`_reload_tis_with_rendered_fields`).
+        tx.rollback().await.map_err(internal)?;
+        let collection = crate::task_instances::by_ids(pool, &written.affected)
+            .await
+            .map_err(internal)?;
+        return Ok(collection.to_json());
+    }
+    tx.commit().await.map_err(internal)?;
+    let selected = written.selected.clone();
+    written.fire().await;
+
+    let collection = crate::task_instances::by_ids(pool, &selected)
+        .await
+        .map_err(internal)?;
+    Ok(collection.to_json())
+}
+
+/// What one patch wrote; [`Written::fire`] calls its listeners once the transaction has committed.
+pub(crate) struct Written {
+    selected: Vec<String>,
+    affected: Vec<String>,
+    state: Option<&'static str>,
+}
+
+impl Written {
+    pub(crate) async fn fire(self) {
+        if let Some(state) = self.state {
+            airflow_db::listeners::task_instances(&self.affected, state).await;
+        }
+    }
+}
+
+/// The writes of [`patch`] inside the caller's transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write(
+    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    task_id: &str,
+    bytes: &[u8],
+    update_mask: Option<Vec<String>>,
+    map_index: Option<i32>,
+    region_id: Option<&str>,
+    region_index: Option<i32>,
+    user_id: Option<&str>,
+) -> Result<Written, ApiError> {
     let mut body = parse_patch(bytes)?;
     let query_region = match region_id {
         None => None,
@@ -709,6 +773,12 @@ pub async fn patch(
         )));
     }
 
+    sqlx::query("select id from dag_run where dag_id = $1 and run_id = $2 for update")
+        .bind(dag_id)
+        .bind(run_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(internal)?;
     // `_patch_ti_validate_request`'s selection: the task's rows in this run, ordered by region.
     let map_index_filter = if map_index.is_some() {
         "and region_index = $4"
@@ -727,7 +797,7 @@ pub async fn patch(
     if let Some(index) = map_index {
         query = query.bind(index);
     }
-    let rows = query.fetch_all(pool).await.map_err(internal)?;
+    let rows = query.fetch_all(&mut **tx).await.map_err(internal)?;
     let mut selected: Vec<String> = Vec::with_capacity(rows.len());
     for row in &rows {
         let region: String = row.try_get("region_id").map_err(internal)?;
@@ -749,18 +819,11 @@ pub async fn patch(
 
     let mut response_ids = selected.clone();
     let mut hooks = None;
-    let mut tx = pool.begin().await.map_err(internal)?;
-    sqlx::query("select id from dag_run where dag_id = $1 and run_id = $2 for update")
-        .bind(dag_id)
-        .bind(run_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(internal)?;
 
     // Apply "note" before "state" so listeners fired by the state change see the updated note.
     if fields.contains("note") && (mask_present || body.note.is_some()) {
         for id in &selected {
-            set_note(&mut tx, id, body.note.as_deref(), user_id)
+            set_note(tx, id, body.note.as_deref(), user_id)
                 .await
                 .map_err(internal)?;
         }
@@ -787,7 +850,7 @@ pub async fn patch(
         }
         targets.insert(task_id.to_string());
 
-        let ids = candidates(&mut tx, dag_id, run_id, &targets, task_id, map_index, state)
+        let ids = candidates(tx, dag_id, run_id, &targets, task_id, map_index, state)
             .await
             .map_err(internal)?;
         if ids.is_empty() {
@@ -796,9 +859,9 @@ pub async fn patch(
             ))));
         }
         response_ids = ids.clone();
-        set_states(&mut tx, &ids, state).await.map_err(internal)?;
+        set_states(tx, &ids, state).await.map_err(internal)?;
         clear_failed_downstream(
-            &mut tx,
+            tx,
             dag_id,
             run_id,
             &[task_id.to_string()],
@@ -809,24 +872,11 @@ pub async fn patch(
         .map_err(internal)?;
         hooks = Some(state);
     }
-    if dry_run {
-        // The reference reloads the rows after the uncommitted change, so the response is the
-        // selected/affected TaskInstances with their current values (`_reload_tis_with_rendered_fields`).
-        tx.rollback().await.map_err(internal)?;
-        let collection = crate::task_instances::by_ids(pool, &response_ids)
-            .await
-            .map_err(internal)?;
-        return Ok(collection.to_json());
-    }
-    tx.commit().await.map_err(internal)?;
-    if let Some(state) = hooks {
-        airflow_db::listeners::task_instances(&response_ids, state).await;
-    }
-
-    let collection = crate::task_instances::by_ids(pool, &selected)
-        .await
-        .map_err(internal)?;
-    Ok(collection.to_json())
+    Ok(Written {
+        selected,
+        affected: response_ids,
+        state: hooks,
+    })
 }
 
 /// `PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}` against the shared pool.
