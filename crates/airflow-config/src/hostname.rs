@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 /// `socket.gethostname()`: the kernel name, never the environment (`HOSTNAME` is only the last
 /// resort when neither the proc file nor the binary is there).
-fn hostname_short() -> String {
+pub fn gethostname() -> String {
     for path in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
         if let Ok(text) = std::fs::read_to_string(path) {
             let trimmed = text.trim();
@@ -75,7 +75,7 @@ fn canonical_name(name: &str) -> Option<String> {
 fn fqdn_of(name: &str) -> String {
     let mut name = name.trim().to_string();
     if name.is_empty() || name == "0.0.0.0" {
-        name = hostname_short();
+        name = gethostname();
     }
     canonical_name(&name).unwrap_or(name)
 }
@@ -118,7 +118,7 @@ fn host_ip_address() -> Option<Ipv4Addr> {
 pub fn get_hostname() -> Result<String, String> {
     match crate::get("core", "hostname_callable").as_deref() {
         None | Some("") | Some("airflow.utils.net.getfqdn") => Ok(fqdn().to_string()),
-        Some("socket.gethostname") => Ok(hostname_short()),
+        Some("socket.gethostname") => Ok(gethostname()),
         Some("airflow.utils.net.get_host_ip_address") => {
             host_ip_address().map(|ip| ip.to_string()).ok_or_else(|| {
                 format!(
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn the_hostname_is_read_from_the_machine() {
-        let name = hostname_short();
+        let name = gethostname();
         assert!(!name.is_empty());
         assert!(!fqdn().is_empty());
     }
@@ -284,6 +284,6 @@ show(socket.gethostname)"#;
             reference[2],
             host_ip_address().map_or("None".to_string(), |ip| ip.to_string())
         );
-        assert_eq!(reference[3], hostname_short());
+        assert_eq!(reference[3], gethostname());
     }
 }
