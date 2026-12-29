@@ -1,13 +1,17 @@
-//! Glue for the `SimpleAuthManager` login routes (`auth/managers/simple/routes/login.py`).
+//! Glue for the `SimpleAuthManager` sub-application: the login routes
+//! (`auth/managers/simple/routes/login.py`), the login page and its static files
+//! (`simple_auth_manager.py`, `get_fastapi_app`).
 //!
 //! A body the reference rejects goes to the original, which answers it with pydantic's own text.
+//! The original also keeps what is not answered here: other methods, other paths under `/auth/`,
+//! other files under `/auth/static/`, `Range` requests, `DEV_MODE` and `core.multi_team`.
 
 use std::collections::{HashMap, HashSet};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
@@ -15,6 +19,7 @@ use airflow_auth::Claims;
 use airflow_auth::simple::{self, User};
 
 use super::airflow_fab::{detail, expiration, json, now, query_value, request_host, safe_next};
+use super::fab_login::{accepts_gzip, gzip_bytes, http_date, parse_http_date};
 use crate::base_path::root_path;
 use crate::original::{self, Original};
 
@@ -26,6 +31,124 @@ pub fn login_url(root: &str) -> String {
         "login"
     };
     format!("{root}auth/{page}")
+}
+
+/// `ui/dist` of the 3.4.1 image, unchanged.
+const PAGE: &str = include_str!("../../assets/simple-auth/index.html");
+
+/// `(path, bytes, content type, ETag)` as `StaticFiles` answers them in the 3.4.1 image.
+type Asset = (&'static str, &'static [u8], &'static str, &'static str);
+const ASSETS: [Asset; 3] = [
+    (
+        "assets/index-Cuh_ZP3x.js",
+        include_bytes!("../../assets/simple-auth/index-Cuh_ZP3x.js"),
+        "text/javascript; charset=utf-8",
+        "\"1fdca36ec3ba25c5c311d1b8ed567004\"",
+    ),
+    (
+        "pin_32.png",
+        include_bytes!("../../assets/simple-auth/pin_32.png"),
+        "image/png",
+        "\"f3d55549ab2299062bfc3325776ce0b5\"",
+    ),
+    (
+        "pin_100.png",
+        include_bytes!("../../assets/simple-auth/pin_100.png"),
+        "image/png",
+        "\"0476e0a7711d31fc80f06f5d821496c3\"",
+    ),
+];
+/// Modification time of those files in the image.
+const MTIME: i64 = 1_796_989_682;
+/// `GZipMiddleware`'s `minimum_size`; images are never compressed.
+const GZIP_MINIMUM: usize = 1024;
+
+/// Jinja's rendering of `index.html`: one variable, and the last newline dropped. `None` when the
+/// root needs Jinja's escaping.
+fn render_page(root: &str) -> Option<String> {
+    (!root.contains(['&', '<', '>', '"', '\''])).then(|| {
+        PAGE.trim_end_matches('\n')
+            .replace("{{ backend_server_base_url }}", root)
+    })
+}
+
+fn dev_mode() -> bool {
+    std::env::var("DEV_MODE").is_ok_and(|value| value == "true")
+}
+
+/// `GET /auth/`, `/auth/login` and `/auth/login/`: the sub-application's catch-all page.
+pub async fn handle_page(original: Original, req: Request) -> Response {
+    match render_page(&root_path()) {
+        Some(page) if req.method() == Method::GET && !dev_mode() => {
+            ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
+        }
+        _ => original::proxy(State(original), req).await,
+    }
+}
+
+/// `GET` and `HEAD /auth/static/{path}` for the files the page loads.
+pub async fn handle_static(original: Original, req: Request) -> Response {
+    let path = req.uri().path().strip_prefix("/auth/static/");
+    match path.and_then(|path| ASSETS.iter().find(|asset| asset.0 == path)) {
+        Some(asset)
+            if matches!(*req.method(), Method::GET | Method::HEAD)
+                && !req.headers().contains_key(header::RANGE)
+                && !dev_mode() =>
+        {
+            static_file(asset, req.method(), req.headers())
+        }
+        _ => original::proxy(State(original), req).await,
+    }
+}
+
+/// `StaticFiles.is_not_modified`: `If-None-Match` alone decides when it is sent.
+fn not_modified(etag: &str, headers: &HeaderMap) -> bool {
+    let value = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    if let Some(tags) = value(header::IF_NONE_MATCH) {
+        return tags
+            .split(',')
+            .any(|tag| tag.trim_matches([' ', 'W', '/']) == etag);
+    }
+    value(header::IF_MODIFIED_SINCE)
+        .and_then(parse_http_date)
+        .is_some_and(|since| since >= MTIME)
+}
+
+fn static_file(asset: &Asset, method: &Method, headers: &HeaderMap) -> Response {
+    let &(_, bytes, content_type, etag) = asset;
+    if not_modified(etag, headers) {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    let head = method == Method::HEAD;
+    let compressible = !head && bytes.len() >= GZIP_MINIMUM && !content_type.starts_with("image/");
+    let gzipped = (compressible && accepts_gzip(headers))
+        .then(|| gzip_bytes(bytes))
+        .flatten();
+    let mut response = Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::LAST_MODIFIED, http_date(MTIME))
+        .header(header::ETAG, etag);
+    if compressible {
+        response = response.header(header::VARY, "Accept-Encoding");
+    }
+    if gzipped.is_some() {
+        response = response.header(header::CONTENT_ENCODING, "gzip");
+    }
+    let length = gzipped.as_ref().map_or(bytes.len(), Vec::len);
+    let body = match gzipped {
+        _ if head => Body::empty(),
+        Some(compressed) => Body::from(compressed),
+        None => Body::from(bytes),
+    };
+    response
+        .header(header::CONTENT_LENGTH, length)
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// `parse_login_body` and `LoginBody`: JSON with exactly two strings, or a form with both fields.
@@ -369,6 +492,51 @@ mod tests {
             headers.insert(header::CONTENT_TYPE, value.parse().expect("header"));
         }
         credentials(&headers, body.as_bytes(), cli)
+    }
+
+    #[test]
+    fn the_login_page_renders_like_jinja() {
+        let page = render_page("/sub/").expect("plain root");
+        assert!(page.contains(r#"<base href="/sub/" />"#));
+        assert!(page.ends_with("</html>"));
+        // The reference's `content-length` under the default root.
+        assert_eq!(render_page("/").expect("plain root").len(), 488);
+        assert_eq!(render_page("/a'b/"), None);
+    }
+
+    #[test]
+    fn static_files_answer_like_starlette() {
+        let get = |asset: &Asset, sent: Option<(header::HeaderName, &str)>, method: Method| {
+            let mut headers = HeaderMap::new();
+            if let Some((name, value)) = sent {
+                headers.insert(name, value.parse().expect("header"));
+            }
+            static_file(asset, &method, &headers)
+        };
+        let (script, pin) = (&ASSETS[0], &ASSETS[1]);
+        let gzip = Some((header::ACCEPT_ENCODING, "gzip"));
+        let response = get(script, gzip.clone(), Method::GET);
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+        let response = get(script, gzip.clone(), Method::HEAD);
+        assert!(!response.headers().contains_key(header::VARY));
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "745914");
+        let response = get(pin, gzip, Method::GET);
+        assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+        assert_eq!(
+            response.headers()[header::LAST_MODIFIED],
+            "Fri, 11 Dec 2026 11:48:02 GMT"
+        );
+        let (tags, since) = (format!("\"x\", W/{}", pin.3), http_date(MTIME));
+        for sent in [
+            (header::IF_NONE_MATCH, tags.as_str()),
+            (header::IF_MODIFIED_SINCE, since.as_str()),
+        ] {
+            let response = get(pin, Some(sent), Method::GET);
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        }
+        let stale = Some((header::IF_NONE_MATCH, "\"x\""));
+        assert_eq!(get(pin, stale, Method::GET).status(), StatusCode::OK);
     }
 
     #[test]

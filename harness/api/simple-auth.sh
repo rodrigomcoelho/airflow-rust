@@ -61,6 +61,48 @@ print(re.sub(r"expires=[^;]*;", "expires=*;", re.sub(r"ey[\w-]+\.[\w-]+\.[\w-]+"
 PY
 }
 
+# The login page and its files: status, headers and a digest of the decoded body. A compressed
+# answer's length is not compared: the reference streams it in chunks.
+page() {
+  local label="$1"
+  shift
+  echo "### page $label"
+  : > "$TMP/body"
+  curl -sS --compressed -D "$TMP/headers" -o "$TMP/body" -w '%{http_code}\n' "$@"
+  python3 - "$TMP/headers" "$TMP/body" <<'PY'
+import hashlib, sys
+keep = ("content-type", "content-length", "content-encoding", "accept-ranges", "etag",
+        "last-modified", "vary", "allow", "cache-control")
+pairs = (line.split(":", 1) for line in open(sys.argv[1]) if ":" in line)
+headers = {name.lower(): value.strip() for name, value in pairs}
+if "content-encoding" in headers:
+    headers.pop("content-length", None)
+for name in keep:
+    if name in headers:
+        print(f"{name}: {headers[name]}")
+print(hashlib.md5(open(sys.argv[2], "rb").read()).hexdigest())
+PY
+}
+
+pages() {
+  local base="$1" path file
+  for path in /auth/ /auth/login /auth/login/ "/auth/login?next=/dags" /auth/nowhere \
+    /auth/static/nope; do
+    page "GET $path" "$base$path"
+  done
+  page "POST /auth/login" -X POST "$base/auth/login"
+  for file in assets/index-Cuh_ZP3x.js pin_32.png pin_100.png; do
+    path="$base/auth/static/$file"
+    page "GET $file" "$path"
+    page "GET gzip $file" -H 'Accept-Encoding: gzip' "$path"
+    page "HEAD $file" -I "$path"
+    page "not modified since $file" -H 'If-Modified-Since: Fri, 11 Dec 2026 11:48:02 GMT' "$path"
+    page "stale tag $file" -H 'If-None-Match: "x"' "$path"
+  done
+  page "tag" -H 'If-None-Match: "f3d55549ab2299062bfc3325776ce0b5"' "$base/auth/static/pin_32.png"
+  page "range" -H 'Range: bytes=0-9' "$base/auth/static/pin_32.png"
+}
+
 login() {
   curl -sS -H "$JSON" -d "{\"username\":\"$2\",\"password\":\"$3\"}" "$1/auth/token" |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])'
@@ -82,6 +124,7 @@ answer() {
 probe() {
   local base="$1" other="$2" user token body hostport
   hostport="${base#http://}"
+  pages "$base"
   for body in '{"username":"viewer_a","password":"vpw"}' '{"username":"viewer_a","password":"x"}' \
     '{"username":"nobody","password":"x"}' '{"username":"","password":"x"}' '{"username":"a"}' \
     '{"username":"a","password":"b","c":1}' '{"username":1,"password":"b"}' '[]' '{x'; do
