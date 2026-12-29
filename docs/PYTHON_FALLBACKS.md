@@ -76,7 +76,7 @@ and what a listener changes on the run is a second transaction.
 
 ## CLI
 
-The native `airflow` handles `version`, `config list`/`get-value`, `dags list`/`details`/`list-runs`/`list-jobs`/`list-import-errors`/`state`/`next-execution`, `pools`,
+The native `airflow` handles `version`, `config list`/`get-value`, `dags list`/`details`/`list-runs`/`list-jobs`/`list-import-errors`/`state`/`next-execution`/`pause`/`unpause`/`trigger`, `pools`,
 `variables`, `connections`, `jobs check`, `users create`/`list`/`delete`, `db migrate`/`check`/
 `check-migrations`/`reset`/`shell`, `scheduler`, `triggerer`, `dag-processor` and `celery worker`,
 not in every shape. Anything else runs `python3.13 -m airflow` in the image (`AIRFLOW_PYTHON`

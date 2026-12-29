@@ -46,7 +46,7 @@ per operation and command and records which ones still reach Python
 
 - **HTTP:** 35 of 190 operations. 33 are `/ui` data routes used by the React UI (the probe runs in
   React mode). The other two are `/security/users/list/` and `/pluginsv2`.
-- **CLI:** 94 of 132 commands, as called with minimal arguments. Some of them are native with their
+- **CLI:** 92 of 132 commands, as called with minimal arguments. Some of them are native with their
   usual flags (see [CLI](#cli)).
 
 The probe does not see proxies that depend on data, flags or configuration (for example multi-team
@@ -334,7 +334,7 @@ docker compose exec airflow-apiserver airflow dags list
 docker compose run --rm airflow-cli airflow dags list
 ```
 
-On `main`, `version`, `config list`/`get-value`, `dags list`/`details`/`list-runs`/`list-jobs`/`list-import-errors`/`state`/`next-execution`, `pools`, `variables`, `connections`,
+On `main`, `version`, `config list`/`get-value`, `dags list`/`details`/`list-runs`/`list-jobs`/`list-import-errors`/`state`/`next-execution`/`pause`/`unpause`/`trigger`, `pools`, `variables`, `connections`,
 `jobs check`, `users create`/`list`/`delete`, `db migrate`/`check`/`check-migrations`/`reset`/
 `shell`, `scheduler`, `triggerer`, `dag-processor` and `celery worker` are native, but not in every
 shape (`celery worker` accepts only `-q` and `-n`). Anything else runs `python -m airflow` in the

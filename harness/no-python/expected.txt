@@ -20,14 +20,12 @@ cli connections import
 cli connections test
 cli dags clear
 cli dags delete
-cli dags pause
 cli dags report
 cli dags reserialize
 cli dags show
 cli dags show-dependencies
 cli dags test
 cli dags trigger
-cli dags unpause
 cli db clean
 cli db downgrade
 cli db drop-archived

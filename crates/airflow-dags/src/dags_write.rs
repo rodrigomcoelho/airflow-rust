@@ -980,6 +980,8 @@ fn unique_violation(err: &sqlx::Error) -> Option<ApiError> {
 pub enum TriggeredBy {
     RestApi,
     Ui,
+    /// `airflow dags trigger`; the user id passed along is the OS user name itself.
+    Cli,
 }
 
 /// The `DagRunType` value a created run carries; the run id prefix and the
@@ -1017,6 +1019,7 @@ impl TriggeredBy {
         match self {
             TriggeredBy::RestApi => "REST_API",
             TriggeredBy::Ui => "UI",
+            TriggeredBy::Cli => "CLI",
         }
     }
 }
@@ -1193,6 +1196,7 @@ pub async fn create_run(
     let carrier = json!({ "traceparent": format!("00-{trace_id}-{span_id}-01") });
 
     let triggering_user_name = match user_id {
+        Some(user) if matches!(triggered_by, TriggeredBy::Cli) => Some(user.to_string()),
         Some(user) => display_name(pool, user).await.map_err(internal)?,
         None => None,
     };
