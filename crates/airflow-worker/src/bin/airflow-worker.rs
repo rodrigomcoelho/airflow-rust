@@ -21,20 +21,33 @@ fn redact(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };
-    let (authority, tail) = match rest.split_once('/') {
-        Some((authority, tail)) => (authority, Some(tail)),
-        None => (rest, None),
+    // The last `@` ends the credentials: a password may itself hold `@`, `/` or `?`.
+    let (userinfo, rest) = match rest.rsplit_once('@') {
+        Some((userinfo, rest)) => (Some(userinfo), rest),
+        None => (None, rest),
     };
-    let Some((userinfo, host)) = authority.rsplit_once('@') else {
-        return url.to_string();
+    let rest = match rest.split_once('?') {
+        Some((base, query)) => {
+            let query: Vec<String> = query
+                .split('&')
+                .map(|pair| match pair.split_once('=') {
+                    Some((key, _)) if key.to_ascii_lowercase().contains("password") => {
+                        format!("{key}=***")
+                    }
+                    _ => pair.to_string(),
+                })
+                .collect();
+            format!("{base}?{}", query.join("&"))
+        }
+        None => rest.to_string(),
     };
-    let user = userinfo.split_once(':').map_or("", |(user, _)| user);
-    let mut redacted = format!("{scheme}://{user}:***@{host}");
-    if let Some(tail) = tail {
-        redacted.push('/');
-        redacted.push_str(tail);
+    match userinfo {
+        Some(userinfo) => {
+            let user = userinfo.split_once(':').map_or("", |(user, _)| user);
+            format!("{scheme}://{user}:***@{rest}")
+        }
+        None => format!("{scheme}://{rest}"),
     }
-    redacted
 }
 
 /// Where the broker URL came from, for an error a user must act on: the service override, the
@@ -706,6 +719,14 @@ mod tests {
             "redis://localhost:6379/0"
         );
         assert_eq!(redact("unix:///tmp/redis.sock"), "unix:///tmp/redis.sock");
+        assert_eq!(
+            redact("redis://:ab/cd@host:6379/0"),
+            "redis://:***@host:6379/0"
+        );
+        assert_eq!(
+            redact("redis://host/0?password=secret&db=1"),
+            "redis://host/0?password=***&db=1"
+        );
     }
 
     /// A broker that is down is a logged error, not a panic that kills the slot thread.
