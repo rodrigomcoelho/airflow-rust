@@ -270,6 +270,16 @@ fn consume(
     }
 }
 
+/// `RUST_WORKER_CONCURRENCY` (also set by `celery worker -c`), else `[celery] worker_concurrency`,
+/// else Celery's Airflow default of 16. A value that is not a positive number is skipped.
+fn resolve_concurrency(override_var: Option<&str>, configured: Option<&str>) -> usize {
+    [override_var, configured]
+        .into_iter()
+        .flatten()
+        .find_map(|value| value.trim().parse().ok().filter(|value| *value > 0))
+        .unwrap_or(16)
+}
+
 /// Kombu's Redis transport serves queues round-robin: the queue just popped goes to the end of
 /// this slot's order, so a busy first queue cannot starve the others.
 fn rotate_to_end(order: &mut Vec<String>, popped: &str) {
@@ -527,11 +537,10 @@ fn main() {
         queues.as_deref(),
         configured_default.as_deref(),
     );
-    let concurrency: usize = std::env::var("RUST_WORKER_CONCURRENCY")
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(16);
+    let concurrency = resolve_concurrency(
+        std::env::var("RUST_WORKER_CONCURRENCY").ok().as_deref(),
+        airflow_config::get("celery", "worker_concurrency").as_deref(),
+    );
     let signal_pipe = match airflow_worker::sys::install_shutdown_signal_pipe() {
         Ok(pipe) => Some(pipe),
         Err(err) => {
@@ -656,6 +665,13 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concurrency_reads_the_override_then_the_configuration() {
+        assert_eq!(super::resolve_concurrency(Some("4"), Some("8")), 4);
+        assert_eq!(super::resolve_concurrency(None, Some("8")), 8);
+        assert_eq!(super::resolve_concurrency(Some("0"), Some("x")), 16);
+    }
+
     use super::{connection, redact, rotate_to_end, settle};
 
     #[test]
