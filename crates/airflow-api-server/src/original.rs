@@ -170,6 +170,8 @@ impl Original {
             .args(command)
             .args(std::env::args_os().skip(1))
             .env("PORT", port.to_string())
+            // Only the front door talks to the child: `api-server --host` defaults to `[api] host`.
+            .env("AIRFLOW__API__HOST", "127.0.0.1")
             .env_remove(FALLBACK_LOG)
             .env("PYTHONPATH", python_path())
             .env("RUST_ORIGINAL_EVICT_KEY", &evict_key)
