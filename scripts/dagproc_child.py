@@ -35,6 +35,7 @@ import datetime
 import enum
 import errno
 import functools
+import gc
 import inspect
 import json
 import math
@@ -1666,6 +1667,15 @@ def fork_next_runs(manifest: str, out_dir: str, timeout: float | None = None) ->
     return 0
 
 
+def _pre_import(file: str) -> None:
+    """Import a file's `airflow.*` modules in the parent, so every fork inherits them."""
+    import logging
+
+    from airflow.dag_processing.processor import _pre_import_airflow_modules
+
+    _pre_import_airflow_modules(file, logging.getLogger(__name__))
+
+
 def fork_batch(
     manifest: str, out_dir: str, timeout: float | None = None, serializer: str | None = None
 ) -> int:
@@ -1680,6 +1690,7 @@ def fork_batch(
     os.makedirs(out_dir, exist_ok=True)
     failures = 0
     for index, entry in enumerate(entries):
+        _pre_import(entry.get("file", ""))
         pid = os.fork()
         if pid == 0:
             _child_lifeline(parent)
@@ -1717,6 +1728,7 @@ def fork_parse_one_raw(entry: dict, timeout: float | None = None) -> str:
     bundle_name = entry.get("bundle_name", "")
     serializer = entry.get("serializer") or os.environ.get("RUST_DAGPROC_SERIALIZER", "python")
     parent = os.getpid()
+    _pre_import(file)
     read_fd, write_fd = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -1907,6 +1919,8 @@ def run_pool() -> int:
     signal.signal(signal.SIGTERM, _terminate)
     signal.signal(signal.SIGINT, _terminate)
     _preload_pool()
+    # `DagFileProcessorManager` does the same: a child's collector must not dirty inherited pages.
+    gc.freeze()
     # One ready line tells the Rust manager this worker can parse. A worker that ends before
     # it (broken environment, no memory) could not start at all: that is not a file failure.
     protocol.write(json.dumps({"ok": True, "ready": True}) + "\n")
