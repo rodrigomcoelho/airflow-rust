@@ -1,4 +1,4 @@
-# Native scheduler: functional inventory (SC1, 2026-12-22)
+# Native scheduler: functional inventory
 
 Primary source: Apache Airflow 3.4.1 (`models/dagrun.py`, `jobs/scheduler_job_runner.py`,
 `ti_deps/deps/`). The Rust scheduler lives in `crates/airflow-scheduler` (`port.rs` = loop and
@@ -26,7 +26,7 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 | TIs marked `removed` when the task leaves the Dag | `DR:1506-1530` | ported (SC1) | no own gate |
 | `PrevDagrunDep` (depends_on_past / wait_for_downstream) in <=1 query per run | `prev_dagrun_dep.py` | ported (SC1) | `core-state.sh` (3 runs), unit |
 | setup constraint + teardown scope | `trigger_rule_dep.py:700-780` | ported (SC1) | `state.rs` unit (setup); teardown scope in `core-state.sh` |
-| `NotPreviouslySkippedDep` (`skipmixin_key` XComs, <=1 query per run) | `not_previously_skipped_dep.py` | ported for unmapped parents (SC1); mapped parents are SC2 | `state.rs` unit |
+| `NotPreviouslySkippedDep` (`skipmixin_key` XComs, <=1 query per run) | `not_previously_skipped_dep.py` | ported (SC1; mapped parents and mapped groups, per map index, SC2) | `state.rs` unit |
 | `ReadyToRescheduleDep` | `ready_to_reschedule.py` | ported | `harness/scheduler/reschedule.sh` |
 | `retry_at` persisted | `DR:1782-1791` | ported | canary |
 | `schedule_tis`: write by id with a state CAS (one query per TI, no chunk) | `DR:2687-2800` | ported (SC1) | DB test (`AIRFLOW_SCHEDULER_DSN`) |
@@ -36,11 +36,11 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 | `_are_premature_tis` | `DR:1867-1884` | ported on the common path: retry, reschedule and live states count as runnable | `core-state.sh` |
 | `expansion` of mapped tasks / regions / loops | `DR:1755-1850` | partial (SC2, ADR-127): a `-1` placeholder expands when ready (zero length → skipped, N → promoted + created above the current max, extras removed, archived attempts deleted, region-scoped); the length is `xcom_v2.mapped_length` (mapped producer = its XCom row count, map/zip/concat combined); unknown length → `upstream_failed` + log; loops keep their placeholder with a warning (SC5) | `harness/scheduler/mapped.sh` (success, failing instance, zero length, runtime expansions) |
 | `_revise_map_indexes_if_mapped` | `DR:2575-2680` | ported (SC2): once per `(task_id, region_id)` in a pass, an already expanded length is re-read; indexes past it become `removed` (never restored here: that is the integrity check) and a removed instance is not scheduled in the same pass; missing indexes are created with `get_last_try_numbers` try numbers and `max_tries = task.retries + try_number` from the serialized task definition. Region-dependent length (a mapped producer that is itself in a mapped region) is NOT revised: the port resolves one length per task per pass (`MappedPass::ti_count(task_id)`), so a task whose producer runs in a mapped region keeps its previous length and is left untouched here; concrete effect: a stale mapped index can remain active/schedulable until a later reconcile. Known limit, out of scope for this PR. | DB test (`AIRFLOW_SCHEDULER_DSN`) |
-| per-index dependencies inside a mapped task group (`b[1]` depends only on `a[1]`) | `TI` `_get_relevant_map_indexes`, `taskinstance.py:3558-3651` | missing: the upstream aggregation is per task, so one failed `a[0]` fails every `b`; a mapped producer that shares the group is left unresolved (`upstream_failed` + log) | ADR-127 |
+| per-index dependencies inside a mapped task group (`b[1]` depends only on `a[1]`) | `TI` `_get_relevant_map_indexes`, `taskinstance.py:3558-3651` | ported (SC2): each instance counts only its relevant upstream map indexes (`mapped.rs::upstream_relevant_indexes`) | `mapped.rs` unit |
 | Dag and task callbacks | `DR:1607-1650`, `SJR:4120-4170` | ported | `harness/scheduler/callbacks.sh`, `task-callbacks.sh` |
 | orphan adoption/reset, stuck queued, trigger timeout, HITL sweep, draining | `SJR:3465-3990` | ported | `drain.sh`, `heartbeat.sh`, `reschedule.sh` |
 | pool + `core.parallelism` + `max_active_tasks` + advisory lock 2 | `SJR:690-1233` | ported (SC3: `sum(pool_slots)` occupancy, `include_deferred`, unlimited pools, starvation loop, `max_active_tasks` per run, `max_active_tis_per_dag`/`max_active_tis_per_dagrun` from the run Dag version, paused Dag and non-running run filters, `SKIP LOCKED`, one batch update; `core.parallelism` counts the slots of this scheduler job (`queued_by_job_id`): after a restart the instances of the old job count for it until the orphan adoption hands them over, like 3.4.1 whose new executor also starts empty) | `harness/scheduler/run.sh`, `harness/scheduler/task-limits.sh` |
-| `_verify_integrity_if_dag_changed` (move unfinished TIs to the latest version, restore a `removed` TI whose task came back) | `SJR` after `DR:791` | ported for plain tasks: the run's unfinished instances move to the new version, new tasks get instances and a `removed` instance is restored; the mapped-instance revision waits for SC2 (#277) | DB test (`AIRFLOW_SCHEDULER_DSN`), `scheduler/dag-changed` |
+| `_verify_integrity_if_dag_changed` (move unfinished TIs to the latest version, restore a `removed` TI whose task came back) | `SJR` after `DR:791` | ported for plain tasks: the run's unfinished instances move to the new version, new tasks get instances and a `removed` instance is restored; mapped instances are revised by the row above | DB test (`AIRFLOW_SCHEDULER_DSN`), `scheduler/dag-changed` |
 | run pinned to its own Dag version (`bundle_version`/`created_dag_version_id`) | `SJR:3300-3420` | ported: `get_dag_for_run` resolves `created_dag_version_id` when the run has a bundle version, and a pinned run never verifies integrity | DB test (`AIRFLOW_SCHEDULER_DSN`) |
 | `_set_exceeds_max_active_runs` on timeout/limit | `SJR:3345-3350` | out of v1 for timeouts; the run-creation call is ported (SC4) | named diff |
 | asset-triggered runs: readiness of the queued events, `_create_dag_runs_asset_triggered`, consumed `dagrun_asset_event`, backlog requeue | `models/dag.py:720-863`, `SJR:3012-3158` | ported (SC4) | `harness/scheduler/asset-runs.sh` |
@@ -49,7 +49,7 @@ implemented, edge documented; **fallback** = Rust keeps the old behaviour and wa
 | asset-gated scheduled runs (`AssetAndTimeSchedule`): re-evaluation under the queued-row locks, consumed events | `SJR:2819-2871,2887-3010` | ported (SC4) | `harness/scheduler/asset-runs.sh` |
 | `_update_asset_orphanage` (`asset_active`, name/URI conflicts, `dag_warning`, state-store cleanup) | `SJR:4284-4430` | ported (SC4) | `harness/scheduler/asset-runs.sh` |
 | statsd metrics (`dagrun.*`, `scheduler.*`, `dag.auto_paused`) | `SJR:1955-2015`, `DR:1079` | out of v1 | named diff |
-| backfill, partitions, deadlines, HITL, multi-team | various | partial / out of v1 | docs/MAP.md |
+| backfill, partitions, deadlines, HITL, multi-team | various | partial / out of v1 | [FUNCTIONAL_GAPS.md](FUNCTIONAL_GAPS.md) |
 
 Asset run creation keeps 3.4.1's single transaction per scheduler pass (the `dag` rows stay
 locked until it commits), but wraps each Dag in a savepoint: a Dag that fails is logged with its
@@ -62,8 +62,7 @@ difference from the reference, which has no savepoint.
 setup/teardown scopes) - never the `serialized_dag` document. `serialized_dag` keeps one row per
 Dag version, so every read goes through `latest_dag_version`/`dag_version_document` (ordered by
 `dag_version.version_number`, the document by the version id just found) and the cache reconcile
-through `latest_dag_versions` (`distinct on (dag_id)`); a run is still not pinned to its own
-version (listed difference above). Entries are bounded (LRU,
+through `latest_dag_versions` (`distinct on (dag_id)`). Entries are bounded (LRU,
 `RUST_SCHEDULER_DAG_CACHE_SIZE`, default 128) and reconciled by `(dag_version_id, dag_hash)`: an
 in-place rewrite of the same `dag_version_id` (while no TI is pinned to it) or a vanished Dag
 drops the entry and it is parsed again on the next use. `dag_facts` always reads the small

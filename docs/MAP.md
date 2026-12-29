@@ -1,7 +1,8 @@
 # MAP — plano e estado do port
 
-Atualizado: 2026-12-04. Este arquivo é o plano e o estado do port; a prova medida é o replay e os
-goldens do `harness/`. Não copie conteúdo de `DECISIONS.md` para cá.
+Plano e estado do port; a prova medida são os scripts A/B e os goldens do `harness/`. Não copie
+conteúdo de `DECISIONS.md` para cá. O que falta está em [`FUNCTIONAL_GAPS.md`](FUNCTIONAL_GAPS.md)
+e onde o Python ainda roda em [`PYTHON_FALLBACKS.md`](PYTHON_FALLBACKS.md).
 
 ## Objetivo
 
@@ -10,40 +11,15 @@ api-server (API v2 + UI), scheduler, dag-processor, worker Celery, triggerer, in
 com o schema 3.4.1; Redis 7.2 como broker; CLI `airflow` com os comandos do compose; contrato
 `airflow.sdk` para autores de DAG e `/execution/` entre worker e api-server.
 
-Referência: `reference/airflow` @ `d598b0dce41b5718769a4162c76da183246ab84b` (tag 3.4.1), somente leitura.
-Barra: `app replay` 100% no original e depois no front door; `gate` verde por unit; dump normalizado
-do PostgreSQL equivalente. Sem tolerância numérica. `app lift` só com fallback 0.
+Referência: a imagem `apache/airflow:3.4.1`. Barra: comparação A/B verde contra o original e dump
+normalizado do PostgreSQL equivalente. Sem tolerância numérica.
 
 ## ADRs
 
-Índice em [`DECISIONS.md`](DECISIONS.md). `accepted` (2026-11-19): ADR-001…009, ADR-016, ADR-019.
-`accepted` (2026-12-04): ADR-107…123 (UI Dioxus). `proposed`: ADR-010…015, ADR-017, ADR-018, ADR-033.
+Índice e status em [`DECISIONS.md`](DECISIONS.md).
 
 **Restrição imutável (ADR-019)**: DAGs e tasks do usuário continuam em Python, rodando em CPython
-embutido no dag-processor e no worker. O port nunca troca o formato de autoria.
-
-## Fases (proposta, não aprovada)
-
-| fase | escopo | prova | estado |
-|---|---|---|---|
-| 0 | verdade montada: reference pinado, `.venv` 3.4.1, stack original saudável, análise e diagnóstico | comandos da Fase 0 | **done** (2026-11-19) |
-| 1 | harness: corpus HTTP/CLI, `run-original-stack.sh`, reset por `seed_template`, `app record` + `replay` 100% no original | `app replay` | **done** |
-| 1b | camada B: canário (Bash, XCom, retry, deferrable) com golden scriptado | `harness/canary/run.sh` | **done** |
-| 2 | front door: `crates/airflow-api-server` (axum) + binário `airflow`; proxy/exec para o original | `app replay` HTTP e CLI | **done** (HTTP 327/327 fallback 99,1%; CLI 183/183 fallback 99,5%) |
-| 3 | leitura: config, `db migrate`, famílias `dags` (+ writes de dag/run/TI/clear, `/dagSources`, tries, `/jobs`, `/eventLogs`, `/dagVersions`, `/assets` quando o crate fechar) | casos verdes | **done** (HTTP 387/387, fallback 57,4 %) |
-| 4 | escrita: `users create`, connections/variables/pools writes | casos + dump | open (as escritas de dags estão na fase 3) |
-| 5 | DAG: dag-processor (parse + serialized_dag + dag_bundle + dag_version), `dags list` | caso do canário | **U1–U5 done**; U6 parcial (import errors/warnings + priority parse + execução e criação de callbacks); deadline: rows/scheduler/triggerer executados; o executor usa um child do scheduler (ADR-099) |
-| 6 | schedule: scheduler nativo (run manual → scheduled → queued → worker), depois runs agendados/pools/concorrência/retries | dump + canário | **U5/U6 done** (canário, run agendado, callbacks de DAG/task e backfills batem o golden com o scheduler Rust); U7–U9 abertos |
-| 7 | execução: worker + fila + Execution API + XCom + logs de task + triggerer | canário ponta a ponta | **runtime todo nativo** (`harness/canary/all-native.sh`: scheduler + worker + Execution API + triggerer Rust batem o golden; ADR-063) |
-| 7b | executor nativo: publica `execute_workload` no Redis (kombu/Celery) e lê `celery_taskmeta` | frame do Redis + worker real consome | **done** |
-| 8 | UI assets e logs via API | casos HTTP | **done** (UI 3.4.1 servida pelo api-server Rust) |
-| 8b | stack empacotado: imagem + `docker-compose.yaml` | `harness/stack/rust.sh` | **done** (7 healthchecks + canário success; init 100% Rust) |
-| 9 | lift | fallback 0 | **done** (HTTP 387/387, fallback 0; `/plugins` e `/providers` nativos) |
-
-Prioridade dentro da fase 3: `dags` concentra **68 das 134 operações** de `/api/v2` e é a família que
-a UI mais chama (91 literais `/api/v2/...` distintos nos assets). Auth não é detalhe de fase: só
-**3 das 134** operações são públicas — o corpus HTTP precisa de sessão/JWT desde o primeiro caso
-(`docs/research/api-v2-contract.md`).
+no dag-processor e no worker. O port nunca troca o formato de autoria.
 
 ## Unidades e evidências
 
@@ -64,7 +40,7 @@ a UI mais chama (91 literais `/api/v2/...` distintos nos assets). Auth não é d
 | timetable (cron/delta/once/contínuo + asset/partição/eventos built-ins; D4) | `crates/airflow-timetable` | **done (U3 + D4)** | golden cobre built-ins, DST/start/end/catchup e campos de partição (`v2_chains`); custom/plugin = `Unsupported` |
 | readiness (trigger rules, prev run, retry period) | `crates/airflow-readiness` | **done (U4)** | 7.568 casos contra o `TriggerRuleDep`/`PrevDagrunDep`/`NotInRetryPeriodDep` do original, 100 % |
 | executor (envelope Celery, token de workload, publish/poll) | `crates/airflow-executor` | **partial** (`poll` sem uso, só `ExecuteTask` — ver docs/FUNCTIONAL_GAPS.md) | frame igual ao fixture; o worker Python real consumiu a mensagem publicada pelo crate e a TI virou `success` |
-| worker (W1: um bridge Python reutilizado por slot, protocolo length-prefixed, reciclagem/falhas + W2: supervisor Rust de `/run`, heartbeat, `/state`, logs/máscara e protocolo msgpack com gerações de zygote compartilhado por worker; W2b: archival de `restarting` no `server_terminated`; W3: ack tardio kombu; W4: pidbox `ping`, `airflow celery worker`) | `crates/airflow-worker` | **W1 + W2 + W2b done; W3/W4 parcial (W4 só ping; sem result backend/eventos/revoke; ver docs/FUNCTIONAL_GAPS.md)** | canário completo com o worker Rust (`harness/worker/run.sh`), `local.sh`, `concurrency.sh`; `bridge.sh` isola o efeito colateral do Dag e recicla o zygote por `RUST_WORKER_BRIDGE_MAX_TASKS * slots`; `secrets.sh` prova máscara de connection/variable/MaskSecret nos logs; `hardening.sh` prova geração/reap de zygote, fork timeout/late fork, hostname_callable, HTTPS/base_url e XCom >64 MiB (`hardening-linux.sh` cobre `/proc/<worker>/mem` e `run_as_user` com SCM_RIGHTS); `harness/execution/supervisor-states.sh` compara `/state` terminal/`server_terminated`/timeouts e o archival do attempt `restarting` com o sucessor contra o 3.4.1; `pidbox.sh` faz o healthcheck passar; `queues.sh` prova o scheduler publicando na fila da task (routing_key do frame junto), o worker nativo consumindo `-q a,b`, `[operators] default_queue` e `RUST_WORKER_QUEUE`; `late_ack.sh` prova o ack tardio kombu (`unacked`/visibilidade/restore após SIGKILL, reentrega descartada, restore no shutdown e publish com retry); `warm_shutdown.sh` prova o warm shutdown no primeiro SIGTERM/SIGINT (drena a task e sai 0) e o cold no segundo/SIGQUIT (on_kill, exit 128+signal); bridge antigo fica atrás de `RUST_WORKER_SUPERVISOR=python` e dos fallbacks configurados |
+| worker (W1: um bridge Python reutilizado por slot, protocolo length-prefixed, reciclagem/falhas + W2: supervisor Rust de `/run`, heartbeat, `/state`, logs/máscara e protocolo msgpack com gerações de zygote compartilhado por worker; W2b: archival de `restarting` no `server_terminated`; W3: ack tardio kombu; W4: pidbox `ping`, `airflow celery worker`) | `crates/airflow-worker` | **W1 + W2 + W2b done; W3/W4 parcial (W4: `ping` e `revoke` sem `terminate`; result backend só `db+postgresql`; sem eventos; ver docs/FUNCTIONAL_GAPS.md)** | canário completo com o worker Rust (`harness/worker/run.sh`), `local.sh`, `concurrency.sh`; `bridge.sh` isola o efeito colateral do Dag e recicla o zygote por `RUST_WORKER_BRIDGE_MAX_TASKS * slots`; `secrets.sh` prova máscara de connection/variable/MaskSecret nos logs; `hardening.sh` prova geração/reap de zygote, fork timeout/late fork, hostname_callable, HTTPS/base_url e XCom >64 MiB (`hardening-linux.sh` cobre `/proc/<worker>/mem` e `run_as_user` com SCM_RIGHTS); `harness/execution/supervisor-states.sh` compara `/state` terminal/`server_terminated`/timeouts e o archival do attempt `restarting` com o sucessor contra o 3.4.1; `pidbox.sh` faz o healthcheck passar; `queues.sh` prova o scheduler publicando na fila da task (routing_key do frame junto), o worker nativo consumindo `-q a,b`, `[operators] default_queue` e `RUST_WORKER_QUEUE`; `late_ack.sh` prova o ack tardio kombu (`unacked`/visibilidade/restore após SIGKILL, reentrega descartada, restore no shutdown e publish com retry); `warm_shutdown.sh` prova o warm shutdown no primeiro SIGTERM/SIGINT (drena a task e sai 0) e o cold no segundo/SIGQUIT (on_kill, exit 128+signal); bridge antigo fica atrás de `RUST_WORKER_SUPERVISOR=python` e dos fallbacks configurados |
 | execution (`/run`, `/state`, `/heartbeat`, `/rtif`, `/xcoms`, `/variables`, `/connections/{id}`, `/dags/{id}`, `/dag-runs` GET/POST[+state], `skip-downstream`, `rendered-map-index`, `previous-successful-dagrun`, `/store/ti` e `/store/asset` state stores, `/assets/*`, `/asset-events/*`, `dag-runs/{count,previous}`, `task-reschedules/{ti}/start_date`, `/hitlDetails/{ti}`, `/state awaiting_input`, `task-instances/{count,states,breadcrumbs,previous}`, `dag-run-note`, `delete xcom`, `health/ping`, `validate-inlets-and-outlets`) | `crates/airflow-execution` | **partial (E1–E17; ver docs/FUNCTIONAL_GAPS.md)** | canário completo com o worker Python apontado para o port (`harness/execution/run.sh`) bate o golden; `harness/execution/secrets.sh` compara os segredos byte a byte e prova interop de escrita; `harness/execution/routes.sh` compara as rotas do supervisor; `trigger.sh` compara o TriggerDagRunOperator; `state-store.sh` e `asset-state-store.sh` provam os KVs com interop; `assets.sh` compara as buscas; `dag-runs.sh` as queries de runs; `asset-events.sh` as leituras de eventos; `asset-changes.sh` os eventos/queue/partições escritos no sucesso de `/state`; `reschedules.sh` o start date; `hitl.sh` o ciclo de aprovação e o sweep de timeout; `routes.sh` as leituras da TI; `mapped.sh` compara `/run` e `skip-downstream` de TIs mapped/regionais/stub com o 3.4.1; `task-groups.sh` compara count/states/breadcrumbs/previous de task group e loop/região |
 | triggerer (job row/heartbeat, `assign_unassigned`, runner Python compartilhado, `submit_event`/`submit_failure`, `clean_unused`, `airflow triggerer`) | `crates/airflow-triggerer` | **partial (W5 + T3 + TR2: runner compartilhado, multi-evento, on_kill/timeout/cleanup, contexto de task/`start_from_trigger`, SDK bridge via supervisor comms, eventos de fim de task (retry/callback/XCom/set_state), filas/team e atribuição prioritária com SKIP LOCKED, asset watchers do TR-01: watched assets, `asset_state_store` e registro de `asset_event` na mesma transação; sem shared streams/times/logs/métricas — ver docs/FUNCTIONAL_GAPS.md)** | `harness/triggerer/run.sh`: o canário com o triggerer nativo bate o golden, e `semantics.sh` A/B (triggerer de referência vs nativo) prova multi-evento, timeout, cancelamento por usuário e SIGTERM e `deferrable=success\|try=1` nos dois stacks; `harness/dagproc/watchers.sh` A/B prova o watcher criado pelo dag processor, 2 eventos registrando `asset_event`/`asset_dag_run_queue` e a limpeza ao pausar o Dag; na retomada os kwargs plaintext legados são cifrados com `core.fernet_key` (JSON inválido/erro fica plaintext para a próxima passada) e `clean_unused` limpa `trigger_id` de TI com state NULL ou diferente de `deferred` (testes da unit + `tests/cleanup.rs` em Postgres de scratch) |
 | scheduler (job row, criação de runs agendados e por eventos de asset, start, `_get_ready_tis`, pool/lock, publish, SC3: seleção da fila (pool por `sum(pool_slots)`, `include_deferred`, pool infinito, loop de starvation, `max_active_tasks` por run, `max_active_tis_per_dag`/`max_active_tis_per_dagrun` da versão do run, Dag pausado/run não-running, `SKIP LOCKED`, update em lote), adoção/reset, trigger timeout, stuck queued, draining, heartbeat timeout, `up_for_reschedule`, HITL timeout sweep; SC1: lock do run, folhas/deadlock, run anterior, setup/teardown, skip XCom, `dagrun_timeout`, cache de Dag, EmptyOperator, isolamento por run; SC4: runs por eventos de asset, asset-gated, órfãos de asset, runs particionados por APDR) | `crates/airflow-scheduler` | **done (U5–U9 parcial + SC1 + SC4)** | `harness/scheduler/run.sh` troca o scheduler original pelo Rust e o canário bate o mesmo golden; readiness real e `retry_at` persistido; `airflow scheduler --num-runs` nativo; `harness/scheduler/drain.sh`, `heartbeat.sh` e `reschedule.sh` comparam drain, TI sem heartbeat e reschedule; `harness/scheduler/core-state.sh` dispara todos os Dags de uma vez e compara as linhas de `dag_run`/`task_instance` com o 3.4.1; `harness/scheduler/task-limits.sh` compara quais instâncias o scheduler enfileira com pools cheios, `pool_slots > 1`, pedido acima do total, `include_deferred`, dois runs com `max_active_tasks`, os dois limites por task (regiões mapped) e um Dag pausado; `harness/scheduler/asset-runs.sh` compara `dag_run`, `dagrun_asset_event`, `asset_dag_run_queue`, `asset_partition_dag_run`, `asset_active` e `dag_warning` de um corpus de assets (um, `&`, `|`, alias, ref, asset+tempo, max_active_runs, paused, Dag que deixa de usar o asset); inventário completo em `docs/FUNCTIONAL_GAPS_SCHEDULER.md`; `[scheduler] only_idle` lido da config com flag tri-state `-i`/`--only-idle`/`--no-only-idle` (`-n`/`--num-runs`), contando passes ociosos (nenhum TI enfileirado; o loop Rust não processa eventos de executor) com reset em atividade e aviso/erro sem limite positivo (testes da unit) |
@@ -76,22 +52,11 @@ a UI mais chama (91 literais `/api/v2/...` distintos nos assets). Auth não é d
 | UI (`/ui` shell + fallback SPA, `/static/*` do dist 3.4.1, `RUST_UI_DIST`) | `crates/airflow-api-server` | **done** | `harness/api/ui.sh`: 7 linhas idênticas (shell 593 B, bundle 6,4 MB, 404) |
 | auth (JWT HS512, `aud`/`iss`/`exp`, fail closed, `POST /auth/token` com scrypt/pbkdf2, autorização FAB por rota; login do SimpleAuthManager em `airflow_auth::simple` e autorização por role nas rotas REST) | `crates/airflow-auth` + `crates/airflow-fab` | **done (login/autorização; multi-team completo com SimpleAuthManager: o gate da UI Rust abre só para SimpleAuthManager + `core.multi_team` (FAB/outros managers seguem React/original), páginas owned renderizam no Dioxus e todas as server functions e leituras team-aware respondem nativas — inclusive config, shell, plugins/admin plugins filtrados por time, assets, dashboard, jobs, bundles, pools/variables/connections e auth/token; pools/variables/connections, leituras de Dags, server functions de Dags da UI, `/ui/teams`, leituras de sistema, leituras de Dag runs/task instances/backfills, leituras de XComs, HITL/required actions, eventLogs e deadlines, leituras de estrutura/grafo, grid, calendar, Dag code/versions e dependências de task/asset e escritas nativas de Dags, Dag runs, task instances/state-store, backfills, parseDagFile, pools/variables/connections, assets (materialize, state-store, queuedEvents e events), XCom, HITL, escritas de recurso único das server functions da UI Rust (`/ui/api/*`) e escritas em lote (bulk de Dags, Dag runs, task instances, variáveis e connections; clears multi-Dag/run) por time; manager custom (nem Simple nem FAB, subclasse inclusa) não autoriza nativo: um único gate em `units/mod.rs` manda tudo ao original, exceto `/execution/*`, health/version públicos, `/static/*` e o shell React, e a UI Rust vira React com uma linha de log)** | casos 401/403 do corpus + teste de regressão + `harness/api/auth.sh` A/B (16 linhas, interop do token) + `harness/api/token.sh` (tokens recusados contra o 3.4.1, conta desativada, limpeza do cookie inválido, primeiro `_token` entre cookies/headers, logout revogando todos os cookies até 5 e corte de revogação com `jwt_leeway`: 1110 respostas byte a byte, 6 seleções, 6 casos de logout e leeway, e 147 recusas das server functions) + `harness/api/simple-auth.sh` (SimpleAuthManager contra o 3.4.1, inclusive `next` seguro com barras/backslash/authority codificada: login em 3 configurações, o que cada role lê e escreve, as server functions da UI Rust por role e no admin anônimo, e em multi-team as leituras nativas de Dags, Dag runs, task instances e backfills por time e as server functions da UI dessas famílias) + `harness/api/teams-admin.sh` (pools/variables/connections e `/ui/teams` por role em duas teams, inclui Viewer e Op sem team, 155 respostas byte a byte e 0 fallbacks) + `harness/api/teams-browse.sh` (XComs, HITL/required actions, eventLogs com paginação por cursor e deadlines da UI por role em duas teams, 298 respostas REST + 165 respostas das server functions byte a byte, 40 statuses dos DTOs próprios, 0 fallbacks e FAB 114 respostas inalteradas) + `harness/api/teams-graphs.sh` (estrutura/grafo, grid, dependências, calendar e Dag code/versions por role em duas teams, 165 respostas REST + 305 das server functions byte a byte, 30 statuses dos DTOs próprios, 0 fallbacks e FAB 66 respostas inalteradas) + `harness/api/teams-system.sh` (jobs, bundles, importErrors, dagStats, `/ui/dashboard/*`, assets/events, health e plugins por role em duas teams, 210 respostas byte a byte e 0 fallbacks; 15 respostas das server functions de plugins filtradas por time; FAB 84 respostas inalteradas) + `harness/api/teams-writes.sh` (escritas de Dags, Dag runs, task instances/state-store, backfills e parseDagFile por role em duas teams, 137 chamadas A/B com dumps das rows mutadas e de `log`, 0 fallbacks) + `harness/api/teams-writes-admin.sh` (escritas de pools/variables/connections, assets, XCom e HITL por role em duas teams, chamadas A/B com dumps das rows mutadas e de `log`, 0 fallbacks) + `harness/api/teams-writes-ui.sh` (35 escritas `/ui/api/*` da UI Rust e suas REST equivalentes, `DELETE` de Dag/TI e `POST /assets/events`, 133 chamadas A/B com dumps de rows e `log`, 0 fallbacks; não-regressão non-multi-team e FAB+multi_team) + `harness/api/teams-writes-bulk.sh` (escritas em lote REST e 6 server functions de bulk da UI por role em duas teams, clears multi-run, 110 chamadas A/B com dumps de rows e `log`, 0 fallbacks; non-multi-team e FAB+multi_team inalterados) + `harness/api/{users,session,permissions}.sh` (`users create`, login/redirects/`next` seguro/cookie, `/ui/auth/*` e as 30 chamadas do Viewer) + F5 login FAB nativo (`units/fab_login.rs`: `/auth/login[/]`, `/auth/logout[/]`, `/auth/`, `/auth/static/*` com a árvore FAB 3.4.1 embutida; CSRF/sessão/cookies/redirects/rate-limit com sweep de janelas/multipart/logout, `WTF_CSRF_SSL_STRICT` em HTTPS efetivo e HTML byte a byte contra o 3.4.1; `--proxy-headers` honra `FORWARDED_ALLOW_IPS` e reescreve os headers efetivos para o fallback; allowlist de `webserver_config.py` e `[fab] enable_proxy_fix`, chaves de rate-limit/sessão, views/hooks ou `SECRET_KEY` alterados ficam no proxy; `session.sh` e `ui.sh` A/B com fallback log vazio no tour nativo; LDAP/OAuth/REMOTE_USER/security manager custom/theme/locale não-inglês ficam no proxy) + `DAG_BUNDLES` (`Dag Bundles`) como view própria: leitura Op/Admin no Simple e no seed/sync FAB (`fab_seed.sql`, refresh de DB existente em `db migrate`/`users create`/startup); list/detail/files de bundles por time e 403/404, `/ui/dagBundles/count`; `dag-bundles.sh` A/B 24 blocos + seed/refresh e `simple-auth.sh` ui-roles 116/116 + `harness/ui-parity/tests/teams/` (React x Rust em SimpleAuthManager + multi-team, formulários de pools/variables/connections e smoke sem vazamento entre teams em todas as rotas de página e GET `/ui/api` por admin/team_a_op/team_b_op, com jobs/config iguais ao 3.4.1) + `harness/api/custom-auth.sh` (manager custom que nega um Dag: mesmos status do 3.4.1 em leituras, escritas e UI, e a UI Rust não é servida) |
 
-Unidades candidatas (nomes definitivos na revisão de design):
-
-- `cli-config-list`, `cli-version`, `cli-db-migrate`, `cli-users-create`, `cli-jobs-check`,
-  `cli-dags-list`, `cli-tasks-state`
-- `http-monitor-health`, `http-version`, `http-config`, `http-dags`, `http-dag-runs`,
-  `http-task-instances`, `http-xcom`, `http-logs`, `http-pools`, `http-variables`,
-  `http-connections`, `http-jobs`
-- `config-precedence`, `fernet`, `schema-migrations`
-- `dag-parse` (serialized_dag), `scheduler-loop`, `celery-broker`, `execution-api`, `triggerer`
-- `cron-timetable`, `retry-policy`, `pool-queue`
-
 ## UI Dioxus
 
-Status 2026-12-04: plano aceito (ADR-107…123), nenhuma unit iniciada; todas as units abaixo estão
-`open`. A prova da seção é o gate de ADR-122: suíte Playwright adaptada do upstream verde sobre o
-deployment misto, ≤0,1% de diferença de pixels e estilos computados, por rota, com fixture fixa.
+Estado por unit nas tabelas abaixo. O gate de cada rota é o do ADR-122: suíte Playwright adaptada
+do upstream verde sobre o deployment misto, ≤0,1% de diferença de pixels e estilos computados, com
+fixture fixa (`harness/ui-parity`).
 
 **Objetivo**: substituir a UI React do Airflow 3.4.1 por uma UI Dioxus fullstack (SSR + hydration +
 server functions) com paridade funcional e visual "muito, muito próxima", nas mesmas URLs da raiz
@@ -175,73 +140,11 @@ ADR-121 (CSS, primitives, chrono e build), ADR-122 (gate por rota), ADR-123 (Poo
 | RT-33 | `/plugin/:page/*` em todas as shells | FND-18 | L | **done** (2026-12-17; topo `/plugin` e plugin tabs do Dag, do run, do asset, do task, do task group e do task-instance (normal e mapped) owned: `pages::plugin::PluginView` monta o `ExternalViewPage` — external view em iframe sandbox, React app pela ilha, `legacy-fab-views` e 404 — dentro do shell de cada família, com as URLs `.../plugin/:page/*` no manifesto e barra de progresso até o catálogo chegar; os dois subtrees de plugin do task-instance são prefixos, então o mapped também aceita path aninhado com `:map_index` numérico; `harness/ui-parity` RT-33 e `rt-33-plugin-more` owned, incluindo o path aninhado do mapped; o chrome compartilhado e o grafo do asset são comparados sem máscara; as plugin tabs respeitam `show_icon_with_label` (ícone ao lado do rótulo só com a flag e ícone claro; em painel estreito só o ícone) e os links de eventos de asset carregam `region_id`/`region_index` de eventos de loop) |
 | RT-34 | `*` (Error) | FND-05 | S | **done** (catch-all inside `BaseLayout`; unknown children of owned prefixes only, unowned URLs stay on React; router error boundary renders the same page; `harness/ui-parity` RT-34 routes owned) |
 
-### Ondas e lanes
-
-- **Primeira página**: RT-26 (Pools) ponta a ponta — SSR, hydration, auth, CSRF, build, Docker e
-  Playwright, sem BFF `/ui/*` nem Grid (ADR-123).
-- **Wave 0** (fundação, nesta ordem de lanes): 0A FND-01/02/03/19 em paralelo; 0B FND-04/06/07/08/17;
-  0B2 FND-05/18; 0C1 FND-10/11/12/13/14/15/16; 0C2 FND-09; 0D FND-20.
-- **Wave 1** (sem detail shell), em paralelo com a Wave 0C de Grid/Graph: RT-02, RT-03 + RT-04 (um
-  único PR), RT-22, RT-24, RT-25, RT-26, RT-27, RT-28, RT-29, RT-30, RT-31, RT-32, RT-34; RT-01
-  quando charts e slot de plugin estiverem verdes.
-- **Wave 2** (famílias de detalhe, depois de FND-09/10/11/12 verdes): RT-05 + RT-06 + RT-07 + RT-11,
-  RT-08, RT-09, RT-10, RT-12, RT-13 + RT-15, RT-14, RT-16 + RT-17 + RT-18, RT-19 + RT-20 +
-  RT-21, RT-23, RT-33.
-- **Regra de conflito**: lane não edita arquivo compartilhado fora das linhas de registro da própria
-  unit, nem `routes.rs`, `Cargo.toml`, JSON de locale, código gerado da API ou CSS global. Cada
-  unit registra a si mesma no próprio módulo (`pages/<unit>/mod.rs` expõe `page`, `OWNED_PREFIXES`
-  e `OWNED_ROUTES`) e entra em uma única lista alfabética em `pages/mod.rs`, um item por linha; as
-  demais listas (`mod` de `data/`, `dto/`, `ui/`, operações e as rotas de paridade) são um item por
-  linha, ordenadas, e as rotas de paridade ficam em `harness/ui-parity/routes/<unit>.json` (arquivo
-  novo por unit). Precisa de primitive nova? PR pequeno no dono do kit. Cada lane usa
-  `CARGO_TARGET_DIR=target/<lane>` (ou `sccache`) para não brigar pelo lock.
-- **Merge**: um PR por pacote de rota, com os testes de paridade do pacote, squash-merge quando
-  verde (ADR-114). O `MAP.md` é o estado: a unit muda para `done` só com a prova do gate.
-
-### Perguntas abertas (UI)
-
-1. **Alias `/ui`**: o harness compara os bytes de `/ui`; em modo `rust`, `/ui` vira redirect para
-   `/` (com mudança de harness) ou continua servindo o shell React? (pesquisa
-   `ui-plugins-and-ui-switch.md` §4.5).
-2. **Query repetida**: como modelar `tags`, `teams`, `owners` e `advanced_search` no route enum do
-   Dioxus (campo `RawQuery(String)`?) sem perder o contrato das 129 chaves — protótipo antes da
-   Wave 1 (`ui-route-inventory.md` trap 4).
-3. **Fixture de plugin**: o plugin de teste que exercita todos os tipos de extensão precisa ser
-   escrito e versionado; o HITL Review entra como primeiro caso de paridade (ADR-110).
-4. **Mermaid**: `merman` entrega o mesmo tipo de diagrama, não o mesmo desenho; falta definir o
-   gate visual e o que fazer com diagramas não suportados (ADR-111).
-5. **Graph**: falta fixar a fonte usada na medição de texto do ELK, o limite e a invalidação do
-   cache de layout por versão da DAG, e o texto de atribuição EPL-2.0 no `NOTICE` quando
-   `elk-layout` entrar.
-6. **Licenças**: tokens/tema, 22 JSON de tradução e sprite de ícones vêm de código Apache-2.0 do
-   upstream; só `elk-layout` foi decidido para o `NOTICE` — falta a política de atribuição dos
-   demais (a pesquisa de route inventory chama isso de trap 25).
-7. **Grid NDJSON**: manter `/ui/grid/ti_summaries` como rota axum crua em vez de server function
-   para preservar o streaming; falta definir como ela convive com `/ui/api/` (ADR-116).
-8. **Fixture mode**: falta o dataset fixo, o congelamento de relógio/locale no CI e o dono da
-   baseline Playwright (ADR-122).
-9. **Capability fallback**: grants por DAG não caem mais no React (ADR-117); a permissão é lida a
-   cada server function, falta medir se vale cache por sessão.
-10. **Browser floor e fontes**: overlays usam `position-anchor` (Baseline 2026); decidir fallback e
-    se a UI empacota Inter para layout determinístico (`ui-visual-parity.md` §8).
-11. **Dioxus 0.8**: falta o gatilho de migração e o pin de `dioxus-primitives` (hoje um commit da
-    branch `v0.7`) (ADR-108, ADR-121).
-
-## Perguntas abertas
-
-1. Duas tabelas que aparecem no stack (75) e não após `db migrate` isolado (73) — research `postgres-schema`.
-2. `task-sdk/` e `shared/` não foram analisados (fora dos 4 roots da Fase 0).
-3. O stack de referência foi **mutado pelas pesquisas** (2 dag runs extras, 1 TI iniciada à mão,
-   uma variable de probe apagada). Antes de qualquer gravação: `docker compose -p airflow-original
-   down -v` e subir de novo, para o seed e o corpus partirem de um estado conhecido.
-
 ## Baseline de recurso (ADR-018)
 
-Preencher no primeiro checkpoint com daemons: RSS em repouso e de pico por serviço, CPU média,
-latência scheduling e latência de fila, original × Rust, mesmo host e mesmo DAG canário. Vazio até lá.
+Medições original × Rust: seção de benchmarks do [`README.md`](../README.md) e
+[`harness/bench/README.md`](../harness/bench/README.md).
 
 ## Fora de escopo (v1)
 
-KubernetesExecutor, HA, multi-tenant/teams, providers além de core/fab/celery/postgres, perfis
-`flower` e `airflow-cli`, DAG bundles git/remotos, assets/backfill/HITL/deadlines, coordinators
-nativos (ADR-005). A UI nova deixou de ser fora de escopo: é o plano da seção **UI Dioxus**.
+KubernetesExecutor, HA, providers além de core/fab/celery/postgres e coordinators nativos (ADR-005).
