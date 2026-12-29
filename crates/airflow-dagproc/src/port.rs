@@ -1653,6 +1653,8 @@ pub struct DagProcessor {
     python_listings: HashMap<String, PythonListing>,
     listing_failures: HashMap<String, (String, Instant)>,
     live_files: HashMap<String, Vec<String>>,
+    /// Bundle walks kept while a load is parsed in slices: when taken and what was listed.
+    walks: HashMap<String, (Instant, Vec<DiscoveredFile>)>,
     scan_errors: HashMap<String, ScanFailure>,
     specs_failure: Option<ScanFailure>,
     specs: Option<Vec<BundleSpec>>,
@@ -1748,6 +1750,7 @@ impl DagProcessor {
             python_listings: HashMap::new(),
             listing_failures: HashMap::new(),
             live_files: HashMap::new(),
+            walks: HashMap::new(),
             scan_errors: HashMap::new(),
             specs_failure: None,
             specs: None,
@@ -1933,6 +1936,13 @@ impl DagProcessor {
         }
 
         let mut scanned: HashMap<String, Result<Vec<DiscoveredFile>, String>> = HashMap::new();
+        // Like 3.4.1, which does not list the bundle again for every file it takes from its
+        // queue; `min_file_process_interval` also bounds how late a changed file is seen.
+        let reuse = self
+            .config
+            .refresh_interval
+            .min(self.config.min_file_process_interval)
+            .max(POLL_INTERVAL);
         for spec in &specs {
             if self.bundles.in_flight(&spec.name) {
                 // The working copy is being rewritten: keep the previous list (known files
@@ -1940,7 +1950,18 @@ impl DagProcessor {
                 continue;
             }
             let outcome = match self.bundles.path_for(spec) {
-                Some(bundle_path) => self.scan_bundle(spec, &bundle_path).await,
+                Some(bundle_path) => match self.walks.get(&spec.name) {
+                    Some((at, files)) if at.elapsed().as_secs_f64() < reuse => Ok(files.clone()),
+                    _ => {
+                        let walked = Instant::now();
+                        let outcome = self.scan_bundle(spec, &bundle_path).await;
+                        if let Ok(files) = &outcome {
+                            self.walks
+                                .insert(spec.name.clone(), (walked, files.clone()));
+                        }
+                        outcome
+                    }
+                },
                 // A non-local bundle whose first fetch has not succeeded: keep the previous
                 // live list and parsed state, never stale its Dags.
                 None => Err(format!("bundle {} has no working copy yet", spec.name)),
@@ -2054,6 +2075,31 @@ impl DagProcessor {
         } else {
             (Vec::new(), false)
         };
+        // A kept walk may be behind the disk: give the files about to be parsed their current
+        // stamp, and walk again when one is gone.
+        let mut batch = batch;
+        batch.retain(|(bundle, bundle_path, relative)| {
+            let Some((_, files)) = self.walks.get_mut(bundle) else {
+                return true;
+            };
+            let path = self.config.local_root(bundle_path).join(relative);
+            match std::fs::metadata(path) {
+                Ok(metadata) => {
+                    if let Some(file) = files.iter_mut().find(|file| &file.relative == relative) {
+                        file.stamp = FileStamp::from_metadata(&metadata);
+                    }
+                    true
+                }
+                Err(_) => {
+                    self.walks.remove(bundle);
+                    false
+                }
+            }
+        });
+        // The load is done: the next pass walks again.
+        if !pending {
+            self.walks.clear();
+        }
         if !batch.is_empty() {
             println!("airflow-dagproc: parsing {} file(s)", batch.len());
             let started = std::time::Instant::now();
@@ -2222,6 +2268,7 @@ impl DagProcessor {
     /// parsed state stays, so only the files whose stat or hash really changed are parsed again
     /// instead of the whole bundle.
     fn invalidate_bundle(&mut self, name: &str) {
+        self.walks.remove(name);
         self.inventories.remove(name);
         self.inventory_roots.remove(name);
         self.python_listings.remove(name);
@@ -3614,6 +3661,7 @@ done
             python_listings: HashMap::new(),
             listing_failures: HashMap::new(),
             live_files: HashMap::new(),
+            walks: HashMap::new(),
             scan_errors: HashMap::new(),
             specs_failure: None,
             specs: None,
@@ -5610,6 +5658,42 @@ done
             chunk + 1,
             "the waiting file goes first"
         );
+
+        // The walk is kept between slices. A file added meanwhile is seen at the next walk, and
+        // a listed file that is gone forces that walk at once.
+        processor.config.refresh_interval = 60.0;
+        for index in 0..chunk + 1 {
+            std::fs::write(
+                root.join(format!("{index}.py")),
+                "from airflow.sdk import DAG  ##\n",
+            )
+            .expect("change");
+        }
+        processor.walks.clear();
+        let third = processor.pass().await.expect("third pass");
+        assert!(third.periodic_pending, "one changed file is left");
+        std::fs::write(root.join("new.py"), "from airflow.sdk import DAG\n").expect("new file");
+        let left: Vec<String> = (0..chunk + 1)
+            .map(|index| format!("{index}.py"))
+            .filter(|name| {
+                let key = ("b".to_string(), name.clone());
+                let state = &processor.parsed[&key];
+                state.snapshot.as_ref().map(|snapshot| snapshot.stamp)
+                    != Some(FileStamp::from_metadata(
+                        &std::fs::metadata(root.join(name)).expect("stat"),
+                    ))
+            })
+            .collect();
+        assert_eq!(left.len(), 1);
+        std::fs::remove_file(root.join(&left[0])).expect("delete");
+        processor.pass().await.expect("fourth pass");
+        assert!(
+            !processor.live_files["b"].contains(&"new.py".to_string()),
+            "the walk was kept"
+        );
+        processor.pass().await.expect("fifth pass");
+        assert!(processor.live_files["b"].contains(&"new.py".to_string()));
+        assert!(!processor.live_files["b"].contains(&left[0]));
         processor.workers.shutdown().await;
     }
 }
