@@ -1,0 +1,87 @@
+# Soak a published image (a release candidate) for hours and judge the pass criteria of
+# RELEASING.md. A job on a GitHub-hosted runner ends after 6 h.
+#
+#   gh workflow run soak.yml -f image=X.Y.Z-rc.N -f minutes=260
+name: Soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Published image tag to soak, for example 0.4.0-rc.1
+        required: true
+        type: string
+      minutes:
+        description: Length of the load, 10 to 300 (release 260, patch 60)
+        required: true
+        type: number
+        default: 260
+  # A change of the soak itself runs a short one against the last release.
+  pull_request:
+    paths:
+      - .github/workflows/soak.yml
+      - harness/soak/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  soak:
+    name: Soak ${{ inputs.image || 'the last release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve the image and its compose file
+        env:
+          INPUT_IMAGE: ${{ inputs.image }}
+          INPUT_MINUTES: ${{ inputs.minutes }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_IMAGE:-$(tr -d '[:space:]' < version.txt)}"
+          minutes="${INPUT_MINUTES:-15}"
+          [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] ||
+            { echo "::error::image must be X.Y.Z or X.Y.Z-rc.N (got '$tag')"; exit 1; }
+          [[ "$minutes" =~ ^[0-9]+$ ]] && [ "$minutes" -ge 10 ] && [ "$minutes" -le 300 ] ||
+            { echo "::error::minutes must be between 10 and 300 (got '$minutes')"; exit 1; }
+          git fetch --depth 1 origin "refs/tags/v$tag"
+          git show FETCH_HEAD:docker-compose.yaml > "$RUNNER_TEMP/docker-compose.yaml"
+          {
+            echo "AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:$tag"
+            echo "MINUTES=$minutes"
+          } >> "$GITHUB_ENV"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Soak
+        # Shorter than the job, so a hung run still uploads its samples.
+        timeout-minutes: 330
+        shell: bash
+        run: |
+          docker pull "$AIRFLOW_IMAGE_NAME"
+          {
+            echo "image: $AIRFLOW_IMAGE_NAME, $MINUTES min, linux/amd64"
+            echo "digest: $(docker image inspect "$AIRFLOW_IMAGE_NAME" --format '{{index .RepoDigests 0}}')"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          bash harness/soak/run.sh "$RUNNER_TEMP/docker-compose.yaml" "$RUNNER_TEMP/soak" "$MINUTES" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: soak-samples
+          path: ${{ runner.temp }}/soak/out
+          retention-days: 14

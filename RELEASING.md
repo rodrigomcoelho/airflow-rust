@@ -22,14 +22,17 @@ compatibility metadata.
 
 ## The flow
 
+A release is cut from a `release/X.Y.x` branch, so `main` stays open while the candidate is
+validated (ADR-133). In the diagram, "push" and "release PR" mean that branch.
+
 ```
-push to main
+push to main or release/X.Y.x
   │
   ├─ image.yml ──────────────► build and test only (no image tags published)
   │    └─ quickstart.yml ────► compose from the commit under test, image built in the run
   └─ release-please.yml ─────► opens or updates the release PR "chore: release X.Y.Z"
                                    │
-              maintainer runs      │  Release candidate (workflow_dispatch, from main)
+              maintainer runs      │  Release candidate (workflow_dispatch from main, branch=release/X.Y.x)
                                    ▼
                         reads the open release PR; builds from its head commit
                         image.yml (workflow_call) ─► :X.Y.Z-rc.N, SBOM + provenance
@@ -70,8 +73,8 @@ unreleased code, build from a checkout with `compose.build.yaml`.
 
 ## 2. The release PR
 
-`release-please` runs on every push to main with Conventional Commits and keeps one open release PR
-titled `chore: release X.Y.Z`. The PR contains:
+`release-please` runs on every push to `main` and `release/**` with Conventional Commits and keeps one
+open release PR per branch, titled `chore: release X.Y.Z`. The PR contains:
 
 - `CHANGELOG.md`
 - `version.txt`
@@ -86,12 +89,76 @@ so the same release PR updates the workspace version and every lockfile entry th
 `extra-files`. A stale lockfile fails the locked image build, so the release PR cannot ship with a
 mismatched `Cargo.lock`.
 
+## Release branch
+
+At the freeze, create `release/X.Y.x` from `main`, with `X.Y` taken from the title of the open
+release PR (`chore: release X.Y.Z`):
+
+```bash
+git fetch origin && git push origin origin/main:refs/heads/release/X.Y.x
+```
+
+release-please then opens a second release PR that targets the branch. That one is released. The
+release PR on `main` stays open and **must not be merged**.
+
+- A fix lands on `main` first, through a normal PR. Then it is cherry-picked on a branch from
+  `release/X.Y.x` and merged with a PR into `release/X.Y.x` (`git cherry-pick -x <commit on main>`,
+  keeping the commit title, so the changelog has it). No other commit goes to a release branch.
+- A patch of an older line uses the branch of that line, see [Patch an older line](#patch-an-older-line).
+- The branch is cut from a `main` that has a feature since the last release only for a minor release:
+  the RC workflow refuses a version that does not belong to `X.Y`.
+
+### After the promotion
+
+For a patch of an older line, follow [Patch an older line](#patch-an-older-line) instead.
+
+The release commit is on the branch only, so bring it to `main` in a PR titled
+`chore: port the X.Y.Z release files to main`, before anything else is released:
+
+1. Cherry-pick the release commit (`git cherry-pick -x vX.Y.Z`): `CHANGELOG.md`, `version.txt`,
+   `.release-please-manifest.json`, `Cargo.toml`, `Cargo.lock`, the READMEs and
+   `docker-compose.yaml`.
+2. In the same PR set `"last-release-sha"` at the top level of `release-please-config.json` to
+   `git merge-base origin/main origin/release/X.Y.x`. Without it release-please on `main` cannot
+   find `vX.Y.Z` in its history and lists up to 500 old commits in the next changelog. Fixes that
+   were cherry-picked appear again in that changelog; remove them from the release PR if needed.
+3. Close the old release PR of `main` if release-please does not rewrite it.
+
+### Patch an older line
+
+A patch `X.Y.Z` whose line has no branch, or whose `main` already has work for the next minor, starts
+from the last tag of the line:
+
+```bash
+git fetch origin --tags && git push origin vX.Y.W:refs/heads/release/X.Y.x   # W: last patch of X.Y
+```
+
+A tag older than ADR-133, such as `v0.3.1`, has workflows that ignore release branches, so
+release-please opens nothing. For `0.3.2`, create `release/0.3.x` from `v0.3.1`, then merge this into
+it with a PR before the fixes:
+
+```bash
+git switch -c ci/release-0.3.x origin/release/0.3.x
+git checkout origin/main -- .github/workflows/release-please.yml .github/workflows/lint.yml \
+  .github/workflows/parity-harness.yml
+git commit -m "ci: accept release branches"
+```
+
+Then cherry-pick the fixes and release as usual. What goes back to `main` depends on the line:
+
+- **It is still the newest release** (no later `X.Y` is out): do all of
+  [After the promotion](#after-the-promotion).
+- **A later `X.Y` is already out:** port only the new `CHANGELOG.md` section. Do not cherry-pick the
+  release commit, which would take the version, manifest and compose file of `main` back, and leave
+  `last-release-sha` as it is.
+
 ## 3. Cut a release candidate
 
-The maintainer dispatches **Release candidate** from `main` (`rc` and `ref` empty; `ref` is only for
-[a release PR merged before its RC](#troubleshooting)). The workflow:
+The maintainer dispatches **Release candidate** from `main` with `branch` = `release/X.Y.x` (`rc`
+and `ref` empty; `ref` is only for [a release PR merged before its RC](#troubleshooting)). The
+workflow definitions come from `main`, the released tree from the branch. The workflow:
 
-1. Finds the single open release PR labelled `autorelease: pending`.
+1. Finds the single open release PR into `branch` labelled `autorelease: pending`.
 2. Reads `X.Y.Z` from the PR head and checks that `version.txt` agrees.
 3. Chooses `N` as the highest existing `vX.Y.Z-rc.N` plus one (or uses the optional input).
 4. Calls `image.yml` with the PR head commit, so the image is built from the same tree the final
@@ -142,7 +209,7 @@ manifest and never rebuilds**:
 ### The tree-equality check
 
 The RC tag points at the release PR head commit. The final tag points at the squash merge of that
-PR. If the PR is unchanged and main has not moved since the RC, the squash commit has exactly the
+PR. If the PR is unchanged and its base branch has not moved since the RC, the squash commit has exactly the
 same tree:
 
 ```bash
@@ -150,7 +217,7 @@ git rev-parse "vX.Y.Z^{tree}"         # final tag, created by release-please
 git rev-parse "vX.Y.Z-rc.N^{tree}"    # RC tag, created on the release PR head
 ```
 
-If main moved or the release PR changed after the RC, the trees differ and `release.yml` stops with
+If the base branch moved or the release PR changed after the RC, the trees differ and `release.yml` stops with
 a message telling the maintainer to cut a new RC. This is intentional: the tested tree must be the
 released tree.
 
@@ -160,23 +227,24 @@ released tree.
 
 ## Maintainer steps for a release
 
-These are the mechanics of steps 5 and 7 of the [release checklist](#release-checklist). Do every
-step of the checklist before merging the release PR.
-
-1. Confirm `chore: release X.Y.Z` is the only open PR with the `autorelease: pending` label.
-2. Actions → **Release candidate** → *Run workflow*, branch `main`, `rc` and `ref` empty.
+1. [Create the release branch](#release-branch) and wait for its release PR `chore: release X.Y.Z`.
+2. Actions → **Release candidate** → *Run workflow*, branch `main`, input `branch` =
+   `release/X.Y.x`, `rc` and `ref` empty.
 3. Wait for the pre-release `vX.Y.Z-rc.N`. Confirm its assets, the green quickstart on both
    architectures and the image `ghcr.io/rodrigomcoelho/airflow-rust:X.Y.Z-rc.N`.
 4. Testers run the RC compose or set
    `AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:X.Y.Z-rc.N` and verify the signature.
-5. If anything fails: fix it on `main`, wait for release-please to update the release PR, and run
-   the RC workflow again; do not merge the release PR until an RC of the current tree has passed.
-6. Squash-merge the release PR. Do not push other commits to `main` between the RC and the merge.
+5. If anything fails: fix it on `main`, cherry-pick it to the release branch, wait for
+   release-please to update the release PR, and run the RC workflow again; do not merge the release
+   PR until an RC of the current tree has passed.
+6. Squash-merge the release PR into `release/X.Y.x`. Push nothing else to that branch between the RC
+   and the merge.
 7. release-please creates `vX.Y.Z` and the GitHub Release; **Promote the release** runs
    automatically.
 8. Verify the release assets, the tags `X.Y.Z`, `X.Y`, `latest`, the signature on
    `ghcr.io/rodrigomcoelho/airflow-rust:X.Y.Z`, and the OCI label
    `io.github.rodrigomcoelho.airflow-rust.airflow-version=3.4.1`.
+9. [Port the release files to `main`](#after-the-promotion).
 
 ### Promoting a release by hand
 
@@ -194,7 +262,7 @@ tree, quickstart, signature and digest checks.
 - **Permissions.** Workflows default to `contents: read`; `packages: write` is limited to the image,
   signing and promotion jobs, `id-token: write` only to the RC signing job, and `contents: write` only to the
   release PR, RC and promotion jobs.
-- **Concurrency.** `release-please` has its own fixed group; release candidates and releases share
+- **Concurrency.** `release-please` has one group per branch; release candidates and releases share
   `release-flow`, both with `cancel-in-progress: false`, so two RCs or two releases cannot race and a
   new RC cannot run in the middle of a promotion.
 - **No visible commits.** release-please only opens a release PR when there is a commit in a visible
@@ -231,26 +299,57 @@ the tag and the GitHub Release.
 
 1. Merge what belongs in the release, including the upgrade notes
    ([`docs/UPGRADING.md`](docs/UPGRADING.md)) and both READMEs.
-2. Freeze `main`: merge nothing until the promotion has finished.
-3. Update the release PR so that it contains the head of `main`.
-4. Require the full parity run (`parity-harness.yml` with `all=true`) and CI to be green on that
-   commit.
+2. Freeze: [create the release branch](#release-branch). `main` stays open.
+3. Check that the release PR of the branch contains the head of the branch.
+4. Require the full parity run (`gh workflow run parity-harness.yml --ref release/X.Y.x -f all=true`,
+   12 groups at once) and CI to be green on that commit.
 5. Cut a release candidate.
-6. With the candidate image: upgrade from the previous release, roll back, and soak for at least
-   4 hours ([patch releases](#patch-releases) soak less).
-7. Squash-merge the release PR and check the promotion.
+6. With the candidate image: upgrade from the previous release, roll back, and run the
+   [soak](#soak) for 260 minutes ([patch releases](#patch-releases) soak less).
+7. Squash-merge the release PR, check the promotion and
+   [port the release files to `main`](#after-the-promotion).
 
-A fix found on the way goes to `main`, and the checklist restarts at step 3.
+A fix found on the way goes to `main`, is cherry-picked to the release branch, and the checklist
+restarts at step 3.
+
+## Soak
+
+```bash
+gh workflow run soak.yml -f image=X.Y.Z-rc.N -f minutes=260
+```
+
+The **Soak** workflow runs the candidate with its compose file on one GitHub-hosted runner
+(linux/amd64) under `harness/soak/`: seven Dags (per-minute ETL, asset consumer, mapped,
+deferrable, retry, reschedule sensor, 4-minute task) and a loop of API calls. It samples every
+minute, fails on any criterion below and keeps the samples and logs as an artifact for 14 days.
+The job limit of 6 h caps the load at 300 minutes.
+
+1. No container restart or OOM; every long-running service healthy in every sample.
+2. No failed or `upstream_failed` task and no failed Dag run.
+3. No stuck work: no queued or scheduled task older than 5 min, no running task over 10 min, no
+   deferred or retrying task untouched for 7 min, no run unfinished after 20 min.
+4. No panic and no error line. The workflow fails on every `error`, `fatal`, `panic` or `traceback`
+   line; the maintainer may accept the run only after showing that a line does not come from a
+   product bug.
+5. Memory per service: median of the last hour at most median of hour 2 x 1.15 + 20 MiB, and no
+   steady rise. The workflow checks the formula and prints the slope; the rise is judged by reading
+   it. It needs a run of 3 h or more, so a 60 minute soak does not check memory.
+6. Database connections: below 80, none idle in transaction over 60 s, and (runs of 2 h or more)
+   last-hour median at most first-hour median + 5.
+7. API: at least 99.5 % 2xx, no 5xx, p95 under 2 s.
+8. Each time-scheduled Dag gets at least 98 % of its scheduled runs.
+
+The workflow does not cover upgrade and rollback (still by hand), arm64, or many Dags.
 
 ## Patch releases
 
 - A bug in security, data, tasks, or a service that does not start gets a patch release within
   24 hours. Other fixes are released as soon as they are merged.
-- Every patch goes through a release candidate with `main` frozen.
+- Every patch goes through a release candidate on its release branch; `main` stays open.
 - Do not hold a patch to collect more fixes.
-- Step 6 of the checklist is shorter for a patch: upgrade and roll back always; soak for 1 hour when
+- Step 6 of the checklist is shorter for a patch: upgrade and roll back always; soak for 60 minutes when
   the patch changes the scheduler, the worker or database access, and skip the soak otherwise.
-  Releases with new features keep the 4 hour soak.
+  Releases with new features keep the 260 minute soak.
 - The fix PR updates the documentation and both READMEs.
 
 ## Local validation
@@ -260,5 +359,5 @@ actionlint
 cargo build --workspace --locked
 cargo test --workspace --locked
 gh auth token | xargs -I{} release-please release-pr --dry-run --token={} \
-  --repo-url=rodrigomcoelho/airflow-rust --target-branch=main
+  --repo-url=rodrigomcoelho/airflow-rust --target-branch=main   # or release/X.Y.x
 ```

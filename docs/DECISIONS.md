@@ -2478,3 +2478,20 @@ and sends it to the reference. This covers `clearTaskInstances`, the task instan
 PATCH routes, the bulk task instance PATCH (run ranges) and, from the Rust UI, the clears and the
 single patch through their REST routes. The native functions keep the 501 for callers with no
 reference. Replaces the 501 part of ADR-032 for these routes. No native port.
+
+## ADR-133: Releases are cut from a release/X.Y.x branch, and the soak runs in CI
+
+Context: the released tree must be the tested tree (`tree(vX.Y.Z) == tree(rc)`), so `main` was
+frozen from the release candidate until the promotion, including a soak of hours on a maintainer's
+machine.
+Decision: at the freeze a `release/X.Y.x` branch is cut from `main`; release-please keeps a release
+PR on it, and the RC, parity run and merge happen there. A fix lands on `main` first and is
+cherry-picked. The RC workflow is still dispatched from `main` (input `branch`), so the signing
+identity that the promotion accepts does not change. After the promotion the release commit is
+ported to `main` with `last-release-sha` in the release-please config. The soak is a workflow
+(`soak.yml`) with the criteria in `RELEASING.md`.
+Alternatives rejected: merging the release branch back with a merge commit (the repository squashes);
+dispatching the RC from the release branch (widens the accepted signing identity).
+Consequences: the port to `main` is a manual PR after each release. The RC builds the branch with
+the workflow definitions of `main`, so a workflow change on `main` must keep working on an open
+release branch. Upgrade and rollback stay manual.
