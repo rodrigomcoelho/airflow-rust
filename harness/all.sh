@@ -545,6 +545,7 @@ step "scheduler/dag-changed" sh harness/scheduler/dag-changed.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
 step "scheduler/task-limits" sh harness/scheduler/task-limits.sh
 step "scheduler/scheduled-run" scheduled_run
+step "scheduler/plugin-timetable" bash harness/scheduler/plugin-timetable.sh
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
 step "scheduler/start-from-trigger" start_from_trigger_ab

@@ -43,7 +43,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 
 | ID | Missing compared with 3.4.1 | Severity |
 |---|---|---|
-| PL-01 | A Dag with a timetable from a plugin gets no scheduled runs; the scheduler log says `skipping <dag_id>: timetable not ported` | missing |
+| PL-03 | A plugin timetable gets no scheduled runs when `RUST_API_BACKFILL_CHILD` is not set on the scheduler (the shipped compose sets it) | missing |
 | PL-02 | Dag run listener hooks (`on_dag_run_running`, `on_dag_run_success`, `on_dag_run_failed`) are not called when the scheduler starts or finishes a run | ignored |
 
 ## Triggerer (`crates/airflow-triggerer`)
