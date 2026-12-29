@@ -2424,6 +2424,7 @@ impl Scheduler {
         // The limits are counted and then applied, so one scheduler at a time does it; the others
         // skip to their next pass. The lock is released with `section`, on every return path. The
         // starts themselves stay autocommit, each visible as soon as it is made.
+        let mut notify: Vec<i32> = Vec::new();
         let mut section = self.pool.begin().await?;
         let locked: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
             .bind(START_RUNS_LOCK)
@@ -2492,9 +2493,14 @@ impl Scheduler {
             if updated > 0 {
                 *current += 1;
                 started += 1;
+                notify.push(row.get("id"));
             }
         }
         section.commit().await?;
+        // After the section: a slow listener must not keep the other schedulers from starting runs.
+        for id in notify {
+            airflow_db::listeners::scheduler_dag_run(id, "running", "started").await;
+        }
         Ok(started)
     }
 
