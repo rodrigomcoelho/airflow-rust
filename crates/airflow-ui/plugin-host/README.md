@@ -32,12 +32,12 @@ npm run check      # tsc --noEmit
 ```
 
 `DIOXUS_PUBLIC_PATH` (`/opt/airflow/ui-rust` in the image) is what the api-server serves there.
-`RUST_UI_DIST` is the React UI. The image does not build the island yet. The island is published as one ES module with no runtime imports; the
-whole dependency set is bundled, so the page does not need React or Chakra.
+`RUST_UI_DIST` is the React UI. The island is published as one ES module with no runtime imports;
+the whole dependency set is bundled, so the page does not need React or Chakra.
 
-This package is deliberately **not** wired into the Rust CI: it needs Node and a `node_modules`
-tree, while the rest of the repository is pure Rust. Rebuild it when the pinned versions or
-`src/theme.ts` change, and bump the pins together with the upstream UI version (ADR-113).
+The `plugin-host` stage of the `Dockerfile` builds it from `package-lock.json`, and the quick start
+UI smoke in CI imports it from the running image. `npm run check` is not run in CI. Bump the pins
+together with the upstream UI version (ADR-113).
 
 `src/theme.ts` and the component load/`globalThis` logic are ports of
 `airflow-core/src/airflow/ui/src/{theme.ts,main.tsx,pages/ReactPlugin.tsx}` (Apache-2.0, headers
