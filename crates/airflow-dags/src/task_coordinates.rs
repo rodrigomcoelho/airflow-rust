@@ -336,7 +336,7 @@ async fn load_dags(pool: &PgPool, versions: &[String]) -> Result<HashMap<Uuid, O
         .bind(versions).fetch_all(pool).await?;
     for row in &dag_rows {
         if let Ok(id) = Uuid::parse_str(&row.try_get::<String, _>("id")?) {
-            dags.insert(id, Dag::parse(&airflow_db::serialized_row_data(&row)?.unwrap_or_default()));
+            dags.insert(id, Dag::parse(&airflow_db::serialized_row_data(row)?.unwrap_or_default()));
         }
     }
     Ok(dags)
