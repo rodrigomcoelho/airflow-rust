@@ -19,6 +19,14 @@ pub(super) fn router() -> Router<Original> {
                 .delete(route_48)
                 .fallback(original::proxy),
         )
+        .route(
+            "/api/v2/connections/enqueue-test",
+            get(route_connection_test_status)
+                .post(route_enqueue_connection_test)
+                .patch(route_50)
+                .delete(route_48)
+                .fallback(original::proxy),
+        )
         // The static segment wins, so a connection called `defaults` keeps its methods.
         .route(
             "/api/v2/connections/defaults",
@@ -260,4 +268,18 @@ async fn route_default_connections(State(original): State<Original>, req: Reques
         return original::proxy(State(original), req).await;
     }
     airflow_conn::handle_default_connections(req).await
+}
+
+async fn route_connection_test_status(State(original): State<Original>, req: Request) -> Response {
+    if sent_to_original("AIRFLOW_CONN") {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_conn::handle_connection_test_status(req).await
+}
+
+async fn route_enqueue_connection_test(State(original): State<Original>, req: Request) -> Response {
+    if write_needs_original("AIRFLOW_CONN", &req) {
+        return original::proxy(State(original), req).await;
+    }
+    airflow_conn::handle_enqueue_connection_test(req).await
 }

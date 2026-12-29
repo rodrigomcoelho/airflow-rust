@@ -46,9 +46,8 @@ The inventory probe [`harness/no-python/run.sh`](harness/no-python/run.sh) sends
 per operation and command and records which ones still reach Python
 ([list](harness/no-python/expected.txt)):
 
-- **HTTP:** 36 of 190 operations. 33 are `/ui` data routes used by the React UI (the probe runs in
-  React mode). The other three are `POST /api/v2/connections/enqueue-test`, `/security/users/list/` and
-  `/pluginsv2`.
+- **HTTP:** 35 of 190 operations. 33 are `/ui` data routes used by the React UI (the probe runs in
+  React mode). The other two are `/security/users/list/` and `/pluginsv2`.
 - **CLI:** 94 of 132 commands, as called with minimal arguments. Some of them are native with their
   usual flags (see [CLI](#cli)).
 

@@ -28,7 +28,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 |---|---|---|
 | WK-04 | No Celery task or worker events: Flower and event monitors see no worker | missing |
 | WK-05 | Remote control answers only `ping`: no `revoke`, `shutdown`, `active_queues` or add/cancel consumer, so the `airflow celery` control commands do not act on the Rust worker | missing |
-| WK-06 | Only `ExecuteTask` workloads are decoded (no `ExecuteCallback`) | missing |
+| WK-06 | Only `ExecuteTask` workloads are decoded (no `ExecuteCallback` or `TestConnection`); the scheduler neither dispatches nor expires pending connection tests, so one accepted by `POST /connections/enqueue-test` stays `pending` | missing |
 | WK-08 | `airflow celery worker` accepts only `-q` and `-n`; any other flag exits 2 | missing |
 | WK-09 | Concurrency comes only from `RUST_WORKER_CONCURRENCY` (default 16); `[celery] worker_concurrency`, `worker_autoscale`, pool and umask options are not read | ignored |
 | WK-10 | Result backend: only `db+postgresql`; others are named at start and disabled. `flower_*`, `extra_celery_config`, `celery_app_name` and `[celery_result_backend_transport_options]` are not read | missing |
