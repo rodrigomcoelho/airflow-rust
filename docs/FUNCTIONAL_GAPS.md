@@ -74,7 +74,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | DP-02 | Bundle versions are not recorded on Dag versions, and stale bundle versions are not cleaned | missing |
 | DP-03 | The job row does not record bundle or team names | cosmetic |
 | DP-04 | A file parse timeout creates an import error and stales its Dags; 3.4.1 keeps them | wrong |
-| DP-05 | No `parsing_pre_import_modules` and no `file_parsing_sort_mode` | ignored |
+| DP-05 | No `file_parsing_sort_mode` | ignored |
 | DP-06 | No parse statistics table, `dag_processing.*` metrics or per-file log files | missing |
 | DP-07 | Import errors of deleted files stay until the bundle is deactivated; no import error listeners | wrong |
 | DP-08 | The multi-team checks on plugin classes and timetables are not ported | missing |
@@ -125,7 +125,7 @@ The shared pool reads `[database] sql_alchemy_pool_enabled`, `sql_alchemy_pool_s
 | CFG-03 | `[kubernetes_executor]`, `kubernetes_queue` | no Kubernetes executor |
 | CFG-08 | `[logging] celery_logging_level`, `json_logs`, `task_logs_to_stdout`, `task_log_prefix_template`, `log_formatter_class` | ignored |
 | CFG-09 | `[triggerer] shared_stream_*` | ignored |
-| CFG-11 | `[dag_processor] file_parsing_sort_mode`, `print_stats_interval`, `parsing_pre_import_modules`, `stale_bundle_cleanup_*`, `dag_version_inflation_check_level` | ignored |
+| CFG-11 | `[dag_processor] file_parsing_sort_mode`, `print_stats_interval`, `stale_bundle_cleanup_*`, `dag_version_inflation_check_level` | ignored |
 | CFG-13 | `[logging] dag_processor_log_target`, `dag_processor_log_format`, `dag_processor_child_process_log_directory` | logs go to stdout/stderr only |
 | CFG-15 | `[api] workers`, `worker_timeout`, `worker_refresh_*` (one Rust process) | ignored |
 | CFG-16 | `airflow.cfg`: error texts differ from the reference's tracebacks | cosmetic |
