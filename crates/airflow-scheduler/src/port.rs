@@ -1076,6 +1076,10 @@ pub(crate) async fn handle_attempt_failure(
         "failed"
     };
     queue_task_callback(&mut tx, &row, msg, Some(callback_type)).await?;
+    // Only the purge passes a timeout; its own event comes first (`SJR:4103-4113`).
+    if heartbeat_timeout.is_some() {
+        insert_event_for(&mut *tx, id, "heartbeat timeout", msg).await?;
+    }
     // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
     sqlx::query(
         r#"
@@ -1233,7 +1237,7 @@ impl Scheduler {
             .and_then(|value| value.trim().parse::<f64>().ok())
             .unwrap_or(30.0);
         sqlx::query(
-            "update job set state = 'failed', end_date = now() where job_type = 'SchedulerJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
+            "update job set state = 'failed' where job_type = 'SchedulerJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
         )
         .bind(stale_after)
         .execute(pool)
@@ -2021,7 +2025,7 @@ impl Scheduler {
             .and_then(|value| value.trim().parse::<f64>().ok())
             .unwrap_or(30.0);
         sqlx::query(
-            "update job set state = 'failed', end_date = now() where job_type = 'SchedulerJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
+            "update job set state = 'failed' where job_type = 'SchedulerJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
         )
         .bind(stale_after)
         .execute(self.pool)
