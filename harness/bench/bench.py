@@ -1492,7 +1492,7 @@ def main() -> int:
             "min_serialized_dag_update_interval": 0,
             "steady_samples": STEADY_SAMPLES,
             "queue_sample_interval": QUEUE_SAMPLE_INTERVAL,
-            "scheduler_dag_cache_size": os.environ.get("RUST_SCHEDULER_DAG_CACHE_SIZE") or "128",
+            "scheduler_dag_cache_size": os.environ.get("RUST_SCHEDULER_DAG_CACHE_SIZE") or "512",
         },
     }
     try:

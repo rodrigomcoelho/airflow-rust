@@ -6,20 +6,17 @@
 //! `:690-1233` (critical section: pool, advisory lock, queue) and
 //! `jobs/job.py:283-302,411-424` (job row and heartbeat).
 //!
-//! Scope: enough to drive a manual run with `all_success` upstreams, retries and deferred tasks to
-//! a terminal state with the Python worker. See `docs/research/scheduler.md` for what is deferred.
+//! What still differs from 3.4.1 is listed in `docs/FUNCTIONAL_GAPS_SCHEDULER.md`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, ExecutorName, LOCAL_EXECUTOR_PATH};
-use airflow_dags::task_settings::DagTasks;
 use airflow_dags::timetable_child;
-use airflow_executor::publish;
+use airflow_executor::Publisher;
 use airflow_timetable::{RunInfo, TimetableError};
 
 #[path = "schedule.rs"]
@@ -444,9 +441,6 @@ pub fn resolve_run_options(
     })
 }
 
-/// `(dag_version_id, dag_hash, effective tasks)` of one cached Dag.
-type EffectiveEntry = (String, String, Arc<DagTasks>);
-
 pub struct Scheduler {
     pool: &'static PgPool,
     pub job_id: i32,
@@ -457,6 +451,8 @@ pub struct Scheduler {
     last_orphanage: std::sync::Mutex<Option<std::time::Instant>>,
     last_executor_events: std::sync::Mutex<Option<std::time::Instant>>,
     executor_events_down: std::sync::Mutex<Option<std::time::Instant>>,
+    /// This scheduler's attempts that were with Celery at the end of the previous pass.
+    live_attempts: std::sync::Mutex<HashSet<String>>,
     /// Due Dags whose timetable is not ported, left out of the selection until the given instant.
     not_ported: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Where the Celery result rows live; `Unsupported` for a redis:// or rpc:// backend.
@@ -470,9 +466,6 @@ pub struct Scheduler {
     dag_cache: std::sync::Mutex<crate::dag_cache::DagCache>,
     /// Backoff per run whose scheduling errored, so a broken run does not hot-loop.
     run_failures: std::sync::Mutex<HashMap<String, (u32, std::time::Instant, bool)>>,
-    /// Effective tasks per Dag, keyed by `dag_version_id` plus `dag_hash`: `write_dag` can rewrite
-    /// a version row in place, so the version id alone is not a safe key.
-    effective: std::sync::Mutex<HashMap<String, EffectiveEntry>>,
     /// The parsed `[core] executor` list, validated at start.
     executors: Vec<ExecutorName>,
     /// LocalExecutor supervisor process, when configured.
@@ -625,21 +618,6 @@ where
         .iter()
         .map(|row| (row.get("dag_id"), row.get("version"), row.get("dag_hash")))
         .collect())
-}
-
-/// Cache lookup for the effective tasks of one Dag version (version id and hash must both match).
-fn effective_cached<'a>(
-    cache: &'a HashMap<String, EffectiveEntry>,
-    dag_id: &str,
-    version_id: &str,
-    dag_hash: &str,
-) -> Option<&'a Arc<DagTasks>> {
-    cache
-        .get(dag_id)
-        .filter(|(cached_version, cached_hash, _)| {
-            cached_version == version_id && cached_hash == dag_hash
-        })
-        .map(|(_, _, tasks)| tasks)
 }
 
 /// `prepare_db_for_next_try` for an adopted-nowhere attempt: archive it, successor state NULL.
@@ -952,7 +930,7 @@ async fn lock_attempt(
                )::text as dag_version_id,
                ti.region_index as map_index, ti.region_id::text as region_id, ti.region_index,
                ti.hostname, ti.context_carrier, ti.queue,
-               d.relative_fileloc, d.bundle_name,
+               d.relative_fileloc, d.bundle_name, d.fail_fast, dr.created_dag_version_id,
                dr.logical_date, dr.data_interval_start, dr.data_interval_end, dr.run_after,
                dr.start_date, dr.end_date, dr.clear_number, dr.run_type, dr.state,
                dr.bundle_version, dr.created_dag_version_id::text as created_version, dr.conf, dr.triggering_user_name, dr.partition_key,
@@ -1071,6 +1049,22 @@ pub(crate) async fn handle_attempt_failure(
     guard: Option<FailureGuard<'_>>,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    // A `fail_fast` failure also writes the run's other tasks: lock the DagRun row first, the
+    // order the Execution API and clear use. A Dag without `fail_fast` locks nothing.
+    sqlx::query(
+        r#"
+        select dr.id from dag_run dr
+         where exists (
+             select 1 from task_instance ti
+              join dag d on d.dag_id = ti.dag_id
+              where ti.id = $1::uuid and ti.dag_id = dr.dag_id and ti.run_id = dr.run_id
+                and d.fail_fast)
+         for update of dr
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     let row = lock_attempt(&mut tx, id, heartbeat_timeout).await?;
     let Some(row) = row else {
         return Ok(false);
@@ -1129,6 +1123,9 @@ pub(crate) async fn handle_attempt_failure(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        if row.get::<bool, _>("fail_fast") {
+            airflow_execution::port::stop_remaining_tasks(&mut tx, &row).await?;
+        }
     }
     // `TaskCallbackRequest` (`SJR:4120-4170`): the killed task's callback is queued for the
     // dag-processor while `handle_failure` moves the TI out of its state.
@@ -1250,13 +1247,13 @@ impl Scheduler {
             last_orphanage: std::sync::Mutex::new(None),
             last_executor_events: std::sync::Mutex::new(None),
             executor_events_down: std::sync::Mutex::new(None),
+            live_attempts: Default::default(),
             not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Unsupported,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(16)),
             run_failures: std::sync::Mutex::new(HashMap::new()),
-            effective: std::sync::Mutex::new(HashMap::new()),
             local_executor: None,
             callbacks: Default::default(),
             executors: Vec::new(),
@@ -1334,15 +1331,15 @@ impl Scheduler {
             last_orphanage: std::sync::Mutex::new(None),
             last_executor_events: std::sync::Mutex::new(None),
             executor_events_down: std::sync::Mutex::new(None),
+            live_attempts: Default::default(),
             not_ported: Default::default(),
             result_source,
             warned_asset_timetables: std::sync::Mutex::new(HashSet::new()),
             partition_unreachable_seen: std::sync::Mutex::new(HashSet::new()),
             dag_cache: std::sync::Mutex::new(crate::dag_cache::DagCache::new(
-                crate::dag_cache::DagCache::capacity_from_env(),
+                crate::dag_cache::DagCache::configured_capacity()?,
             )),
             run_failures: std::sync::Mutex::new(HashMap::new()),
-            effective: std::sync::Mutex::new(HashMap::new()),
             executors,
             local_executor,
             callbacks: Default::default(),
@@ -1409,7 +1406,10 @@ impl Scheduler {
 
     /// One pass: create due runs, start them, schedule ready TIs, queue and publish.
     pub async fn run_once(&self) -> Result<RunActions, SchedulerError> {
-        self.heartbeat().await?;
+        // `perform_heartbeat`: a failed heartbeat is logged and the loop goes on.
+        if let Err(err) = self.heartbeat().await {
+            eprintln!("airflow-scheduler: heartbeat failed: {err}");
+        }
         let mut actions = 0;
         // A Dag with unusable data is logged once and skipped for the rest of the pass.
         let mut skipped: HashSet<String> = HashSet::new();
@@ -1423,7 +1423,7 @@ impl Scheduler {
             })
             .unwrap_or(false);
         if due {
-            actions += self.adopt_or_reset_orphaned_tasks().await?;
+            actions += with_db_retries(async || self.adopt_or_reset_orphaned_tasks().await).await?;
             if let Ok(mut last) = self.last_adoption.lock() {
                 *last = Some(std::time::Instant::now());
             }
@@ -1471,9 +1471,9 @@ impl Scheduler {
                 *last = Some(std::time::Instant::now());
             }
         }
-        actions += self.create_scheduled_runs(&mut skipped).await?;
-        actions += self.check_trigger_timeouts().await?;
-        actions += self.check_awaiting_input_timeouts().await?;
+        actions += with_db_retries(async || self.create_scheduled_runs(&mut skipped).await).await?;
+        actions += with_db_retries(async || self.check_trigger_timeouts().await).await?;
+        actions += with_db_retries(async || self.check_awaiting_input_timeouts().await).await?;
         let (finished_events, handed_back) = if let Some(executor) = &self.local_executor {
             executor.ensure_running()?;
             let results = executor.sync(self.pool, self.job_id).await?;
@@ -1502,13 +1502,6 @@ impl Scheduler {
                 *until + std::time::Duration::from_secs(60) > std::time::Instant::now()
             });
         let runs = self.running_runs().await?;
-        {
-            let mut cache = self
-                .effective
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache.retain(|dag_id, _| runs.iter().any(|(active, _, _, _)| active == dag_id));
-        }
         for (dag_id, run_id, needs_verify, latest_version) in &runs {
             if skipped.contains(dag_id) {
                 continue;
@@ -1530,6 +1523,13 @@ impl Scheduler {
         actions += self.mark_backfills_complete().await?;
         let (queued_tis, unsent) = self.queue_scheduled().await?;
         actions += queued_tis;
+        // Looked at after queueing, so a task queued by this pass is seen when it leaves.
+        let finished_events = if self.local_executor.is_none() {
+            // Not a sum: a task repaired from its executor event has also left the live set.
+            finished_events.max(self.finished_since_last_pass().await)
+        } else {
+            finished_events
+        };
         Ok(RunActions {
             actions,
             queued_tis,
@@ -1585,6 +1585,17 @@ impl Scheduler {
         airflow_config::get("scheduler", "task_instance_heartbeat_timeout")
             .and_then(|value| value.trim().parse::<f64>().ok())
             .unwrap_or(300.0)
+    }
+
+    /// The reference's executor event count includes successes: a Celery task ends whenever its
+    /// attempt leaves the executor's states.
+    async fn finished_since_last_pass(&self) -> usize {
+        let live = crate::executor_events::live_attempts(self.pool, self.job_id).await;
+        let mut last = self
+            .live_attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        count_finished(&mut last, live)
     }
 
     /// `process_executor_events` (`SJR:1471-1860`): a terminal Celery row for a live attempt
@@ -2591,11 +2602,27 @@ impl Scheduler {
     }
 }
 
+/// Each attempt is counted once, when it drops out of the live set. The count only decides whether
+/// to sleep, so a failed read is logged and keeps the previous set for the next pass.
+fn count_finished(last: &mut HashSet<String>, live: Result<HashSet<String>, sqlx::Error>) -> usize {
+    match live {
+        Ok(live) => {
+            let finished = last.difference(&live).count();
+            *last = live;
+            finished
+        }
+        Err(err) => {
+            eprintln!("airflow-scheduler: cannot read the tasks in flight: {err}");
+            0
+        }
+    }
+}
+
 /// `[celery] operation_timeout` bounds one publish and `task_publish_max_retries` retries it
 /// (`celery_executor_utils.py:98,489-492`; `celery_executor.py:159,211-225`), so a broker hiccup
 /// does not abort the scheduler loop.
 async fn publish_with_retries(
-    url: &str,
+    publisher: &mut Publisher<'_>,
     queue: &str,
     frame: &Value,
     max_retries: u32,
@@ -2608,7 +2635,7 @@ async fn publish_with_retries(
     );
     let mut last = String::new();
     for attempt in 0..=max_retries {
-        match tokio::time::timeout(timeout, publish(url, queue, frame)).await {
+        match tokio::time::timeout(timeout, publisher.publish(queue, frame)).await {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(err)) => last = err.to_string(),
             Err(_) => last = format!("publish timed out after {timeout:?}"),
@@ -2667,15 +2694,47 @@ impl RunCounter {
     }
 }
 
+/// `run_with_db_retries` (`utils/retries.py`), for the steps 3.4.1 wraps in it: a database error
+/// is tried again, `[database] max_db_retries` attempts in all, before it ends the scheduler.
+/// The step must be safe to run again.
+async fn with_db_retries<T>(
+    mut step: impl AsyncFnMut() -> Result<T, SchedulerError>,
+) -> Result<T, SchedulerError> {
+    let attempts = airflow_config::get("database", "max_db_retries")
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(3);
+    let mut attempt = 1;
+    loop {
+        match step().await {
+            Err(SchedulerError::Database(err)) if attempt < attempts => {
+                eprintln!("airflow-scheduler: database: {err}; retrying ({attempt}/{attempts})");
+                tokio::time::sleep(std::time::Duration::from_millis(500) * attempt).await;
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Run passes until the limit is reached. `num_runs <= 0` means unlimited; with `only_idle` only
 /// idle passes count toward the limit.
+/// `stop` resolves on a stop signal: the pass in hand is finished first, so a queued batch is not
+/// left unpublished, and a second signal drops it.
 pub async fn run_loop(
     scheduler: &Scheduler,
     num_runs: i64,
     only_idle: bool,
+    stop: impl AsyncFnMut(),
 ) -> Result<(), SchedulerError> {
     let idle_sleep = std::time::Duration::from_secs_f64(scheduler.idle_sleep_secs());
-    drive(num_runs, only_idle, idle_sleep, || scheduler.run_once()).await
+    drive(
+        num_runs,
+        only_idle,
+        idle_sleep,
+        || scheduler.run_once(),
+        stop,
+    )
+    .await
 }
 
 /// As 3.4.1, sleep only after an idle pass. A pass with handed-back tasks sleeps too: the next
@@ -2685,16 +2744,35 @@ async fn drive(
     only_idle: bool,
     idle_sleep: std::time::Duration,
     mut pass: impl AsyncFnMut() -> Result<RunActions, SchedulerError>,
+    mut stop: impl AsyncFnMut(),
 ) -> Result<(), SchedulerError> {
     let mut counter = RunCounter::default();
     loop {
-        let done = pass().await?;
+        let mut running = std::pin::pin!(pass());
+        let done = tokio::select! {
+            done = &mut running => done?,
+            () = stop() => {
+                tokio::select! {
+                    done = &mut running => { done?; }
+                    () = stop() => {}
+                }
+                return Ok(());
+            }
+        };
         counter.record(done.idle());
         if counter.should_stop(num_runs, only_idle) {
             return Ok(());
         }
-        if done.idle() || done.handed_back > 0 {
-            tokio::time::sleep(idle_sleep).await;
+        let sleep = done.idle() || done.handed_back > 0;
+        // Also between busy passes: a signal that arrived meanwhile must not start another one.
+        tokio::select! {
+            biased;
+            () = stop() => return Ok(()),
+            () = async {
+                if sleep {
+                    tokio::time::sleep(idle_sleep).await;
+                }
+            } => {}
         }
     }
 }
@@ -2738,6 +2816,7 @@ fn default_params_input(params: Option<Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airflow_dags::task_settings::DagTasks;
 
     fn config(num_runs: i64, only_idle: bool) -> SchedulerConfig {
         SchedulerConfig {
@@ -2764,7 +2843,8 @@ mod tests {
     #[tokio::test]
     async fn a_refused_publish_is_retried_then_errors() {
         let started = std::time::Instant::now();
-        let result = publish_with_retries("redis://127.0.0.1:1/0", "default", &json!({}), 3).await;
+        let mut publisher = Publisher::new("redis://127.0.0.1:1/0");
+        let result = publish_with_retries(&mut publisher, "default", &json!({}), 3).await;
         assert!(result.is_err());
         // Four attempts (default max retries 3) with a pause between them.
         assert!(started.elapsed() >= std::time::Duration::from_millis(400));
@@ -3030,6 +3110,14 @@ mod tests {
         assert!(!counter.should_stop(-1, true));
     }
 
+    #[test]
+    fn a_failed_in_flight_read_keeps_the_previous_set() {
+        let mut last = HashSet::from(["a".to_string()]);
+        assert_eq!(count_finished(&mut last, Err(sqlx::Error::PoolTimedOut)), 0);
+        assert_eq!(count_finished(&mut last, Ok(HashSet::new())), 1);
+        assert_eq!(count_finished(&mut last, Ok(HashSet::new())), 0);
+    }
+
     #[tokio::test]
     async fn only_a_pass_without_progress_sleeps() {
         let pass = |queued_tis, finished_events, handed_back| RunActions {
@@ -3046,11 +3134,50 @@ mod tests {
             (pass(1, 0, 1), true),
         ] {
             let hour = std::time::Duration::from_secs(3600);
-            let run = drive(2, false, hour, async || Ok(result));
+            let run = drive(
+                2,
+                false,
+                hour,
+                async || Ok(result),
+                async || std::future::pending().await,
+            );
             let slept = tokio::time::timeout(std::time::Duration::from_millis(100), run)
                 .await
                 .is_err();
             assert_eq!(slept, sleeps, "{result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_signal_finishes_the_pass_in_hand_and_a_second_one_drops_it() {
+        for (signals, finished) in [(1, 1), (2, 0)] {
+            let (send, mut receive) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let (mut started, mut done) = (0, 0);
+            drive(
+                0,
+                false,
+                std::time::Duration::ZERO,
+                async || {
+                    started += 1;
+                    for _ in 0..signals {
+                        send.send(()).expect("signal");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    done += 1;
+                    Ok(RunActions {
+                        actions: 1,
+                        queued_tis: 1,
+                        finished_events: 0,
+                        handed_back: 0,
+                    })
+                },
+                async || {
+                    receive.recv().await;
+                },
+            )
+            .await
+            .expect("stopped");
+            assert_eq!((started, done), (1, finished), "{signals} signals");
         }
     }
 
@@ -3073,20 +3200,27 @@ mod tests {
         assert!(!facts.upstream.contains_key("a"));
     }
 
-    #[test]
-    fn effective_cache_misses_when_a_version_is_rewritten_in_place() {
-        let data = serde_json::json!({"dag": {"dag_id": "d", "tasks": []}});
-        let tasks = Arc::new(DagTasks::from_data(&data));
-        let mut cache = HashMap::new();
-        cache.insert(
-            "d".to_string(),
-            ("v1".to_string(), "hash-a".to_string(), Arc::clone(&tasks)),
-        );
-        assert!(effective_cached(&cache, "d", "v1", "hash-a").is_some());
-        assert!(
-            effective_cached(&cache, "d", "v1", "hash-b").is_none(),
-            "a rewritten version row must not reuse the old effective tasks"
-        );
+    #[tokio::test]
+    async fn a_database_error_is_retried_and_other_errors_are_not() {
+        let mut calls = 0;
+        let done = with_db_retries(async || {
+            calls += 1;
+            if calls < 3 {
+                return Err(SchedulerError::Database(sqlx::Error::PoolTimedOut));
+            }
+            Ok(calls)
+        })
+        .await;
+        assert_eq!(done.expect("third attempt"), 3);
+
+        let mut calls = 0;
+        let failed: Result<(), _> = with_db_retries(async || {
+            calls += 1;
+            Err(SchedulerError::Config("no".into()))
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(calls, 1);
     }
 
     /// A database without `celery_taskmeta` (Celery creates it lazily) must not end the pass:
@@ -3132,13 +3266,13 @@ mod tests {
             last_orphanage: Mutex::new(None),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
+            live_attempts: Default::default(),
             not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Metadata,
             warned_asset_timetables: Mutex::new(HashSet::new()),
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
-            effective: Mutex::new(HashMap::new()),
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)
                 .expect("valid executor config"),
             local_executor: None,
@@ -3262,6 +3396,67 @@ mod tests {
                 .expect("pool"),
         ));
         assert_eq!(narrow.start_queued_runs().await.expect("pool of one"), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_failure_the_scheduler_finds_stops_a_fail_fast_run() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        let pool = scheduler_on(&scratch.dsn()).await.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_draining, is_stale, bundle_name, fileloc,
+                             timetable_type, partition_mapper_info, max_active_tasks,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits,
+                             fail_fast)
+            values ('ff', false, false, false, 'dags-folder', '/opt/airflow/dags/ff.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false, true);
+            insert into dag_version (id, version_number, dag_id, bundle_name, created_at, last_updated)
+            values ('00000000-0000-4000-8000-0000000000f1'::uuid, 1, 'ff', 'dags-folder', now(), now());
+            insert into serialized_dag (id, dag_id, data, created_at, last_updated, dag_hash, dag_version_id)
+            values (gen_random_uuid(), 'ff',
+                    '{"dag": {"tasks": [{"__var": {"task_id": "a"}, "__type": "operator"}, {"__var": {"task_id": "b"}, "__type": "operator"}]}}',
+                    now(), now(), 'h', '00000000-0000-4000-8000-0000000000f1'::uuid);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            values (nextval('dag_run_id_seq'), 'ff', 'r', 'manual', now(), 'running', now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, state, working_set)
+            values ('00000000-0000-4000-8000-0000000000fa'::uuid, 'a', 'ff', 'r', 1, 0,
+                    'default_pool', 1, 'default', 'running', true),
+                   ('00000000-0000-4000-8000-0000000000fb'::uuid, 'b', 'ff', 'r', 0, 0,
+                    'default_pool', 1, 'default', 'scheduled', true);
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        assert!(
+            handle_attempt_failure(
+                pool,
+                "00000000-0000-4000-8000-0000000000fa",
+                &["running"],
+                "lost",
+                None,
+                None,
+            )
+            .await
+            .expect("failure")
+        );
+        let states: Vec<(String, String)> = sqlx::query_as(
+            "select task_id, state from task_instance where working_set order by task_id",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("states");
+        assert_eq!(
+            states,
+            [
+                ("a".to_string(), "failed".to_string()),
+                ("b".to_string(), "skipped".to_string())
+            ]
+        );
     }
 
     /// The log row is the record of what was done (and the stuck counter): a state change does not

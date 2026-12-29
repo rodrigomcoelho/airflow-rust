@@ -322,13 +322,13 @@ export function mountView(element: HTMLElement | null, payload: MountPayload): v
   // `globalThis.ChakraUISystem` at module scope must see the host theme, like it does upstream.
   systemFor(payload.theme);
 
-  const root = createRoot(element);
   const previous = views.get(id);
   if (previous !== undefined) {
     // Reuse the root: a parent refresh must not remount the plugin (and lose its state).
     previous.root.render(<View payload={payload} />);
     return;
   }
+  const root = createRoot(element);
   root.render(<View payload={payload} />);
   views.set(id, { root });
 }

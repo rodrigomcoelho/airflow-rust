@@ -9,7 +9,7 @@ pub mod result_backend;
 pub mod tls;
 
 pub use port::{
-    BundleInfo, CeleryStatus, PublishError, TerminalStatus, TiRef, TokenError, Workload,
+    BundleInfo, CeleryStatus, PublishError, Publisher, TerminalStatus, TiRef, TokenError, Workload,
     WorkloadType, frame, poll, poll_many, publish, revoke, token,
 };
 pub use tls::RedisTls;

@@ -10,6 +10,7 @@ pub(crate) fn run(args: &[String]) -> Option<i32> {
             // through the original (Python) worker.
             let mut queues: Option<String> = None;
             let mut nodename: Option<String> = None;
+            let mut concurrency: Option<String> = None;
             let mut index = 0;
             while index < rest.len() {
                 match rest[index].as_str() {
@@ -20,6 +21,16 @@ pub(crate) fn run(args: &[String]) -> Option<i32> {
                     "-n" | "--hostname" => {
                         nodename = rest.get(index + 1).cloned();
                         index += 1;
+                    }
+                    "-c" | "--concurrency" => {
+                        concurrency = rest.get(index + 1).cloned();
+                        index += 1;
+                    }
+                    flag if flag.starts_with("--concurrency=") => {
+                        concurrency = Some(flag["--concurrency=".len()..].to_string());
+                    }
+                    flag if flag.starts_with("-c") && flag.len() > 2 => {
+                        concurrency = Some(flag[2..].to_string());
                     }
                     flag if flag.starts_with("--queues=") => {
                         queues = Some(flag["--queues=".len()..].to_string());
@@ -40,6 +51,11 @@ pub(crate) fn run(args: &[String]) -> Option<i32> {
                 {
                     // `-q a,b` is a comma-delimited list of queues, as in the Celery worker.
                     worker.env("RUST_WORKER_QUEUE", queues);
+                }
+                if let Some(concurrency) = concurrency
+                    && std::env::var_os("RUST_WORKER_CONCURRENCY").is_none()
+                {
+                    worker.env("RUST_WORKER_CONCURRENCY", concurrency);
                 }
                 if let Some(nodename) = nodename
                     && std::env::var_os("RUST_WORKER_NODENAME").is_none()

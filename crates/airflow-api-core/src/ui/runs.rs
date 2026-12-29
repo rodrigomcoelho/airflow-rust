@@ -1757,7 +1757,7 @@ pub async fn clear_task_instances(
             "dry_run": request.dry_run,
             "only_failed": request.only_failed,
             "only_running": false,
-            "reset_dag_runs": false,
+            "reset_dag_runs": true,
             "dag_run_id": run_id,
             "task_ids": task_ids,
             "include_upstream": request.include_upstream,

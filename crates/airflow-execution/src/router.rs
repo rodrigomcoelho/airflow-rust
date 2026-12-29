@@ -1003,13 +1003,20 @@ fn default_map_index() -> i32 {
 
 /// A path parameter FastAPI typed as `int` but the caller sent something else.
 fn path_int_error(name: &str, input: &str) -> Response {
+    param_error("path", name, "int_parsing", INT_PARSING, input)
+}
+
+const INT_PARSING: &str = "Input should be a valid integer, unable to parse string as an integer";
+
+/// FastAPI's answer to a path or query parameter it cannot read.
+fn param_error(place: &str, name: &str, kind: &str, msg: &str, input: &str) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
         [(header::CONTENT_TYPE, "application/json")],
         serde_json::json!({"detail": [{
-            "type": "int_parsing",
-            "loc": ["path", name],
-            "msg": "Input should be a valid integer, unable to parse string as an integer",
+            "type": kind,
+            "loc": [place, name],
+            "msg": msg,
             "input": input,
         }]})
         .to_string(),
@@ -1826,8 +1833,18 @@ fn parse_event_query(
                     );
                 }
             },
-            "ascending" => query.ascending = text != "false",
-            "limit" => query.limit = text.parse().ok(),
+            "ascending" => {
+                query.ascending = crate::hitl::lax_bool(&serde_json::Value::String(text.clone()))
+                    .map_err(|kind| {
+                        let msg = "Input should be a valid boolean, unable to interpret input";
+                        param_error("query", "ascending", kind, msg, &text)
+                    })?
+            }
+            "limit" => {
+                query.limit = Some(text.trim().parse().map_err(|_| {
+                    param_error("query", "limit", "int_parsing", INT_PARSING, &text)
+                })?)
+            }
             "partition_key" => query.partition_key = Some(text),
             "partition_key_regexp_pattern" => query.partition_key_regexp = Some(text),
             "extra" => {
@@ -2669,6 +2686,18 @@ async fn get_previous_dag_run_compat(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asset_event_query_reads_limit_and_ascending_like_fastapi() {
+        let (query, ..) = parse_event_query(Some("ascending=False&limit=5")).expect("valid");
+        assert_eq!((query.ascending, query.limit), (false, Some(5)));
+        let (query, ..) = parse_event_query(Some("ascending=0")).expect("valid");
+        assert_eq!((query.ascending, query.limit), (false, None));
+        for bad in ["limit=abc", "limit=", "ascending=maybe"] {
+            let response = parse_event_query(Some(bad)).err().expect(bad);
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        }
+    }
 
     fn claims(sub: &str, scope: Option<&str>) -> airflow_auth::Claims {
         airflow_auth::Claims {

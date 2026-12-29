@@ -11,17 +11,12 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::mapped::{self, PinnedDag, Region};
+use crate::mapped::{self, PUBLIC_MAP_INDEX, PinnedDag, Region};
 use crate::port::ExecutionError;
 use crate::task_reads::Filters;
 
 /// `SENTINEL_REGION_ID` (`models/dynamic_region.py:55`).
 const SENTINEL: Uuid = Uuid::nil();
-
-/// `public_map_index_expression` (`task_coordinates.py:106-112`).
-const PUBLIC_INDEX: &str = "case when ti.region_id = '00000000-0000-0000-0000-000000000000' \
-     or exists (select 1 from dynamic_region r where r.id = ti.region_id and r.node_id = ti.task_id) \
-     then ti.region_index else -1 end";
 
 fn internal(message: impl Into<String>) -> ExecutionError {
     ExecutionError::Internal(message.into())
@@ -237,7 +232,7 @@ impl<'a> Resolver<'a> {
         let task_ids: Vec<String> = tasks.iter().map(|task| task.1.clone()).collect();
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "select ti.id, ti.run_id, ti.task_id, ti.state, ti.region_id, ti.region_index, \
-                    ti.dag_version_id, {PUBLIC_INDEX} as slot \
+                    ti.dag_version_id, {PUBLIC_MAP_INDEX} as slot \
                from task_instance ti where ti.working_set is true and ti.dag_id = $1 \
                  and (ti.run_id, ti.task_id) in \
                      (select u.r, u.t from unnest($2::text[], $3::text[]) as u(r, t))"
@@ -356,7 +351,7 @@ async fn group_tasks(
           where ti.dag_id = $1 and ti.working_set and ti.task_id = any($6::text[])
           {COORDINATES}"
         )
-        .replace("{PUBLIC}", PUBLIC_INDEX),
+        .replace("{PUBLIC}", PUBLIC_MAP_INDEX),
     ))
     .bind(dag_id)
     .bind(map_index)
@@ -421,7 +416,7 @@ pub async fn count(
             and ti.region_id <> '00000000-0000-0000-0000-000000000000' \
           {COORDINATES}"
         )
-        .replace("{PUBLIC}", PUBLIC_INDEX),
+        .replace("{PUBLIC}", PUBLIC_MAP_INDEX),
     ))
     .bind(dag_id)
     .bind(filters.map_index)
@@ -451,7 +446,7 @@ pub async fn count(
                       else ($10::text[] is null or ti.state = any($10)) end) \
           {COORDINATES}"
         )
-        .replace("{PUBLIC}", PUBLIC_INDEX),
+        .replace("{PUBLIC}", PUBLIC_MAP_INDEX),
     ))
     .bind(dag_id)
     .bind(filters.map_index)
@@ -482,7 +477,7 @@ pub async fn states(
            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
           where ti.dag_id = $1 and ti.working_set {COORDINATES}"
         )
-        .replace("{PUBLIC}", PUBLIC_INDEX),
+        .replace("{PUBLIC}", PUBLIC_MAP_INDEX),
     ))
     .bind(dag_id)
     .bind(filters.map_index)
@@ -509,7 +504,7 @@ pub async fn states(
                from task_instance ti \
               where ti.working_set and ti.id = any($1::uuid[]) \
                 and ($2::int is null or {PUBLIC} = $2)"
-                .replace("{PUBLIC}", PUBLIC_INDEX),
+                .replace("{PUBLIC}", PUBLIC_MAP_INDEX),
         ))
         .bind(&ids)
         .bind(filters.map_index)
@@ -579,7 +574,7 @@ pub async fn breadcrumbs(
           where ti.working_set and ti.dag_id = $1 and ti.run_id = $2 \
             and ti.state = any($3::text[]) \
           order by ti.task_id, {PUBLIC}, ti.region_id, ti.region_index"
-            .replace("{PUBLIC}", PUBLIC_INDEX),
+            .replace("{PUBLIC}", PUBLIC_MAP_INDEX),
     ))
     .bind(dag_id)
     .bind(run_id)
@@ -647,7 +642,7 @@ async fn previous_candidates(
             and ($8::text is null or ti.run_id = $8) \
           order by dr.logical_date desc, ti.region_index desc \
           limit $9"
-            .replace("{PUBLIC}", PUBLIC_INDEX),
+            .replace("{PUBLIC}", PUBLIC_MAP_INDEX),
     ))
     .bind(dag_id)
     .bind(task_id)
@@ -719,7 +714,7 @@ async fn load_previous_row(pool: &PgPool, id: Uuid) -> Result<Option<PreviousRow
            from task_instance ti \
            join dag_run dr on dr.dag_id = ti.dag_id and dr.run_id = ti.run_id \
           where ti.id = $1 and ti.working_set is true"
-            .replace("{PUBLIC}", PUBLIC_INDEX),
+            .replace("{PUBLIC}", PUBLIC_MAP_INDEX),
     ))
     .bind(id)
     .fetch_all(pool)
@@ -926,10 +921,5 @@ mod tests {
         assert_eq!(mapped::loop_position(&regions, nested, 0, "body").unwrap(), Some((original, 3)));
         assert_eq!(mapped::loop_position(&regions, original, 1, "body").unwrap(), Some((original, 1)));
         assert_eq!(mapped::loop_position(&regions, nested, 0, "other").unwrap(), None);
-    }
-
-    #[test]
-    fn a_public_index_keeps_a_tasks_own_expansion_only() {
-        assert!(PUBLIC_INDEX.contains("r.node_id = ti.task_id"));
     }
 }

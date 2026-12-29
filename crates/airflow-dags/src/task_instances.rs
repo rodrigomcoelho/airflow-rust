@@ -719,16 +719,27 @@ async fn trigger_and_job(
     Ok((Some(trigger), job))
 }
 
+/// The Dag versions already read for this answer: the rows of a page mostly share one.
+type Versions = HashMap<String, Option<DagVersion>>;
+
 async fn row_to_ti(
     pool: &PgPool,
     row: &sqlx::postgres::PgRow,
+    versions: &mut Versions,
 ) -> Result<TaskInstance, sqlx::Error> {
     let dag_version_id: Option<String> = row.try_get("dag_version_id")?;
     let raw_dag_version_id = dag_version_id
         .as_deref()
         .and_then(|id| Uuid::parse_str(id).ok());
     let dag_version = match dag_version_id {
-        Some(id) => version_by_id(pool, &id).await?,
+        Some(id) => match versions.get(&id) {
+            Some(version) => version.clone(),
+            None => {
+                let version = version_by_id(pool, &id).await?;
+                versions.insert(id, version.clone());
+                version
+            }
+        },
         None => None,
     };
     let executor_config: Option<Vec<u8>> = row.try_get("executor_config")?;
@@ -1008,10 +1019,11 @@ async fn task_needs_expansion(
     .fetch_optional(pool)
     .await?
     .flatten();
-    let data: Option<serde_json::Value> = match version {
+    let row = match version {
         Some(version) => {
-            sqlx::query_scalar(
-                "select data from serialized_dag where dag_version_id = $1::uuid limit 1",
+            sqlx::query(
+                "select data, data_compressed from serialized_dag \
+                 where dag_version_id = $1::uuid limit 1",
             )
             .bind(version)
             .fetch_optional(pool)
@@ -1019,17 +1031,23 @@ async fn task_needs_expansion(
         }
         None => None,
     };
-    let data =
-        match data {
-            Some(data) => Some(data),
-            None => sqlx::query_scalar(
-                "select s.data from dag_version v join serialized_dag s on s.dag_version_id = v.id \
+    let row = match row {
+        Some(row) => Some(row),
+        None => {
+            sqlx::query(
+                "select s.data, s.data_compressed from dag_version v \
+                 join serialized_dag s on s.dag_version_id = v.id \
                  where v.dag_id = $1 order by v.version_number desc limit 1",
             )
             .bind(dag_id)
             .fetch_optional(pool)
-            .await?,
-        };
+            .await?
+        }
+    };
+    let data = match row {
+        Some(row) => airflow_db::serialized_row_data(&row)?,
+        None => None,
+    };
     let Some(data) = data else {
         return Err(ApiError::NotFound(format!(
             "The Dag with ID: `{dag_id}` was not found"
@@ -1145,8 +1163,9 @@ pub async fn mapped_task_instances(
         .fetch_all(pool)
         .await?;
     let mut task_instances = Vec::with_capacity(rows.len());
+    let mut versions = Versions::new();
     for row in &rows {
-        task_instances.push(row_to_ti(pool, row).await?);
+        task_instances.push(row_to_ti(pool, row, &mut versions).await?);
     }
     enrich(pool, &mut task_instances).await?;
     Ok(TaskInstanceCollection {
@@ -1167,7 +1186,7 @@ pub(crate) async fn by_id(pool: &PgPool, id: &str) -> Result<Option<TaskInstance
         .await?;
     match row {
         Some(row) => {
-            let mut instance = row_to_ti(pool, &row).await?;
+            let mut instance = row_to_ti(pool, &row, &mut Versions::new()).await?;
             enrich(pool, std::slice::from_mut(&mut instance)).await?;
             Ok(Some(instance))
         }
@@ -1194,9 +1213,10 @@ pub(crate) async fn by_ids_ordered(
         by_id.insert(id, row);
     }
     let mut task_instances = Vec::with_capacity(rows.len());
+    let mut versions = Versions::new();
     for id in ids {
         if let Some(row) = by_id.get(id) {
-            task_instances.push(row_to_ti(pool, row).await?);
+            task_instances.push(row_to_ti(pool, row, &mut versions).await?);
         }
     }
     enrich(pool, &mut task_instances).await?;
@@ -1220,8 +1240,9 @@ pub async fn by_ids(pool: &PgPool, ids: &[String]) -> Result<TaskInstanceCollect
         .fetch_all(pool)
         .await?;
     let mut task_instances = Vec::with_capacity(rows.len());
+    let mut versions = Versions::new();
     for row in &rows {
-        task_instances.push(row_to_ti(pool, row).await?);
+        task_instances.push(row_to_ti(pool, row, &mut versions).await?);
     }
     enrich(pool, &mut task_instances).await?;
     let total = task_instances.len() as i64;
@@ -1257,8 +1278,9 @@ async fn load_task_instances(
     rows: &[sqlx::postgres::PgRow],
 ) -> Result<Vec<TaskInstance>, sqlx::Error> {
     let mut task_instances = Vec::with_capacity(rows.len());
+    let mut versions = Versions::new();
     for row in rows {
-        task_instances.push(row_to_ti(pool, row).await?);
+        task_instances.push(row_to_ti(pool, row, &mut versions).await?);
     }
     enrich(pool, &mut task_instances).await?;
     Ok(task_instances)
@@ -1553,16 +1575,16 @@ async fn dag_for_run_or_latest(
         .await?;
         if let Some((version_id, bundle_version)) = row {
             if let Some(version_id) = version_id.as_deref() {
-                let dag: Option<serde_json::Value> = sqlx::query_scalar(
-                    "select s.data->'dag' from dag_version v \
+                let row = sqlx::query(
+                    "select s.data->'dag' as dag, s.data_compressed from dag_version v \
                      join serialized_dag s on s.dag_version_id = v.id \
                      where v.id = $1::uuid limit 1",
                 )
                 .bind(version_id)
                 .fetch_optional(pool)
                 .await?;
-                if dag.is_some() {
-                    return Ok(dag);
+                if let Some(row) = row {
+                    return airflow_db::serialized_row_dag(&row).map(Some);
                 }
             }
             if version_id.is_none() || bundle_version.as_deref().is_none_or(str::is_empty) {
@@ -1617,7 +1639,7 @@ pub async fn task_instance(
         .fetch_optional(pool)
         .await?;
     let Some(row) = row else { return Ok(None) };
-    let mut instance = row_to_ti(pool, &row).await?;
+    let mut instance = row_to_ti(pool, &row, &mut Versions::new()).await?;
     enrich(pool, std::slice::from_mut(&mut instance)).await?;
     Ok(Some(instance))
 }

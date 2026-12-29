@@ -28,6 +28,21 @@ pub async fn mark_stale(
     .await
 }
 
+/// `clear_orphaned_import_errors` (`manager.py`): a file that is gone has no error any more.
+/// `live` holds the parse units and the definitions inside them.
+pub async fn clear_orphaned_import_errors(
+    pool: &PgPool,
+    bundle_name: &str,
+    live: &[String],
+) -> sqlx::Result<()> {
+    sqlx::query("delete from import_error where bundle_name = $1 and filename <> all($2)")
+        .bind(bundle_name)
+        .bind(live)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 type StaleDagRow = (
     String,
     Option<String>,
@@ -372,25 +387,31 @@ pub async fn duplicate_warnings(
     bundle_name: &str,
     parsed: &[(String, String)],
 ) -> sqlx::Result<Vec<(String, String)>> {
+    let dag_ids: Vec<&str> = parsed.iter().map(|(dag_id, _)| dag_id.as_str()).collect();
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "select dag_id, bundle_name, relative_fileloc from dag \
+         where dag_id = any($1) and not is_stale",
+    )
+    .bind(&dag_ids)
+    .fetch_all(pool)
+    .await?;
+    let registered: HashMap<String, (String, Option<String>)> = rows
+        .into_iter()
+        .map(|(dag_id, bundle, file)| (dag_id, (bundle, file)))
+        .collect();
     let mut warnings = Vec::new();
     for (dag_id, relative_fileloc) in parsed {
-        let existing: Option<(String, Option<String>)> = sqlx::query_as(
-            "select bundle_name, relative_fileloc from dag where dag_id = $1 and not is_stale",
-        )
-        .bind(dag_id)
-        .fetch_optional(pool)
-        .await?;
-        let Some((existing_bundle, existing_file)) = existing else {
+        let Some((existing_bundle, existing_file)) = registered.get(dag_id) else {
             continue;
         };
-        if existing_bundle == bundle_name
+        if *existing_bundle == bundle_name
             && existing_file.as_deref() == Some(relative_fileloc.as_str())
         {
             continue;
         }
         let message = format!(
             "Also registered from '{}' (bundle: '{}'), which is now overwritten by this file. See the FAQ on duplicate dag_id warnings for details.",
-            existing_file.unwrap_or_default(),
+            existing_file.as_deref().unwrap_or_default(),
             existing_bundle
         );
         warnings.push((dag_id.clone(), message));
