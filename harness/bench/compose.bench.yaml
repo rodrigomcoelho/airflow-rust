@@ -8,14 +8,21 @@ x-bench-env: &bench-env
   AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "30"
   AIRFLOW__DAG_PROCESSOR__DAG_FILE_PROCESSOR_TIMEOUT: "1800"
   AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL: "0"
+  # Above the largest `--mapped` run; the default is 1024.
+  AIRFLOW__CORE__MAX_MAP_LENGTH: "10000"
 
 services:
+  postgres:
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
   airflow-apiserver:
     environment: *bench-env
     ports: !override
       - "127.0.0.1:18080:8080"
   airflow-scheduler:
-    environment: *bench-env
+    environment:
+      <<: *bench-env
+      # Rust only: set it in the shell to compare cache sizes.
+      RUST_SCHEDULER_DAG_CACHE_SIZE: "${RUST_SCHEDULER_DAG_CACHE_SIZE:-128}"
   airflow-dag-processor:
     environment: *bench-env
   airflow-worker:
