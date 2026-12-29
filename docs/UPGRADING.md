@@ -70,6 +70,13 @@ On 0.3.0, a later `docker compose up -d` that recreates the services still fails
 running, because the old API server is removed before they finish. Stop the services that run tasks
 first: `docker compose stop airflow-scheduler airflow-worker`.
 
+In the compose file of the releases after 0.3.0, `up -d` that replaces the API server first stops the
+scheduler and the worker and waits for their tasks, because their `depends_on` for
+`airflow-apiserver` sets `restart: true`. This needs a recent Compose: it worked on 2.32.0, 2.40.3,
+5.1.3 and 5.8.1, and the running task still failed on 2.27.0. A task that runs longer than
+`stop_grace_period` is still killed. If you keep your own compose file, add it too. With an older
+Compose, keep stopping them yourself first.
+
 Do not keep the 0.2.0 compose file with the 0.3.0 image. The services start and look healthy, but
 the worker and the scheduler get 10 seconds instead of 5 minutes to finish their tasks on a stop, and the API server
 has no `RUST_API_BACKFILL_CHILD`, so a manual run with a `logical_date` of a Dag with a plugin
