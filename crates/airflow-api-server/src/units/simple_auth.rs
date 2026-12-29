@@ -43,23 +43,37 @@ const ASSETS: [Asset; 3] = [
         "assets/index-Cuh_ZP3x.js",
         include_bytes!("../../assets/simple-auth/index-Cuh_ZP3x.js"),
         "text/javascript; charset=utf-8",
-        "\"1fdca36ec3ba25c5c311d1b8ed567004\"",
+        if AMD64 {
+            "\"6bcd1bdb98e92f8f8e6f6fd372432feb\""
+        } else {
+            "\"1fdca36ec3ba25c5c311d1b8ed567004\""
+        },
     ),
     (
         "pin_32.png",
         include_bytes!("../../assets/simple-auth/pin_32.png"),
         "image/png",
-        "\"f3d55549ab2299062bfc3325776ce0b5\"",
+        if AMD64 {
+            "\"b609561e4166baf4991f79c1a7643775\""
+        } else {
+            "\"f3d55549ab2299062bfc3325776ce0b5\""
+        },
     ),
     (
         "pin_100.png",
         include_bytes!("../../assets/simple-auth/pin_100.png"),
         "image/png",
-        "\"0476e0a7711d31fc80f06f5d821496c3\"",
+        if AMD64 {
+            "\"bce5d19588b854a18b0061591bb68f71\""
+        } else {
+            "\"0476e0a7711d31fc80f06f5d821496c3\""
+        },
     ),
 ];
+/// The amd64 and arm64 images were built apart, so the files' times and `ETag`s differ.
+const AMD64: bool = cfg!(target_arch = "x86_64");
 /// Modification time of those files in the image.
-const MTIME: i64 = 1_796_989_682;
+const MTIME: i64 = if AMD64 { 1_796_989_623 } else { 1_796_989_682 };
 /// `GZipMiddleware`'s `minimum_size`; images are never compressed.
 const GZIP_MINIMUM: usize = 1024;
 
@@ -525,7 +539,11 @@ mod tests {
         assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
         assert_eq!(
             response.headers()[header::LAST_MODIFIED],
-            "Fri, 11 Dec 2026 11:48:02 GMT"
+            if AMD64 {
+                "Fri, 11 Dec 2026 11:47:03 GMT"
+            } else {
+                "Fri, 11 Dec 2026 11:48:02 GMT"
+            }
         );
         let (tags, since) = (format!("\"x\", W/{}", pin.3), http_date(MTIME));
         for sent in [

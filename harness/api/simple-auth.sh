@@ -80,7 +80,9 @@ if "content-encoding" in headers:
 for name in keep:
     if name in headers:
         print(f"{name}: {headers[name]}")
-print(hashlib.md5(open(sys.argv[2], "rb").read()).hexdigest())
+body = open(sys.argv[2], "rb").read()
+# `curl -I` writes the headers, date and server included, where the body goes.
+print(hashlib.md5(b"" if body.startswith(b"HTTP/") else body).hexdigest())
 PY
 }
 
@@ -96,10 +98,13 @@ pages() {
     page "GET $file" "$path"
     page "GET gzip $file" -H 'Accept-Encoding: gzip' "$path"
     page "HEAD $file" -I "$path"
-    page "not modified since $file" -H 'If-Modified-Since: Fri, 11 Dec 2026 11:48:02 GMT' "$path"
+    # The image's own date and tag: they differ between the amd64 and arm64 images.
+    curl -sS -o /dev/null -D "$TMP/seen" "$REF/auth/static/$file"
+    page "not modified since $file" \
+      -H "If-Modified-Since: $(sed -n 's/^last-modified: *//Ip' "$TMP/seen" | tr -d '\r')" "$path"
+    page "tag $file" -H "If-None-Match: $(sed -n 's/^etag: *//Ip' "$TMP/seen" | tr -d '\r')" "$path"
     page "stale tag $file" -H 'If-None-Match: "x"' "$path"
   done
-  page "tag" -H 'If-None-Match: "f3d55549ab2299062bfc3325776ce0b5"' "$base/auth/static/pin_32.png"
   page "range" -H 'Range: bytes=0-9' "$base/auth/static/pin_32.png"
 }
 
