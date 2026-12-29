@@ -12,17 +12,16 @@
 //! visible plugin links (or for operator XCom links when a custom `core.xcom_backend` is set).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
-use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::api_error::ApiError;
+use crate::one_shot_child;
 use crate::task_coordinates::{ResolvedScope, resolve_scope};
 use crate::task_scope::{Error as ScopeError, Scope};
 
@@ -504,24 +503,8 @@ async fn plugin_registry() -> Result<Arc<Registry>, ApiError> {
 async fn run_child(request: &Value) -> Result<Value, ApiError> {
     let command = std::env::var("RUST_API_CHILD")
         .map_err(|_| ApiError::NotPorted("RUST_API_CHILD is not configured".to_string()))?;
-    let mut child = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&command)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| ApiError::Internal(format!("extra links child: {err}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(request.to_string().as_bytes())
-            .await
-            .map_err(|err| ApiError::Internal(format!("extra links child: {err}")))?;
-    }
-    let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
+    let output = one_shot_child::output(&command, request, Duration::from_secs(120))
         .await
-        .map_err(|_| ApiError::Internal("extra links child timed out".to_string()))?
         .map_err(|err| ApiError::Internal(format!("extra links child: {err}")))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let line = stdout
