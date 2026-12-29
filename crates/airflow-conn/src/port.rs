@@ -105,18 +105,17 @@ impl ConnectionCollection {
 /// `[api] fallback_page_limit` clamped by `[api] maximum_page_limit` — the page a request without
 /// `limit` gets (`parameters/base.py:47,116-117`).
 fn api_conf(key: &str, default: i64) -> i64 {
-    std::env::var(key)
-        .ok()
-        .and_then(|value| value.parse().ok())
+    airflow_config::get("api", key)
+        .and_then(|value| value.trim().parse().ok())
         .unwrap_or(default)
 }
 
 fn maximum_page_limit() -> i64 {
-    api_conf("AIRFLOW__API__MAXIMUM_PAGE_LIMIT", 100)
+    api_conf("maximum_page_limit", 100)
 }
 
 fn page_limit() -> i64 {
-    api_conf("AIRFLOW__API__FALLBACK_PAGE_LIMIT", 50).min(maximum_page_limit())
+    api_conf("fallback_page_limit", 50).min(maximum_page_limit())
 }
 
 fn database_error(err: sqlx::Error) -> String {
@@ -1935,7 +1934,8 @@ fn connection_extra(
     let stored = if is_extra_encrypted {
         match decrypt_to_string(stored) {
             Some(plain) => plain,
-            None => return Ok(None),
+            // As `get_extra`: an empty answer would read as "no extra" and hide a wrong key.
+            None => return Err("cannot decrypt connection extra: check the Fernet key".into()),
         }
     } else {
         stored.to_string()
@@ -2560,7 +2560,7 @@ mod tests {
             Ok(Some(r#"{"password": "***", "host": "h"}"#.to_string()))
         );
         // Encrypted extras are not decrypted (documented shortcut).
-        assert_eq!(connection_extra(Some(r#"{"a":1}"#), true), Ok(None));
+        assert!(connection_extra(Some(r#"{"a":1}"#), true).is_err());
         assert!(connection_extra(Some("not json"), false).is_err());
     }
 

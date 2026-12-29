@@ -222,7 +222,7 @@ pub async fn handle_test_connection(req: Request) -> Result<Response, Box<Reques
     };
     let multi_team = airflow_config::multi_team();
     let (parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, 1 << 20).await else {
+    let Ok(bytes) = axum::body::to_bytes(body, crate::original::MAX_PROXY_BODY).await else {
         return Err(Box::new(Rebuilt::new(&parts, Bytes::new()).request()));
     };
     let decline = |parts: &Parts| Err(Box::new(Rebuilt::new(parts, bytes.clone()).request()));
@@ -319,7 +319,7 @@ use airflow_api_core::admin_write::{ParsedBulkAction, PoolPatchInput, TeamBody};
 use airflow_auth::Claims;
 use airflow_dags::bulk::{ActionKind, BulkActionError, BulkEnvelope};
 
-const BODY_LIMIT: usize = 1 << 20;
+const BODY_LIMIT: usize = crate::original::MAX_PROXY_BODY;
 
 pub(super) fn is_json_content_type(headers: &axum::http::HeaderMap) -> bool {
     match headers

@@ -292,6 +292,8 @@ pub async fn create_user(
         return Ok(CreateUserOutcome::Exists);
     }
     let password = hash_password(password)?;
+    // One transaction: a user left without its role would also block the retry ("exists").
+    let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
     let user_id: i32 = sqlx::query_scalar(
         r#"
         insert into ab_user (id, first_name, last_name, username, password, active, email,
@@ -305,7 +307,7 @@ pub async fn create_user(
     .bind(username)
     .bind(&password)
     .bind(email)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|err| err.to_string())?;
     sqlx::query(
@@ -314,9 +316,10 @@ pub async fn create_user(
     )
     .bind(user_id)
     .bind(role_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|err| err.to_string())?;
+    tx.commit().await.map_err(|err| err.to_string())?;
     Ok(CreateUserOutcome::Created)
 }
 

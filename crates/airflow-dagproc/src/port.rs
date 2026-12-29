@@ -1691,6 +1691,8 @@ pub struct DagProcessor {
     python_listings: HashMap<String, PythonListing>,
     listing_failures: HashMap<String, (String, Instant)>,
     live_files: HashMap<String, Vec<String>>,
+    /// Bundle walks kept while a load is parsed in slices: when taken and what was listed.
+    walks: HashMap<String, (Instant, Vec<DiscoveredFile>)>,
     scan_errors: HashMap<String, ScanFailure>,
     specs_failure: Option<ScanFailure>,
     specs: Option<Vec<BundleSpec>>,
@@ -1790,6 +1792,7 @@ impl DagProcessor {
             python_listings: HashMap::new(),
             listing_failures: HashMap::new(),
             live_files: HashMap::new(),
+            walks: HashMap::new(),
             scan_errors: HashMap::new(),
             specs_failure: None,
             specs: None,
@@ -1975,6 +1978,13 @@ impl DagProcessor {
         }
 
         let mut scanned: HashMap<String, Result<Vec<DiscoveredFile>, String>> = HashMap::new();
+        // Like 3.4.1, which does not list the bundle again for every file it takes from its
+        // queue; `min_file_process_interval` also bounds how late a changed file is seen.
+        let reuse = self
+            .config
+            .refresh_interval
+            .min(self.config.min_file_process_interval)
+            .max(POLL_INTERVAL);
         for spec in &specs {
             if self.bundles.in_flight(&spec.name) {
                 // The working copy is being rewritten: keep the previous list (known files
@@ -1982,7 +1992,18 @@ impl DagProcessor {
                 continue;
             }
             let outcome = match self.bundles.path_for(spec) {
-                Some(bundle_path) => self.scan_bundle(spec, &bundle_path).await,
+                Some(bundle_path) => match self.walks.get(&spec.name) {
+                    Some((at, files)) if at.elapsed().as_secs_f64() < reuse => Ok(files.clone()),
+                    _ => {
+                        let walked = Instant::now();
+                        let outcome = self.scan_bundle(spec, &bundle_path).await;
+                        if let Ok(files) = &outcome {
+                            self.walks
+                                .insert(spec.name.clone(), (walked, files.clone()));
+                        }
+                        outcome
+                    }
+                },
                 // A non-local bundle whose first fetch has not succeeded: keep the previous
                 // live list and parsed state, never stale its Dags.
                 None => Err(format!("bundle {} has no working copy yet", spec.name)),
@@ -2024,6 +2045,7 @@ impl DagProcessor {
                 .get(&spec.name)
                 .is_none_or(|previous| previous != &names);
             if inventory_changed {
+                store::clear_orphaned_import_errors(self.pool, &spec.name, &names).await?;
                 for dag_id in store::mark_stale(self.pool, &spec.name, &names).await? {
                     println!("airflow-dagproc: {dag_id} is stale");
                     actions += 1;
@@ -2096,6 +2118,31 @@ impl DagProcessor {
         } else {
             (Vec::new(), false)
         };
+        // A kept walk may be behind the disk: give the files about to be parsed their current
+        // stamp, and walk again when one is gone.
+        let mut batch = batch;
+        batch.retain(|(bundle, bundle_path, relative)| {
+            let Some((_, files)) = self.walks.get_mut(bundle) else {
+                return true;
+            };
+            let path = self.config.local_root(bundle_path).join(relative);
+            match std::fs::metadata(path) {
+                Ok(metadata) => {
+                    if let Some(file) = files.iter_mut().find(|file| &file.relative == relative) {
+                        file.stamp = FileStamp::from_metadata(&metadata);
+                    }
+                    true
+                }
+                Err(_) => {
+                    self.walks.remove(bundle);
+                    false
+                }
+            }
+        });
+        // The load is done: the next pass walks again.
+        if !pending {
+            self.walks.clear();
+        }
         if !batch.is_empty() {
             println!("airflow-dagproc: parsing {} file(s)", batch.len());
             let started = std::time::Instant::now();
@@ -2264,6 +2311,7 @@ impl DagProcessor {
     /// parsed state stays, so only the files whose stat or hash really changed are parsed again
     /// instead of the whole bundle.
     fn invalidate_bundle(&mut self, name: &str) {
+        self.walks.remove(name);
         self.inventories.remove(name);
         self.inventory_roots.remove(name);
         self.python_listings.remove(name);
@@ -3656,6 +3704,7 @@ done
             python_listings: HashMap::new(),
             listing_failures: HashMap::new(),
             live_files: HashMap::new(),
+            walks: HashMap::new(),
             scan_errors: HashMap::new(),
             specs_failure: None,
             specs: None,
@@ -4509,6 +4558,20 @@ done
             .expect("healthy write");
         assert_eq!(counts.savepoints, 0, "a healthy file adds no savepoint");
         assert_eq!(counts.dag_writes, 3, "every Dag is written exactly once");
+        // The same file again is no duplicate; the same Dag ids from another file all are, in order.
+        let again = store::duplicate_warnings(&pool, &file.bundle_name, &parsed)
+            .await
+            .expect("same file");
+        assert_eq!(again, Vec::new());
+        let moved: Vec<(String, String)> = parsed
+            .iter()
+            .map(|(dag_id, _)| (dag_id.clone(), "other.py".to_string()))
+            .collect();
+        let warned = store::duplicate_warnings(&pool, &file.bundle_name, &moved)
+            .await
+            .expect("another file");
+        let ids = |rows: &[(String, String)]| rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&warned), ids(&moved));
     }
 
     #[tokio::test]
@@ -4590,6 +4653,36 @@ done
                 .await
                 .expect("flags");
         assert_eq!(flagged, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn the_import_error_of_a_deleted_file_goes_away() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        sqlx::query(
+            "insert into import_error (timestamp, filename, stacktrace, bundle_name) \
+             values (now(), 'kept.py', 'x', 'b1'), (now(), 'gone.py', 'x', 'b1'), \
+                    (now(), 'gone.py', 'x', 'b2')",
+        )
+        .execute(&pool)
+        .await
+        .expect("import errors");
+        store::clear_orphaned_import_errors(&pool, "b1", &["kept.py".to_string()])
+            .await
+            .expect("clear");
+        let left: Vec<(String, String)> =
+            sqlx::query_as("select bundle_name, filename from import_error order by 1, 2")
+                .fetch_all(&pool)
+                .await
+                .expect("left");
+        assert_eq!(
+            left,
+            [
+                ("b1".to_string(), "kept.py".to_string()),
+                ("b2".to_string(), "gone.py".to_string())
+            ]
+        );
     }
 
     #[tokio::test]
@@ -5714,6 +5807,42 @@ done
             chunk + 1,
             "the waiting file goes first"
         );
+
+        // The walk is kept between slices. A file added meanwhile is seen at the next walk, and
+        // a listed file that is gone forces that walk at once.
+        processor.config.refresh_interval = 60.0;
+        for index in 0..chunk + 1 {
+            std::fs::write(
+                root.join(format!("{index}.py")),
+                "from airflow.sdk import DAG  ##\n",
+            )
+            .expect("change");
+        }
+        processor.walks.clear();
+        let third = processor.pass().await.expect("third pass");
+        assert!(third.periodic_pending, "one changed file is left");
+        std::fs::write(root.join("new.py"), "from airflow.sdk import DAG\n").expect("new file");
+        let left: Vec<String> = (0..chunk + 1)
+            .map(|index| format!("{index}.py"))
+            .filter(|name| {
+                let key = ("b".to_string(), name.clone());
+                let state = &processor.parsed[&key];
+                state.snapshot.as_ref().map(|snapshot| snapshot.stamp)
+                    != Some(FileStamp::from_metadata(
+                        &std::fs::metadata(root.join(name)).expect("stat"),
+                    ))
+            })
+            .collect();
+        assert_eq!(left.len(), 1);
+        std::fs::remove_file(root.join(&left[0])).expect("delete");
+        processor.pass().await.expect("fourth pass");
+        assert!(
+            !processor.live_files["b"].contains(&"new.py".to_string()),
+            "the walk was kept"
+        );
+        processor.pass().await.expect("fifth pass");
+        assert!(processor.live_files["b"].contains(&"new.py".to_string()));
+        assert!(!processor.live_files["b"].contains(&left[0]));
         processor.workers.shutdown().await;
     }
 }

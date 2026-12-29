@@ -15,7 +15,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, LOCAL_EXECUTOR_PATH, resolve_executor_name};
-use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, token};
+use airflow_executor::{BundleInfo, Publisher, TiRef, Workload, WorkloadType, frame, token};
 
 use super::{
     SCHEDULER_LOCK, Scheduler, SchedulerError, insert_event_for, publish_max_retries,
@@ -896,6 +896,7 @@ impl Scheduler {
             ids.push(candidate.id.clone());
         }
         let mut broker_down = false;
+        let mut publisher = None;
         // The batch is already `queued`: a database error must not strand the unpublished rest.
         let mut first_error: Option<SchedulerError> = None;
         let mut last_heartbeat = std::time::Instant::now();
@@ -910,7 +911,8 @@ impl Scheduler {
             let redis_url = self.config.redis_url.as_deref().ok_or_else(|| {
                 SchedulerError::Config("redis broker url is not configured".into())
             })?;
-            match publish_with_retries(redis_url, &queue, value, retries).await {
+            let publisher = publisher.get_or_insert_with(|| Publisher::new(redis_url));
+            match publish_with_retries(publisher, &queue, value, retries).await {
                 Ok(()) => {
                     broker_down = false;
                     println!("airflow-scheduler: queued {label}");
@@ -1031,6 +1033,8 @@ impl Scheduler {
         external_ids: &HashMap<String, String>,
     ) -> Result<usize, SchedulerError> {
         let mut unsent = 0;
+        // The batch is already `queued`: a database error must not strand the unsent rest.
+        let mut first_error: Option<SchedulerError> = None;
         let default_queue = airflow_config::get("operators", "default_queue")
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -1068,32 +1072,43 @@ impl Scheduler {
                     }
                     let message = err.to_string();
                     if message.contains("queue is full") {
-                        sqlx::query(
+                        match sqlx::query(
                             "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now(), updated_at = now() where id = $1::uuid and state = 'queued' and working_set",
                         )
                         .bind(&candidate.id)
                         .execute(self.pool)
-                        .await?;
-                        unsent += 1;
-                    } else {
-                        crate::port::handle_attempt_failure(
-                            self.pool,
-                            &candidate.id,
-                            &["queued"],
-                            &format!("Task could not be sent to the local executor ({err})."),
-                            None,
-                            None,
-                        )
-                        .await?;
+                        .await
+                        {
+                            Ok(_) => unsent += 1,
+                            Err(error) => {
+                                eprintln!("airflow-scheduler: cannot requeue {label}: {error}");
+                                first_error.get_or_insert(error.into());
+                            }
+                        }
+                    } else if let Err(error) = crate::port::handle_attempt_failure(
+                        self.pool,
+                        &candidate.id,
+                        &["queued"],
+                        &format!("Task could not be sent to the local executor ({err})."),
+                        None,
+                        None,
+                    )
+                    .await
+                    {
+                        eprintln!("airflow-scheduler: cannot fail {label}: {error}");
+                        first_error.get_or_insert(error.into());
                     }
                 }
             }
             if last_heartbeat.elapsed().as_secs_f64() >= self.heartbeat_secs() {
-                self.heartbeat().await?;
+                if let Err(error) = self.heartbeat().await {
+                    eprintln!("airflow-scheduler: heartbeat failed: {error}");
+                    first_error.get_or_insert(error);
+                }
                 last_heartbeat = std::time::Instant::now();
             }
         }
-        Ok(unsent)
+        first_error.map_or(Ok(unsent), Err)
     }
 }
 
@@ -1195,9 +1210,9 @@ mod tests {
             partition_unreachable_seen: Mutex::new(HashSet::new()),
             dag_cache: Mutex::new(crate::dag_cache::DagCache::new(4)),
             run_failures: Mutex::new(HashMap::new()),
-            effective: Mutex::new(HashMap::new()),
             last_executor_events: Mutex::new(None),
             executor_events_down: Mutex::new(None),
+            live_attempts: Default::default(),
             not_ported: Default::default(),
             result_source: crate::executor_events::ResultSource::Metadata,
             executors: airflow_config::executor::parse_executor_names("CeleryExecutor", false)

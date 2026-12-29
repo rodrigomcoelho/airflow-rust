@@ -132,6 +132,18 @@ try {
       problems.push(`page ${path} body: ${(await bodyOf(page)).slice(0, 500)}`);
     }
   }
+  // The image must carry the React plugin island, and the browser must be able to evaluate it.
+  if (mode === "rust") {
+    try {
+      const mounts = await page.evaluate(async () => {
+        const host = await import("/static/rust-ui/plugin-host/plugin-host.js");
+        return typeof host.mountView;
+      });
+      if (mounts !== "function") problems.push(`plugin host: mountView is ${mounts}`);
+    } catch (error) {
+      problems.push(`plugin host: ${error.stack ?? error.message}`);
+    }
+  }
   await context.close();
 } finally {
   await browser.close();

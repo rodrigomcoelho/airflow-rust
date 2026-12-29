@@ -10,7 +10,7 @@
 //! or a deferred task keeps its old external id (and its old SUCCESS row) until `queue_scheduled`
 //! writes the new one, so a `scheduled` row would fail tasks that are simply waiting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use airflow_executor::port::TerminalStatus;
 use airflow_executor::result_backend::ResultBackend;
@@ -105,6 +105,23 @@ impl Event {
             self.dag_id, self.task_id, self.run_id, self.try_number
         )
     }
+}
+
+/// The ids of the attempts this scheduler has with the executor: in-flight rows only, by index.
+pub async fn live_attempts(pool: &PgPool, job_id: i32) -> Result<HashSet<String>, sqlx::Error> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        r#"
+        select id::text
+          from task_instance
+         where working_set
+           and state in ('queued', 'running', 'restarting')
+           and queued_by_job_id = $1
+        "#,
+    )
+    .bind(job_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(ids.into_iter().collect())
 }
 
 /// The live attempts that carry a Celery task id, joined with their terminal result rows:

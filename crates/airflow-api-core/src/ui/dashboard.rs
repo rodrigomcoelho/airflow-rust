@@ -177,7 +177,7 @@ pub async fn historical_metrics(
         .push_bind(end);
     readable_filter(&mut dag_runs, "dr.dag_id", readable);
     dag_runs
-        .push(" order by dr.id limit ")
+        .push(" limit ")
         .push_bind(EXACT_COUNT_LIMIT + 1)
         .push(") w group by state");
     let (dag_run_counts, dag_runs_lower) = compute_state_counts(dag_runs, None).await?;
@@ -194,7 +194,7 @@ pub async fn historical_metrics(
         .push_bind(end);
     readable_filter(&mut task_instances, "dr.dag_id", readable);
     task_instances
-        .push(" order by ti.id limit ")
+        .push(" limit ")
         .push_bind(EXACT_COUNT_LIMIT + 1)
         .push(") w group by state");
     let (ti_counts, ti_lower) = compute_state_counts(task_instances, Some("no_status")).await?;

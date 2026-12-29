@@ -304,16 +304,45 @@ fn origin() -> String {
     format!("gen{}@{}", std::process::id(), hostname)
 }
 
-/// `LPUSH`es the envelope onto the queue, exactly as the Redis transport of kombu does.
+/// One broker connection for a batch of messages, opened by the first one and again after a
+/// publish that failed or was cancelled.
+pub struct Publisher<'a> {
+    url: &'a str,
+    connection: Option<redis::aio::MultiplexedConnection>,
+}
+
+impl<'a> Publisher<'a> {
+    pub fn new(url: &'a str) -> Self {
+        Self {
+            url,
+            connection: None,
+        }
+    }
+
+    /// `LPUSH`es the envelope onto the queue, exactly as the Redis transport of kombu does.
+    pub async fn publish(&mut self, queue: &str, frame: &Value) -> Result<(), PublishError> {
+        // Taken out until the push succeeds, so a broken connection is never reused.
+        let mut connection = match self.connection.take() {
+            Some(connection) => connection,
+            None => {
+                crate::RedisTls::broker_client(self.url)?
+                    .get_multiplexed_async_connection()
+                    .await?
+            }
+        };
+        redis::cmd("LPUSH")
+            .arg(crate::keys::prefixed(queue))
+            .arg(frame.to_string())
+            .query_async::<i64>(&mut connection)
+            .await?;
+        self.connection = Some(connection);
+        Ok(())
+    }
+}
+
+/// [`Publisher::publish`] on a connection of its own.
 pub async fn publish(url: &str, queue: &str, frame: &Value) -> Result<(), PublishError> {
-    let client = crate::RedisTls::broker_client(url)?;
-    let mut connection = client.get_multiplexed_async_connection().await?;
-    redis::cmd("LPUSH")
-        .arg(crate::keys::prefixed(queue))
-        .arg(frame.to_string())
-        .query_async::<i64>(&mut connection)
-        .await?;
-    Ok(())
+    Publisher::new(url).publish(queue, frame).await
 }
 
 /// `app.control.revoke(task_id)`: a kombu pidbox broadcast telling every live worker to discard

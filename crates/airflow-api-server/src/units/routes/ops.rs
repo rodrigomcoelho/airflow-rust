@@ -195,7 +195,7 @@ async fn route_102(State(original): State<Original>, req: Request) -> Response {
     let caller = crate::auth::caller(&req);
     let user_id = caller.as_ref().and_then(|caller| caller.sub.clone());
     let (parts, body) = req.into_parts();
-    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+    let bytes = match axum::body::to_bytes(body, crate::original::MAX_PROXY_BODY).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return json_response(
@@ -266,7 +266,7 @@ async fn route_103(State(original): State<Original>, req: Request) -> Response {
     }
     let caller = crate::auth::caller(&req);
     let (parts, body) = req.into_parts();
-    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+    let bytes = match axum::body::to_bytes(body, crate::original::MAX_PROXY_BODY).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return json_response(

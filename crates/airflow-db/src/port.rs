@@ -1091,19 +1091,20 @@ impl JobRow {
     }
 }
 
+/// `health_check_threshold` (`jobs/job.py`): read from the whole configuration, not only the
+/// environment.
 fn threshold(job_type: &str) -> f64 {
-    let (section, key, default) = match job_type {
-        "SchedulerJob" => ("SCHEDULER", "SCHEDULER_HEALTH_CHECK_THRESHOLD", 30.0),
-        "TriggererJob" => ("TRIGGERER", "TRIGGERER_HEALTH_CHECK_THRESHOLD", 30.0),
-        "DagProcessorJob" => ("DAG_PROCESSOR", "HEALTH_CHECK_THRESHOLD", 30.0),
+    let (section, key) = match job_type {
+        "SchedulerJob" => ("scheduler", "scheduler_health_check_threshold"),
+        "TriggererJob" => ("triggerer", "triggerer_health_check_threshold"),
+        "DagProcessorJob" => ("dag_processor", "health_check_threshold"),
         _ => {
             return 10.0 * GRACE_MULTIPLIER;
         }
     };
-    std::env::var(format!("AIRFLOW__{section}__{key}"))
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+    airflow_config::get(section, key)
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(30.0)
 }
 
 /// Python's `datetime.isoformat()` on a UTC value: `+00:00`, microseconds when present.

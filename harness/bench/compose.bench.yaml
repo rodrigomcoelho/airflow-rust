@@ -22,7 +22,7 @@ services:
     environment:
       <<: *bench-env
       # Rust only: set it in the shell to compare cache sizes.
-      RUST_SCHEDULER_DAG_CACHE_SIZE: "${RUST_SCHEDULER_DAG_CACHE_SIZE:-128}"
+      RUST_SCHEDULER_DAG_CACHE_SIZE: "${RUST_SCHEDULER_DAG_CACHE_SIZE:-}"
   airflow-dag-processor:
     environment: *bench-env
   airflow-worker:
