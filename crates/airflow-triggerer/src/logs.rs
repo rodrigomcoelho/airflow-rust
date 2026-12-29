@@ -7,7 +7,7 @@
 //! bounded number of open files, so a slow disk never blocks the triggerer loop or the runner's
 //! event loop, and a file that was closed can be opened again for a trigger that logs later.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -140,6 +140,9 @@ struct Writer {
     /// long-lived triggerer does not keep one entry per trigger it ever ran.
     paths: HashMap<i32, PathBuf>,
     open: HashMap<i32, Open>,
+    /// Registered again before the previous attempt's close record arrived: that record ends the
+    /// old attempt, not the new path.
+    reopened: HashSet<i32>,
     /// Finished handlers waiting for the runner's own close record.
     waiting: HashMap<i32, Vec<oneshot::Sender<()>>>,
     tick: u64,
@@ -153,6 +156,7 @@ impl Writer {
             file_mode: permission("file_task_handler_new_file_permissions", 0o664),
             paths: HashMap::new(),
             open: HashMap::new(),
+            reopened: HashSet::new(),
             waiting: HashMap::new(),
             tick: 0,
         }
@@ -161,7 +165,9 @@ impl Writer {
     fn register(&mut self, id: i32, relative: &str) {
         match safe_relative(relative) {
             Some(path) => {
-                self.paths.insert(id, path);
+                if self.paths.insert(id, path).is_some() {
+                    self.reopened.insert(id);
+                }
             }
             None => eprintln!(
                 "airflow-triggerer: refusing trigger log path outside the base folder: {relative}"
@@ -229,7 +235,9 @@ impl Writer {
         {
             eprintln!("airflow-triggerer: cannot flush the log of trigger {id}: {err}");
         }
-        self.paths.remove(&id);
+        if !self.reopened.remove(&id) {
+            self.paths.remove(&id);
+        }
         for ack in self.waiting.remove(&id).unwrap_or_default() {
             let _ = ack.send(());
         }
@@ -250,6 +258,7 @@ impl Writer {
             }
         }
         self.paths.clear();
+        self.reopened.clear();
         for (_, acks) in self.waiting.drain() {
             for ack in acks {
                 let _ = ack.send(());
@@ -430,6 +439,20 @@ mod tests {
             .expect("the waiter resolves after the close")
             .unwrap();
         assert_eq!(read(&dir.0.join("a.log")).await, "line\n");
+    }
+
+    #[tokio::test]
+    async fn a_late_close_of_the_old_attempt_keeps_the_new_path() {
+        let dir = TempDir::new();
+        let logs = TriggerLogs::spawn(dir.0.clone());
+        logs.register(1, "a.log".into()).await;
+        logs.line(1, "old".into()).await;
+        // Created again while the close record of the finished attempt is still queued.
+        logs.register(1, "a.log".into()).await;
+        logs.tx.send(Op::Close { id: 1, ack: None }).await.unwrap();
+        logs.line(1, "new".into()).await;
+        finish(&logs, 1).await;
+        assert_eq!(read(&dir.0.join("a.log")).await, "old\nnew\n");
     }
 
     #[tokio::test]
