@@ -12,8 +12,6 @@ Notas históricas, escritas em geral contra o 3.4.0 (`schema-migrations.md`: 3.4
 | `postgres-schema.md` | schema do banco de referência |
 | `schema-migrations.md` | upgrade de schema em `db migrate` |
 | `scheduler.md` | contrato, escopo e ordem do scheduler nativo |
-| `dag-processor.md` | fronteira e provas do dag-processor nativo |
-| `worker-triggerer.md` | fronteira e provas do worker e do triggerer nativos |
 | `ui-dioxus-fullstack.md` | Dioxus fullstack no front door axum, SSR, server functions, i18n e auth |
 | `ui-heavy-widgets.md` | opções Rust puro para graph, charts, editor, Markdown, logs e datas |
 | `ui-plugins-and-ui-switch.md` | plugins React/FAB e o switch `[rust_ui] mode` |
