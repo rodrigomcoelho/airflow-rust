@@ -105,18 +105,17 @@ impl ConnectionCollection {
 /// `[api] fallback_page_limit` clamped by `[api] maximum_page_limit` — the page a request without
 /// `limit` gets (`parameters/base.py:47,116-117`).
 fn api_conf(key: &str, default: i64) -> i64 {
-    std::env::var(key)
-        .ok()
-        .and_then(|value| value.parse().ok())
+    airflow_config::get("api", key)
+        .and_then(|value| value.trim().parse().ok())
         .unwrap_or(default)
 }
 
 fn maximum_page_limit() -> i64 {
-    api_conf("AIRFLOW__API__MAXIMUM_PAGE_LIMIT", 100)
+    api_conf("maximum_page_limit", 100)
 }
 
 fn page_limit() -> i64 {
-    api_conf("AIRFLOW__API__FALLBACK_PAGE_LIMIT", 50).min(maximum_page_limit())
+    api_conf("fallback_page_limit", 50).min(maximum_page_limit())
 }
 
 fn database_error(err: sqlx::Error) -> String {
