@@ -42,7 +42,7 @@ trap cleanup EXIT
 
 wait_celery() {
   for _ in $(seq 1 60); do
-    $COMPOSE exec -T airflow-worker sh -c "$CELERY inspect ping -d celery@\$(hostname)" >/dev/null 2>&1 && return 0
+    $COMPOSE exec -T airflow-worker sh -c "$CELERY inspect ping -d celery@\$HOSTNAME" >/dev/null 2>&1 && return 0
     sleep 2
   done
   fail "the Celery worker did not answer a ping"
@@ -134,7 +134,7 @@ done
 (sh scripts/run-rust-scheduler.sh > /tmp/mixed-queue-scheduler.log 2>&1 &)
 $COMPOSE start airflow-worker >/dev/null
 wait_celery
-CELERY_HOST="$($COMPOSE exec -T airflow-worker hostname < /dev/null | tr -d '\r')"
+CELERY_HOST="$($COMPOSE exec -T airflow-worker printenv HOSTNAME < /dev/null | tr -d '\r')"
 
 # 1. Both workers idle on the queue get their share. One submission every 2 s keeps them idle.
 start_rust default
