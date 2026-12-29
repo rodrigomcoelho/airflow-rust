@@ -140,7 +140,14 @@ pub enum BulkVariableAction {
 pub async fn bulk_variables(
     actions: &[BulkVariableAction],
 ) -> Result<(Option<BulkVariableResult>, Option<BulkVariableResult>), ApiError> {
-    let failed = |failure: airflow_conn::BulkFailure| ApiError::Internal(format!("{failure:?}"));
+    // A key another request inserted meanwhile is a conflict, as on the REST route.
+    let failed = |failure: airflow_conn::BulkFailure| match failure {
+        airflow_conn::BulkFailure::UniqueViolation => ApiError::Response {
+            status: 409,
+            message: "Unique constraint violation".to_string(),
+        },
+        other => ApiError::Internal(format!("{other:?}")),
+    };
     let mut db = airflow_conn::begin_bulk().await.map_err(failed)?;
     let (mut create, mut delete) = (None, None);
     for action in actions {

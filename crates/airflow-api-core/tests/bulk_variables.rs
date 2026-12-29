@@ -20,6 +20,11 @@ async fn a_database_failure_leaves_no_variable_of_the_request() {
              $$ begin raise exception 'boom'; end $$",
         "create trigger boom before insert on variable for each row when (new.key = 'b') \
              execute function boom()",
+        // What the loser of two concurrent inserts of one key gets.
+        "create function taken() returns trigger language plpgsql as \
+             $$ begin raise unique_violation; end $$",
+        "create trigger taken before insert on variable for each row when (new.key = 'c') \
+             execute function taken()",
     ] {
         sqlx::query(sql).execute(&pool).await.expect(sql);
     }
@@ -32,7 +37,12 @@ async fn a_database_failure_leaves_no_variable_of_the_request() {
         on_existence: BulkOnExistence::Fail,
     };
 
-    assert!(bulk_variables(&[create("a"), create("b")]).await.is_err());
+    for (key, status) in [("b", 500), ("c", 409)] {
+        let error = bulk_variables(&[create("a"), create(key)])
+            .await
+            .expect_err(key);
+        assert_eq!(error.status(), status, "{key}");
+    }
 
     let rows: i64 = sqlx::query_scalar("select count(*) from variable")
         .fetch_one(&pool)
