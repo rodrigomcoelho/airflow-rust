@@ -11,6 +11,7 @@ use std::io::Read;
 
 use flate2::read::ZlibDecoder;
 use serde_json::Value;
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
 /// About the `jsonb` limit (`1 GiB` minus overhead): a larger decompressed document could never
@@ -23,6 +24,22 @@ const BATCH_SIZE: i64 = 100;
 /// Decode one `serialized_dag.data_compressed` blob into the JSON document stored in `data`.
 pub fn decode_compressed_payload(blob: &[u8]) -> Result<Value, String> {
     decode_with_limit(blob, MAX_DECOMPRESSED_BYTES)
+}
+
+/// The document of a `serialized_dag` row selected as `data, data_compressed`: `data`, else the
+/// compressed payload. A process only rewrites compressed rows when its pool is created, so a row
+/// written after that is still compressed. An unreadable payload is an error, never an empty Dag.
+pub fn serialized_row_data(row: &PgRow) -> Result<Option<Value>, sqlx::Error> {
+    let data: Option<Value> = row.try_get("data")?;
+    if let Some(data) = data.filter(|data| !data.is_null()) {
+        return Ok(Some(data));
+    }
+    match row.try_get::<Option<Vec<u8>>, _>("data_compressed")? {
+        Some(blob) => decode_compressed_payload(&blob)
+            .map(Some)
+            .map_err(sqlx::Error::Protocol),
+        None => Ok(None),
+    }
 }
 
 fn decode_with_limit(blob: &[u8], limit: usize) -> Result<Value, String> {

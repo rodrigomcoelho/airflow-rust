@@ -194,15 +194,19 @@ pub(crate) async fn latest_serialized_dag(
     db: impl sqlx::PgExecutor<'_>,
     dag_id: &str,
 ) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar(
-        "select sd.data from serialized_dag sd \
+    let row = sqlx::query(
+        "select sd.data, sd.data_compressed from serialized_dag sd \
          join dag_version v on v.id = sd.dag_version_id \
          where sd.dag_id = $1 \
          order by v.version_number desc, sd.created_at desc limit 1",
     )
     .bind(dag_id)
     .fetch_optional(db)
-    .await
+    .await?;
+    match row {
+        Some(row) => airflow_db::serialized_row_data(&row),
+        None => Ok(None),
+    }
 }
 
 /// Whether `dag_id` has a serialized Dag (`DBDagBag.get_latest_version_of_dag`).
