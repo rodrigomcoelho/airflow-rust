@@ -166,6 +166,13 @@ cli_admin_ab() {
     sh harness/cli/admin.sh --rust > /tmp/suite-cli-admin-rust.txt &&
     diff -q /tmp/suite-cli-admin-original.txt /tmp/suite-cli-admin-rust.txt
 }
+cli_teams_ab() {
+  sh harness/cli/teams.sh original > /tmp/suite-cli-teams-original.txt &&
+    sh harness/cli/teams.sh --rust > /tmp/suite-cli-teams-rust.txt &&
+    diff /tmp/suite-cli-teams-original.txt /tmp/suite-cli-teams-rust.txt &&
+    # Both sides failing every command would compare equal too.
+    grep -qx "Team 'team_a' created successfully." /tmp/suite-cli-teams-rust.txt
+}
 cli_config_interpolation_ab() {
   sh harness/cli/config-interpolation.sh original > /tmp/suite-cli-config-interpolation-original.txt &&
     sh harness/cli/config-interpolation.sh --rust > /tmp/suite-cli-config-interpolation-rust.txt &&
@@ -497,6 +504,7 @@ step "api/users" users_ab
 step "cli/fallback" cli_fallback_ab
 step "cli/admin" cli_admin_ab
 step "cli/db-shell" cli_db_shell_ab
+step "cli/teams" cli_teams_ab
 step "cli/config-interpolation" cli_config_interpolation_ab
 step "db/engine-args" engine_args_ab
 step "api/auth" auth_ab

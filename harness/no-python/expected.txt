@@ -85,12 +85,6 @@ cli tasks render
 cli tasks state
 cli tasks states-for-dag-run
 cli tasks test
-cli teams create
-cli teams delete
-cli teams inspect
-cli teams list
-cli teams sync
-cli teams verify
 cli users add-role
 cli users create
 cli users export

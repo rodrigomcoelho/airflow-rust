@@ -7,6 +7,7 @@ mod dag_processor;
 mod dags;
 mod db;
 mod scheduler;
+mod teams;
 mod triggerer;
 mod users;
 
@@ -78,6 +79,7 @@ async fn main() {
         Some("dags") => dags::run(rest).await,
         Some("db") => db::run(rest).await,
         Some("scheduler") => scheduler::run(rest),
+        Some("teams") => teams::run(rest).await,
         Some("triggerer") => triggerer::run(rest).await,
         Some("users") => users::run(rest).await,
         _ => None,
