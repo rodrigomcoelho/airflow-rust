@@ -1507,22 +1507,22 @@ pub async fn execute_bulk_dag_runs(
                         keys
                     };
                 for key in &delete_keys {
-                    let state: Option<Option<String>> = sqlx::query_scalar(
-                        "select state from dag_run where dag_id = $1 and run_id = $2",
-                    )
-                    .bind(&key.0)
-                    .bind(&key.1)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|err| ApiError::Internal(err.to_string()))?;
-                    let Some(stored_state) = state else {
-                        continue;
-                    };
-                    let state_text = stored_state.clone().unwrap_or_else(|| "None".to_string());
-                    if !matches!(
-                        stored_state.as_deref(),
-                        Some("queued" | "success" | "failed")
-                    ) {
+                    let deleted = crate::dag_runs::delete_finished_run(&mut *tx, &key.0, &key.1)
+                        .await
+                        .map_err(|err| ApiError::Internal(err.to_string()))?;
+                    if !deleted {
+                        let state: Option<Option<String>> = sqlx::query_scalar(
+                            "select state from dag_run where dag_id = $1 and run_id = $2",
+                        )
+                        .bind(&key.0)
+                        .bind(&key.1)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(|err| ApiError::Internal(err.to_string()))?;
+                        let Some(stored_state) = state else {
+                            continue;
+                        };
+                        let state_text = stored_state.unwrap_or_else(|| "None".to_string());
                         result.errors.push(BulkActionError::new(
                             format!(
                                 "The DagRun with dag_id: `{}` and run_id: `{}` cannot be deleted in {} state",
@@ -1532,12 +1532,6 @@ pub async fn execute_bulk_dag_runs(
                         ));
                         continue;
                     }
-                    sqlx::query("delete from dag_run where dag_id = $1 and run_id = $2")
-                        .bind(&key.0)
-                        .bind(&key.1)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|err| ApiError::Internal(err.to_string()))?;
                     result.success.push(format!("{}.{}", key.0, key.1));
                 }
             }

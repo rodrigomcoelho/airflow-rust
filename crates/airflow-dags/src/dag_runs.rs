@@ -1534,22 +1534,36 @@ impl From<sqlx::Error> for DeleteRunError {
 /// may be deleted; the `task_instance` FK cascades the run's instances.
 pub async fn delete_run(dag_id: &str, run_id: &str) -> Result<(), DeleteRunError> {
     let pool = airflow_db::pool().await.ok_or(DeleteRunError::NotFound)?;
+    // The state is checked by the delete itself: a run that started again meanwhile stays.
+    if delete_finished_run(pool, dag_id, run_id).await? {
+        return Ok(());
+    }
     let state: Option<String> =
         sqlx::query_scalar("select state from dag_run where dag_id = $1 and run_id = $2")
             .bind(dag_id)
             .bind(run_id)
             .fetch_optional(pool)
             .await?;
-    let Some(state) = state else {
-        return Err(DeleteRunError::NotFound);
-    };
-    if !matches!(state.as_str(), "queued" | "success" | "failed") {
-        return Err(DeleteRunError::NotMutable(state));
+    match state {
+        Some(state) => Err(DeleteRunError::NotMutable(state)),
+        None => Err(DeleteRunError::NotFound),
     }
-    sqlx::query("delete from dag_run where dag_id = $1 and run_id = $2")
-        .bind(dag_id)
-        .bind(run_id)
-        .execute(pool)
-        .await?;
-    Ok(())
+}
+
+/// Deletes the run only while it is in a state the API may delete.
+pub(crate) async fn delete_finished_run(
+    executor: impl sqlx::PgExecutor<'_>,
+    dag_id: &str,
+    run_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let deleted = sqlx::query(
+        "delete from dag_run where dag_id = $1 and run_id = $2 \
+         and state in ('queued', 'success', 'failed')",
+    )
+    .bind(dag_id)
+    .bind(run_id)
+    .execute(executor)
+    .await?
+    .rows_affected();
+    Ok(deleted == 1)
 }
