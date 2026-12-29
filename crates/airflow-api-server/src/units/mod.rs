@@ -377,6 +377,8 @@ const TEAM_NATIVE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v2/connections"),
     ("GET", "/api/v2/connections/{connection_id}"),
     ("POST", "/api/v2/connections/test"),
+    ("GET", "/api/v2/connections/enqueue-test"),
+    ("POST", "/api/v2/connections/enqueue-test"),
     ("GET", "/api/v2/dagBundles"),
     ("GET", "/api/v2/dagBundles/{bundle_name}"),
     ("GET", "/api/v2/dagBundles/{bundle_name}/files"),
@@ -731,10 +733,10 @@ fn team_native_request(req: &Request, simple_auth: bool) -> bool {
 
 fn team_native_route(method: &str, path: &str) -> bool {
     // The token polling literal is declared before `/{connection_id}` upstream and FastAPI routes
-    // the percent-decoded path.
+    // the percent-decoded path; the router here matches it only as sent.
     let decoded = decode(path);
     if method == "GET"
-        && (decoded == "/api/v2/connections/enqueue-test"
+        && ((decoded == "/api/v2/connections/enqueue-test" && decoded != path)
             || decoded.starts_with("/api/v2/connections/enqueue-test/"))
     {
         return false;
@@ -926,7 +928,6 @@ mod tests {
             ("PUT", "/api/v2/pools/a"),
             ("GET", "/api/v2/pools/"),
             ("GET", "/api/v2/connections/a/b"),
-            ("GET", "/api/v2/connections/enqueue-test"),
             ("GET", "/api/v2/connections/%65nqueue-test"),
         ] {
             assert!(!team_native_route(method, path), "{method} {path}");
