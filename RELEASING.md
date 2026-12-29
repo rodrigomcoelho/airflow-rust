@@ -108,7 +108,8 @@ line and the machine-readable marker
 `<!-- rust-airflow:quickstart-passed version=X.Y.Z-rc.N -->`. The final promotion checks that marker.
 Assets are the compose file pinned to the RC image and `SHA256SUMS`.
 
-Testers verify and run the RC, in a directory with the `.env` from the README quick start:
+Testers verify and run the RC, in a directory with the `.env` from the README quick start. Verifying
+needs cosign v3: cosign 2.4.1 answers `no signatures found`.
 
 ```bash
 cosign verify ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1 \
