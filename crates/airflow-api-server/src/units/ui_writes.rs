@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use super::Original;
 
 /// The body cap the REST handlers and the Dioxus bridge already enforce.
-const BODY_LIMIT: usize = 1 << 20;
+const BODY_LIMIT: usize = crate::original::MAX_PROXY_BODY;
 
 /// Every Dioxus write route in the bridge, matched against raw path segments.
 pub(crate) const WRITE_ROUTES: &[(&str, &str)] = &[
