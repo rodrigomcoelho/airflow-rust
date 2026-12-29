@@ -284,12 +284,11 @@ async fn terminal_task_instances(
 /// `killed_tis` of `_set_dag_run_terminal_state`: the running, non-teardown task instances of the
 /// Dag's tasks, read before the state change.
 async fn running_task_instances(
-    pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
-    let Some(data) = crate::dag_details::latest_serialized_dag(pool, dag_id).await? else {
+    let Some(data) = crate::dag_details::latest_serialized_dag(&mut **tx, dag_id).await? else {
         return Ok(Vec::new());
     };
     let tasks: Vec<String> = crate::task_settings::DagTasks::from_data(&data)
@@ -322,15 +321,50 @@ pub async fn patch(
     update_mask: Option<Vec<String>>,
     user_id: Option<&str>,
 ) -> Result<String, ApiError> {
+    let mut tx = pool.begin().await.map_err(internal)?;
+    let hooks = write(&mut tx, dag_id, run_id, bytes, update_mask, user_id).await?;
+    tx.commit().await.map_err(internal)?;
+    if let Some(hooks) = hooks {
+        hooks.fire().await;
+    }
+
+    crate::dag_runs::run(pool, dag_id, run_id)
+        .await
+        .map_err(internal)?
+        .map(|dag_run| dag_run.to_json())
+        .ok_or_else(|| ApiError::NotFound("Dag run not found after update".to_string()))
+}
+
+/// Listener calls of one patch, to fire once its transaction has committed.
+pub(crate) struct Hooks {
+    run_pk: i32,
+    state: &'static str,
+    killed: Vec<String>,
+}
+
+impl Hooks {
+    pub(crate) async fn fire(self) {
+        airflow_db::listeners::dag_run(self.run_pk, self.state, &self.killed).await;
+    }
+}
+
+/// The writes of [`patch`] inside the caller's transaction.
+pub(crate) async fn write(
+    tx: &mut Transaction<'_, Postgres>,
+    dag_id: &str,
+    run_id: &str,
+    bytes: &[u8],
+    update_mask: Option<Vec<String>>,
+    user_id: Option<&str>,
+) -> Result<Option<Hooks>, ApiError> {
     let body = parse_patch(bytes)?;
     let fields = update_set(&body, update_mask.as_deref());
 
-    let mut tx = pool.begin().await.map_err(internal)?;
     let row =
         sqlx::query("select id, state from dag_run where dag_id = $1 and run_id = $2 for update")
             .bind(dag_id)
             .bind(run_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(internal)?;
     let Some(row) = row else {
@@ -350,7 +384,7 @@ pub async fn patch(
         "#,
     )
     .bind(dag_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(internal)?;
     if dag.is_none() {
@@ -360,7 +394,7 @@ pub async fn patch(
     }
 
     if fields.contains("note") {
-        set_note(&mut tx, run_pk, body.note.as_deref(), user_id)
+        set_note(tx, run_pk, body.note.as_deref(), user_id)
             .await
             .map_err(internal)?;
     }
@@ -370,25 +404,20 @@ pub async fn patch(
     {
         // `patch_dag_run_state` notifies `success` and `failed`; `queued` is silent.
         if state != "queued" && airflow_db::listeners::enabled() {
-            let killed = running_task_instances(pool, &mut tx, dag_id, run_id)
+            let killed = running_task_instances(tx, dag_id, run_id)
                 .await
                 .map_err(internal)?;
-            hooks = Some((state, killed));
+            hooks = Some(Hooks {
+                run_pk,
+                state,
+                killed,
+            });
         }
-        apply_state(&mut tx, dag_id, run_id, current.as_deref(), state)
+        apply_state(tx, dag_id, run_id, current.as_deref(), state)
             .await
             .map_err(internal)?;
     }
-    tx.commit().await.map_err(internal)?;
-    if let Some((state, killed)) = hooks {
-        airflow_db::listeners::dag_run(run_pk, state, &killed).await;
-    }
-
-    crate::dag_runs::run(pool, dag_id, run_id)
-        .await
-        .map_err(internal)?
-        .map(|dag_run| dag_run.to_json())
-        .ok_or_else(|| ApiError::NotFound("Dag run not found after update".to_string()))
+    Ok(hooks)
 }
 
 /// `PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}` against the shared pool.

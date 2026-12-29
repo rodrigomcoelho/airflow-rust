@@ -17,24 +17,28 @@ dump() {
   psql_q "select task_id || '|' || coalesce(state, 'null') || '|' || try_number || '|' || coalesce(working_set::text, 'null') || '|' || coalesce(archived_reason, '-') || '|' || (next_method is null)::text
           from task_instance where dag_id = 'canary' and run_id = 'heartbeat_1' and task_id in ('bash', 'flaky')
           order by task_id, try_number;
-          select task_id || '|' || event || '|' || (extra is null)::text
-          from log where dag_id = 'canary' and run_id = 'heartbeat_1' and event = 'failed' order by task_id"
+          select task_id || '|' || event || '|' || try_number || '|' || coalesce(extra, '-')
+          from log where dag_id = 'canary' and run_id = 'heartbeat_1' and event in ('failed', 'heartbeat timeout') order by task_id, event;
+          select 'stale job|' || state || '|' || (end_date is null)::text from job where hostname = 'stale'"
 }
 
 sh scripts/db-reset.sh >/dev/null
+# A scheduler that died without ending its job row: the next one to start marks it failed.
+psql_q "insert into job (state, job_type, start_date, latest_heartbeat, hostname)
+        values ('running', 'SchedulerJob', now() - interval '1 hour', now() - interval '10 minutes', 'stale')" >/dev/null
 
 if [ "$MODE" = "--rust" ]; then
   $COMPOSE stop airflow-scheduler airflow-worker >/dev/null 2>&1 || true
   pkill -f "airflow-scheduler" 2>/dev/null || true
   (sh scripts/run-rust-scheduler.sh > /tmp/scheduler-heartbeat.log 2>&1 &)
 else
-  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+  $COMPOSE restart airflow-scheduler >/dev/null 2>&1 || true
   $COMPOSE stop airflow-worker >/dev/null 2>&1 || true
 fi
 # Wait for the scheduler under test to register its job row (the Rust binary may still be starting).
 JOB=""
 for _ in $(seq 1 30); do
-  JOB="$(psql_q "select id from job where job_type = 'SchedulerJob' and state = 'running' order by id desc limit 1")"
+  JOB="$(psql_q "select id from job where job_type = 'SchedulerJob' and state = 'running' and coalesce(hostname, '') <> 'stale' order by id desc limit 1")"
   [ -n "$JOB" ] && break
   sleep 1
 done

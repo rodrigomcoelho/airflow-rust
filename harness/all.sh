@@ -268,6 +268,11 @@ extra_links_ab() {
     sh harness/api/extra-links.sh --rust > /tmp/suite-extra-links-rust.txt &&
     diff -q /tmp/suite-extra-links-original.txt /tmp/suite-extra-links-rust.txt
 }
+bulk_transactions_ab() {
+  sh harness/api/bulk-transactions.sh original > /tmp/suite-bulk-transactions-original.txt &&
+    sh harness/api/bulk-transactions.sh --rust > /tmp/suite-bulk-transactions-rust.txt &&
+    diff /tmp/suite-bulk-transactions-original.txt /tmp/suite-bulk-transactions-rust.txt
+}
 clear_partitions_ab() {
   sh harness/api/clear-partitions.sh original > /tmp/suite-clear-partitions-original.txt &&
     sh harness/api/clear-partitions.sh --rust > /tmp/suite-clear-partitions-rust.txt &&
@@ -470,6 +475,7 @@ step "api/ops-reads" ops_reads_ab
 step "api/event-logs-cursor" event_logs_cursor_ab
 step "api/clear-run" clear_run_ab
 step "api/bulk-clear" bulk_clear_ab
+step "api/bulk-transactions" bulk_transactions_ab
 step "api/clear-partitions" clear_partitions_ab
 step "api/dag-version-diff" dag_version_diff_ab
 step "api/extra-links" extra_links_ab
@@ -539,6 +545,8 @@ step "scheduler/dag-changed" sh harness/scheduler/dag-changed.sh
 step "scheduler/core-state" sh harness/scheduler/core-state.sh
 step "scheduler/task-limits" sh harness/scheduler/task-limits.sh
 step "scheduler/scheduled-run" scheduled_run
+step "scheduler/plugin-timetable" bash harness/scheduler/plugin-timetable.sh
+step "scheduler/run-listeners" bash harness/scheduler/run-listeners.sh
 step "scheduler/drain" sh harness/scheduler/drain.sh --rust
 step "scheduler/heartbeat" heartbeat_ab
 step "scheduler/start-from-trigger" start_from_trigger_ab
