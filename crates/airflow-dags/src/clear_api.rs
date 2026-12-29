@@ -1278,11 +1278,15 @@ async fn select_run_tis(
     run_id: &str,
     only_failed: bool,
     task_ids: Option<&[String]>,
+    lock: bool,
 ) -> Result<Vec<TiRow>, sqlx::Error> {
+    // A clear that will write locks the rows, so the state it branches on cannot move under it.
+    // The run is locked first.
+    let lock = if lock { "for update" } else { "" };
     let sql = format!(
         "{TI_SELECT} where dag_id = $1 and run_id = $2 and working_set \
          and (not $3::bool or state in ('failed', 'upstream_failed')) \
-         and ($4::text[] is null or task_id = any($4))"
+         and ($4::text[] is null or task_id = any($4)) {lock}"
     );
     let ids = task_ids.map(|ids| ids.to_vec());
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -2336,9 +2340,10 @@ async fn clear_run_real_tx(
                     .await
                     .map_err(internal)?;
             }
-            let selected = select_run_tis(tx, dag_id, run_id, body.only_failed, Some(&new_ids))
-                .await
-                .map_err(internal)?;
+            let selected =
+                select_run_tis(tx, dag_id, run_id, body.only_failed, Some(&new_ids), true)
+                    .await
+                    .map_err(internal)?;
             clear_selected_tis(
                 tx,
                 &mut run,
@@ -2351,7 +2356,7 @@ async fn clear_run_real_tx(
             .map_err(internal)?;
         }
     } else {
-        let selected = select_run_tis(tx, dag_id, run_id, body.only_failed, None)
+        let selected = select_run_tis(tx, dag_id, run_id, body.only_failed, None, true)
             .await
             .map_err(internal)?;
         clear_selected_tis(
@@ -2726,8 +2731,14 @@ pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiE
                 }
             } else {
                 for run_id in &clear_run_ids {
+                    let Some(mut run) = query_run(&mut tx, dag_id, run_id, true)
+                        .await
+                        .map_err(internal)?
+                    else {
+                        continue;
+                    };
                     let selected =
-                        select_run_tis(&mut tx, dag_id, run_id, false, None)
+                        select_run_tis(&mut tx, dag_id, run_id, false, None, true)
                             .await
                             .map_err(internal)?;
                     task_instances_cleared += selected.len() as i64;
@@ -2740,12 +2751,6 @@ pub async fn clear_partitions(dag_id: &str, bytes: &[u8]) -> Result<String, ApiE
                     {
                         return Err(missing_dag_data(dag_id));
                     }
-                    let Some(mut run) = query_run(&mut tx, dag_id, run_id, true)
-                        .await
-                        .map_err(internal)?
-                    else {
-                        continue;
-                    };
                     clear_selected_tis(&mut tx, &mut run, &selected, false, false, now)
                         .await
                         .map_err(internal)?;
@@ -2975,15 +2980,22 @@ async fn run_clear_needs_proxy_shapes(
         if missing_tasks_need_config_proxy(&mut *executor, &run, &definition).await? {
             return Ok(true);
         }
-        let selected =
-            select_run_tis(&mut *executor, dag_id, run_id, only_failed, Some(&new_ids)).await?;
+        let selected = select_run_tis(
+            &mut *executor,
+            dag_id,
+            run_id,
+            only_failed,
+            Some(&new_ids),
+            false,
+        )
+        .await?;
         return Ok(selected_refresh_config_needs_proxy(
             &selected,
             Some(&definition),
             Some(&version_id),
         ));
     }
-    let selected = select_run_tis(&mut *executor, dag_id, run_id, only_failed, None).await?;
+    let selected = select_run_tis(&mut *executor, dag_id, run_id, only_failed, None, false).await?;
     if selected.is_empty() {
         return Ok(false);
     }
