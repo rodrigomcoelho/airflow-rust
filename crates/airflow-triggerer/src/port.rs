@@ -679,12 +679,14 @@ impl Triggerer {
         Ok(())
     }
 
-    /// `Trigger.ids_for_triggerer` rows. `running` triggers keep the kwargs they were created
-    /// with: Fernet-decrypting every assigned trigger every loop is wasted work. The serialized
+    /// `Trigger.ids_for_triggerer`. A `running` trigger keeps what it was created with, so only
+    /// its id and deadline are read again (`triggerer_job_runner.py`, `update_triggers`): its
+    /// kwargs, callback payload and watched assets are not loaded every second. The serialized
     /// Dag of a `start_from_trigger` task is loaded once per Dag version per batch, not once per
     /// trigger.
     async fn assigned(&self, running: &HashSet<i32>) -> Result<Vec<Assigned>, TriggererError> {
-        let rows = assigned_rows(self.pool, self.job_id, &self.config).await?;
+        let running: Vec<i32> = running.iter().copied().collect();
+        let rows = assigned_rows(self.pool, self.job_id, &self.config, &running).await?;
         let keys = fernet_keys();
         // One parse per Dag version for the whole batch, shared: the document is copied only
         // for a task that actually starts from its trigger, and a normal trigger is one set
@@ -727,22 +729,6 @@ impl Triggerer {
                 })
             });
             let watched_assets: Value = row.get("watched_assets");
-            if running.contains(&id) {
-                assigned.push(Assigned {
-                    id,
-                    classpath,
-                    kwargs: None,
-                    timeout_at,
-                    ti,
-                    dag_data: None,
-                    dag_run_data: None,
-                    start_from_trigger: false,
-                    context_error: None,
-                    watched_assets,
-                    log_path: None,
-                });
-                continue;
-            }
             // Only a `start_from_trigger` task is rendered from a template context, so only it
             // needs the serialized DAG (`triggerer_job_runner.py:1013-1044`).
             let (start_from_trigger, dag_data, dag_run_data, context_error) =
@@ -835,6 +821,22 @@ impl Triggerer {
                 context_error,
                 watched_assets,
                 log_path,
+            });
+        }
+        for (id, timeout_at) in running_rows(self.pool, self.job_id, &self.config, &running).await?
+        {
+            assigned.push(Assigned {
+                id,
+                classpath: String::new(),
+                kwargs: None,
+                timeout_at,
+                ti: None,
+                dag_data: None,
+                dag_run_data: None,
+                start_from_trigger: false,
+                context_error: None,
+                watched_assets: Value::Null,
+                log_path: None,
             });
         }
         Ok(assigned)
@@ -1294,11 +1296,45 @@ fn start_from_trigger_tasks(data: &Value) -> HashSet<String> {
 /// The one parsed Dag document of a version and the task ids that start from their trigger.
 type CachedDag = (Arc<Value>, HashSet<String>);
 
-/// The trigger rows this job owns, with their first deferred task instance (`ids_for_triggerer`).
+/// The queue and team filter of `ids_for_triggerer`; `$1` job, `$2` queues, `$3` multi_team,
+/// `$4` team.
+const OWNED_TRIGGERS: &str = "t.triggerer_id = $1
+           and (($2::text[] is null and t.queue is null) or t.queue = any($2::text[]))
+           and (not $3::bool or (($4::text is null and t.team_name is null) or t.team_name = $4::text))";
+
+/// The earliest deadline of the deferred task instances of trigger `t`.
+const TRIGGER_TIMEOUT: &str =
+    "(select extract(epoch from min(ti2.trigger_timeout))::double precision
+                  from task_instance ti2
+                 where ti2.trigger_id = t.id and ti2.state = 'deferred' and ti2.working_set)";
+
+/// Id and deadline of the triggers already running that this job still owns.
+async fn running_rows(
+    pool: &PgPool,
+    job_id: i32,
+    config: &TriggererConfig,
+    running: &[i32],
+) -> Result<Vec<(i32, Option<f64>)>, sqlx::Error> {
+    let sql = format!(
+        "select t.id, {TRIGGER_TIMEOUT} from trigger t where {OWNED_TRIGGERS} and t.id = any($5)"
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(job_id)
+        .bind(config.queues.as_deref().filter(|queues| !queues.is_empty()))
+        .bind(config.multi_team)
+        .bind(config.team_name.as_deref())
+        .bind(running)
+        .fetch_all(pool)
+        .await
+}
+
+/// The trigger rows this job owns and is not yet running, with their first deferred task
+/// instance.
 async fn assigned_rows(
     pool: &PgPool,
     job_id: i32,
     config: &TriggererConfig,
+    running: &[i32],
 ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
     let sql = format!(
         r#"
@@ -1312,9 +1348,7 @@ async fn assigned_rows(
                ti.data_interval_start, ti.data_interval_end, ti.log_version,
                cb.id::text as callback_id, cb.data as callback_data,
                {PUBLIC_MAP_INDEX} as public_map_index,
-               (select extract(epoch from min(ti2.trigger_timeout))::double precision
-                  from task_instance ti2
-                 where ti2.trigger_id = t.id and ti2.state = 'deferred' and ti2.working_set) as timeout_at,
+               {TRIGGER_TIMEOUT} as timeout_at,
                coalesce((select jsonb_agg(jsonb_build_object('name', a.name, 'uri', a.uri)
                                           order by a.name, a.uri)
                            from asset_watcher aw join asset a on a.id = aw.asset_id
@@ -1343,9 +1377,7 @@ async fn assigned_rows(
                    limit 1
               ) row
           ) ti on true
-         where t.triggerer_id = $1
-           and (($2::text[] is null and t.queue is null) or t.queue = any($2::text[]))
-           and (not $3::bool or (($4::text is null and t.team_name is null) or t.team_name = $4::text))
+         where {OWNED_TRIGGERS} and t.id <> all($5)
          order by t.id
         "#
     );
@@ -1354,6 +1386,7 @@ async fn assigned_rows(
         .bind(config.queues.as_deref().filter(|queues| !queues.is_empty()))
         .bind(config.multi_team)
         .bind(config.team_name.as_deref())
+        .bind(running)
         .fetch_all(pool)
         .await
 }
@@ -2985,7 +3018,9 @@ mod tests {
             python: String::new(),
             skip_serve_logs: false,
         };
-        let rows = assigned_rows(pool, 1, &config).await.expect("assigned");
+        let rows = assigned_rows(pool, 1, &config, &[])
+            .await
+            .expect("assigned");
         // One row per trigger: the lateral takes the first live attempt, never the archived one.
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].get::<String, _>("ti_id"), live_ti);
@@ -3010,6 +3045,20 @@ mod tests {
         assert_eq!(rows[0].get::<Option<i32>, _>("public_map_index"), Some(-1));
         assert_eq!(rows[2].get::<Option<i32>, _>("public_map_index"), Some(3));
         assert_eq!(rows[3].get::<Option<i32>, _>("public_map_index"), Some(-1));
+
+        // A running trigger is not loaded again, only its id and deadline.
+        let fresh = assigned_rows(pool, 1, &config, &[7, 8])
+            .await
+            .expect("assigned");
+        let ids: Vec<i32> = fresh.iter().map(|row| row.get("id")).collect();
+        assert_eq!(ids, [9, 10]);
+        let mut running = running_rows(pool, 1, &config, &[7, 8, 99])
+            .await
+            .expect("running");
+        running.sort_by_key(|(id, _)| *id);
+        assert_eq!(running, [(7, None), (8, None)]);
+        let other_job = running_rows(pool, 2, &config, &[7]).await.expect("running");
+        assert!(other_job.is_empty(), "a reassigned trigger is not reported");
 
         let data = serialized_dag(pool, new_version)
             .await
@@ -3181,7 +3230,7 @@ mod tests {
         config.multi_team = false;
         config.queues = None;
         config.team_name = None;
-        let rows = assigned_rows(pool, 9, &config)
+        let rows = assigned_rows(pool, 9, &config, &[])
             .await
             .expect("assigned rows");
         assert_eq!(rows.len(), 1);
