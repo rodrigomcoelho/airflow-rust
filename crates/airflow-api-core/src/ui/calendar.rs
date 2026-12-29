@@ -276,7 +276,7 @@ async fn latest_serialized_dag(
     dag_id: &str,
 ) -> Result<Option<serde_json::Value>, ApiError> {
     let row = sqlx::query(
-        "select sd.data->'dag' as dag from serialized_dag sd \
+        "select sd.data->'dag' as dag, sd.data_compressed from serialized_dag sd \
          join dag_version v on v.id = sd.dag_version_id \
          where sd.dag_id = $1 \
          order by v.version_number desc, sd.created_at desc limit 1",
@@ -286,7 +286,9 @@ async fn latest_serialized_dag(
     .await
     .map_err(ApiError::from)?;
     match row {
-        Some(row) => Ok(Some(row.try_get("dag").map_err(ApiError::from)?)),
+        Some(row) => Ok(Some(
+            airflow_db::serialized_row_dag(&row).map_err(ApiError::from)?,
+        )),
         None => Err(not_found(dag_id)),
     }
 }

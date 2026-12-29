@@ -355,9 +355,9 @@ fn is_teardown(task: Option<&Value>) -> bool {
 
 /// The latest version of the Dag, the one `get_latest_version_of_dag` answers with.
 pub(crate) async fn latest_dag(pool: &PgPool, dag_id: &str) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar(
+    let row = sqlx::query(
         r#"
-        select s.data->'dag'
+        select s.data->'dag' as dag, s.data_compressed
         from dag_version v
         join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -367,7 +367,8 @@ pub(crate) async fn latest_dag(pool: &PgPool, dag_id: &str) -> Result<Option<Val
     )
     .bind(dag_id)
     .fetch_optional(pool)
-    .await
+    .await?;
+    row.as_ref().map(airflow_db::serialized_row_dag).transpose()
 }
 
 /// `_patch_task_instance_note`: `""` drops the note, a value inserts or overwrites it in place.

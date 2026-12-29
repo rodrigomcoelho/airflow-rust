@@ -34,11 +34,26 @@ pub fn serialized_row_data(row: &PgRow) -> Result<Option<Value>, sqlx::Error> {
     if let Some(data) = data.filter(|data| !data.is_null()) {
         return Ok(Some(data));
     }
-    match row.try_get::<Option<Vec<u8>>, _>("data_compressed")? {
-        Some(blob) => decode_compressed_payload(&blob)
-            .map(Some)
-            .map_err(sqlx::Error::Protocol),
-        None => Ok(None),
+    serialized_row_compressed(row)
+}
+
+/// The decoded `data_compressed` of a row, `None` for a plain one. For readers that project parts
+/// of `data` in SQL: those are null on a compressed row, so select `data_compressed` beside them.
+pub fn serialized_row_compressed(row: &PgRow) -> Result<Option<Value>, sqlx::Error> {
+    row.try_get::<Option<Vec<u8>>, _>("data_compressed")?
+        .map(|blob| decode_compressed_payload(&blob).map_err(sqlx::Error::Protocol))
+        .transpose()
+}
+
+/// The `dag` of a row selected as `data->'dag' as dag, data_compressed`. A row without one is an
+/// error, never an empty Dag.
+pub fn serialized_row_dag(row: &PgRow) -> Result<Value, sqlx::Error> {
+    match serialized_row_compressed(row)? {
+        Some(mut document) => document
+            .get_mut("dag")
+            .map(Value::take)
+            .ok_or_else(|| sqlx::Error::Protocol("serialized Dag has no 'dag'".to_string())),
+        None => row.try_get("dag"),
     }
 }
 

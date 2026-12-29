@@ -1079,7 +1079,7 @@ async fn latest_serialized(
 ) -> Result<Option<LatestDag>, sqlx::Error> {
     let row = sqlx::query(
         r#"
-        select s.data->'dag' as dag, s.data->'client_defaults' as client_defaults
+        select s.data->'dag' as dag, s.data->'client_defaults' as client_defaults, s.data_compressed
         from dag_version v
         join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -1090,18 +1090,19 @@ async fn latest_serialized(
     .bind(dag_id)
     .fetch_optional(&mut *executor)
     .await?;
-    Ok(row.map(|row| LatestDag {
-        dag: row
-            .try_get::<Option<Value>, _>("dag")
-            .ok()
-            .flatten()
-            .unwrap_or(Value::Null),
-        client_defaults: row
-            .try_get::<Option<Value>, _>("client_defaults")
-            .ok()
-            .flatten()
-            .filter(|value| !value.is_null()),
-    }))
+    Ok(row.as_ref().map(latest_dag_from_row))
+}
+
+/// An unreadable payload stays `missing()`: proxied, or answered "unavailable".
+fn latest_dag_from_row(row: &sqlx::postgres::PgRow) -> LatestDag {
+    let (dag, client_defaults) = crate::clear::dag_and_client_defaults(row)
+        .ok()
+        .flatten()
+        .unwrap_or((Value::Null, None));
+    LatestDag {
+        dag,
+        client_defaults,
+    }
 }
 
 async fn dag_for_version(
@@ -1109,24 +1110,13 @@ async fn dag_for_version(
     version_id: &str,
 ) -> Result<Option<LatestDag>, sqlx::Error> {
     let row = sqlx::query(
-        "select data->'dag' as dag, data->'client_defaults' as client_defaults \
+        "select data->'dag' as dag, data->'client_defaults' as client_defaults, data_compressed \
          from serialized_dag where dag_version_id = $1::uuid",
     )
     .bind(version_id)
     .fetch_optional(&mut *executor)
     .await?;
-    Ok(row.map(|row| LatestDag {
-        dag: row
-            .try_get::<Option<Value>, _>("dag")
-            .ok()
-            .flatten()
-            .unwrap_or(Value::Null),
-        client_defaults: row
-            .try_get::<Option<Value>, _>("client_defaults")
-            .ok()
-            .flatten()
-            .filter(|value| !value.is_null()),
-    }))
+    Ok(row.as_ref().map(latest_dag_from_row))
 }
 
 async fn resolved_run_version(
