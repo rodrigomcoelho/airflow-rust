@@ -192,6 +192,16 @@ call() {
 # `duration` of a running run are normalized; every Dag/run/task row and state is compared.
 emit_body() {
   case "$1" in
+    # 3.4.1 builds the data graph by iterating Python sets: node and edge order change between
+    # processes, so compare them sorted.
+    *dependency_type=data*|*dependency_type%3Ddata*)
+      python3 -c 'import json, sys
+def norm(value):
+    if isinstance(value, dict):
+        return {k: sorted(map(norm, v), key=json.dumps) if k in ("nodes", "edges") else norm(v) for k, v in value.items()}
+    return value
+print(json.dumps(norm(json.load(open(sys.argv[1]))), sort_keys=True))' "$TMP/body"
+      ;;
     /ui/api/grid/runs/*|/ui/grid/runs/*|/ui/api/grid/ti_summaries/*|/ui/grid/ti_summaries/*)
       python3 - "$TMP/body" "$1" <<'PY'
 import json
