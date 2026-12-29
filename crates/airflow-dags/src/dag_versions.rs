@@ -16,7 +16,7 @@ use crate::dag_list::{ListParams, parse_params_allowing};
 
 const ORDER_FIELDS: [&str; 4] = ["id", "version_number", "bundle_name", "bundle_version"];
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DagVersion {
     pub id: String,
     pub version_number: i32,
