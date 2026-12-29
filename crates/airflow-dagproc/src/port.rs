@@ -4509,6 +4509,20 @@ done
             .expect("healthy write");
         assert_eq!(counts.savepoints, 0, "a healthy file adds no savepoint");
         assert_eq!(counts.dag_writes, 3, "every Dag is written exactly once");
+        // The same file again is no duplicate; the same Dag ids from another file all are, in order.
+        let again = store::duplicate_warnings(&pool, &file.bundle_name, &parsed)
+            .await
+            .expect("same file");
+        assert_eq!(again, Vec::new());
+        let moved: Vec<(String, String)> = parsed
+            .iter()
+            .map(|(dag_id, _)| (dag_id.clone(), "other.py".to_string()))
+            .collect();
+        let warned = store::duplicate_warnings(&pool, &file.bundle_name, &moved)
+            .await
+            .expect("another file");
+        let ids = |rows: &[(String, String)]| rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&warned), ids(&moved));
     }
 
     #[tokio::test]
