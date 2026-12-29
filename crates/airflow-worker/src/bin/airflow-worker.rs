@@ -21,11 +21,7 @@ fn redact(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };
-    // The last `@` ends the credentials: a password may itself hold `@`, `/` or `?`.
-    let (userinfo, rest) = match rest.rsplit_once('@') {
-        Some((userinfo, rest)) => (Some(userinfo), rest),
-        None => (None, rest),
-    };
+    // Query passwords are masked first: theirs may hold an `@` that ends no credentials.
     let rest = match rest.split_once('?') {
         Some((base, query)) => {
             let query: Vec<String> = query
@@ -40,6 +36,11 @@ fn redact(url: &str) -> String {
             format!("{base}?{}", query.join("&"))
         }
         None => rest.to_string(),
+    };
+    // The last `@` ends the credentials: a password may itself hold `@`, `/` or `?`.
+    let (userinfo, rest) = match rest.rsplit_once('@') {
+        Some((userinfo, rest)) => (Some(userinfo), rest),
+        None => (None, rest.as_str()),
     };
     match userinfo {
         Some(userinfo) => {
@@ -113,6 +114,15 @@ fn hold(in_flight: &InFlight, slot: usize, delivery: Option<broker::Delivery>) {
         .unwrap_or_else(PoisonError::into_inner) = delivery;
 }
 
+/// Python workers never read the hold lists, so a stopping worker empties them.
+fn release_held(url: &str, queues: &[String]) {
+    if let Err(err) =
+        connection(url).and_then(|mut connection| broker::release_held(&mut connection, queues))
+    {
+        eprintln!("airflow-worker: cannot release held messages: {err}");
+    }
+}
+
 /// Kombu restores its unacked messages when the worker closes: put back what the slots still hold,
 /// instead of leaving it for the visibility timeout. Timeouts keep a dead broker from blocking exit.
 fn restore_in_flight(url: &str, in_flight: &InFlight) {
@@ -181,6 +191,8 @@ fn consume(
     // Kombu's Redis transport is round-robin: the queue just served goes to the end of the order,
     // so a busy queue cannot starve the others. Each slot keeps its own order.
     let mut order = queues.to_vec();
+    // Idle slots then wait on different queues.
+    order.rotate_left(slot % queues.len().max(1));
     let mut bridge = Bridge::new(slot, config.clone());
     let mut pops: u64 = 0;
     // A broker restart must not kill the slot (and, with every slot dead, the process): reconnect
@@ -655,6 +667,7 @@ fn main() {
     for slot in slots {
         let _ = slot.join();
     }
+    release_held(&url, &queues);
     if cold_started.load(Ordering::Acquire) {
         // The signal thread owns the exit status of a cold shutdown (128+signal): the killed
         // slots return early, and main must not race it with an EX_OK exit.
@@ -726,6 +739,10 @@ mod tests {
         assert_eq!(
             redact("redis://host/0?password=secret&db=1"),
             "redis://host/0?password=***&db=1"
+        );
+        assert_eq!(
+            redact("redis://host/0?password=p@ss"),
+            "redis://host/0?password=***"
         );
     }
 

@@ -2453,9 +2453,14 @@ Context: o kombu (e o worker até aqui) faz `BRPOP` e só depois grava a mensage
 resposta se perde entre os dois passos (conexão derrubada ou timeout de socket), a mensagem não está
 na fila nem em `unacked`: a task se perde.
 Decision: um script Lua move a mensagem para `unacked`/`unacked_index`, no formato do kombu, e só
-então a remove da fila. Com as filas vazias, o slot espera até 1 s com `BRPOPLPUSH fila fila`, que
-não retira nada. As conexões do broker passam a ter timeout de socket (30 s). Substitui o `BRPOP`
-citado no ADR-046; o resto do ADR-046 vale.
-Consequences: uma resposta perdida atrasa a mensagem até o `visibility_timeout` (24 h por padrão),
-sem perdê-la. A espera acorda para a fila servida por último; numa worker com várias filas, as
-outras são vistas em até 1 s.
+então a remove da lista. Com as filas vazias, o slot espera até 1 s com
+`BRPOPLPUSH fila "fila\x06\x16rust-hold"`: a espera retira a mensagem, por isso divide o consumo com
+o `BRPOP` de workers Python na mesma fila, e o script lê as listas `rust-hold` antes das filas. Ao
+parar, o worker devolve às filas o que restar nelas. As conexões do broker passam a ter timeout de
+socket (30 s). Substitui o `BRPOP` citado no ADR-046; o resto do ADR-046 vale.
+Consequences: uma resposta perdida no script atrasa a mensagem até o `visibility_timeout` (24 h por
+padrão), e na espera ela fica em `rust-hold` até o próximo slot Rust (até 1 s); em nenhum caso se
+perde. Limite: workers Python não leem `rust-hold`, então uma mensagem deixada ali por um worker
+morto à força espera algum worker Rust daquela fila. A espera acorda para uma fila, só na prioridade
+0; o resto é visto em até 1 s. O Redis precisa permitir `EVAL` e `BRPOPLPUSH`; em `maxmemory` com
+`noeviction`, a mensagem continua na fila e o slot registra o erro até haver memória.

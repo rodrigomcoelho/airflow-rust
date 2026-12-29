@@ -378,6 +378,26 @@ fn pattern_matches(pattern: &str, routing_key: &str) -> bool {
     matches(&pattern, &key)
 }
 
+/// Where an idle slot's blocking pop puts the message until [`POP_TRACKED`] records it. Python
+/// workers never read it: only a Rust worker of the same queue delivers what is left there.
+fn hold_list(queue: &str) -> String {
+    format!("{queue}{SEP}rust-hold")
+}
+
+/// Puts held messages back on their queues, where any worker reads them: a stopping worker must
+/// not leave one that only Rust workers can see.
+pub fn release_held(connection: &mut Connection, queues: &[String]) -> redis::RedisResult<()> {
+    for queue in queues {
+        while redis::cmd("RPOPLPUSH")
+            .arg(keys::prefixed(&hold_list(queue)))
+            .arg(keys::prefixed(queue))
+            .query::<Option<String>>(connection)?
+            .is_some()
+        {}
+    }
+    Ok(())
+}
+
 /// Moves the first waiting message to the unacked hash in one atomic step, in kombu's own format.
 /// The message leaves its queue last, so no failure can leave it in neither place. `KEYS`: the
 /// queue lists, then `unacked` and `unacked_index`. `ARGV`: the score, a tag for a message without
@@ -414,13 +434,15 @@ fn pop_tracked(
     connection: &mut Connection,
     order: &[String],
 ) -> redis::RedisResult<Option<Delivery>> {
-    let queues: Vec<String> = PRIORITY_STEPS
+    // The hold lists first: what is there has already left its queue.
+    let queues: Vec<String> = order
         .iter()
-        .flat_map(|priority| {
+        .map(|queue| hold_list(queue))
+        .chain(PRIORITY_STEPS.iter().flat_map(|priority| {
             order
                 .iter()
                 .map(move |queue| queue_for_priority(queue, *priority))
-        })
+        }))
         .collect();
     let mut command = redis::cmd("EVAL");
     command.arg(POP_TRACKED).arg(queues.len() + 2);
@@ -447,7 +469,8 @@ fn pop_tracked(
 /// queue is empty it waits up to 1 s for a message.
 ///
 /// Unlike kombu's `BRPOP` followed by `QoS.append`, no reply lost to a dead connection can lose a
-/// message: it is either still queued or already unacked, and restored after the visibility timeout.
+/// message: it is still queued, on the hold list, or already unacked and restored after the
+/// visibility timeout.
 pub fn pop(connection: &mut Connection, order: &[String]) -> redis::RedisResult<Option<Delivery>> {
     if let Some(delivery) = pop_tracked(connection, order)? {
         return Ok(Some(delivery));
@@ -455,13 +478,12 @@ pub fn pop(connection: &mut Connection, order: &[String]) -> redis::RedisResult<
     let Some(queue) = order.last() else {
         return Ok(None);
     };
-    // A blocking wait that takes nothing off the queue: what it pops goes straight back onto the
-    // same list, on every Redis version. A single message stays where it was. It waits on the queue
-    // served last; the others are seen when it times out.
-    let key = keys::prefixed(queue);
+    // A blocking wait that takes the message, so it competes with a kombu `BRPOP` in turn; a wait
+    // that only peeked would always lose to one. It waits on the queue served last: the others are
+    // seen when it times out.
     let arrived: Option<String> = redis::cmd("BRPOPLPUSH")
-        .arg(&key)
-        .arg(&key)
+        .arg(keys::prefixed(queue))
+        .arg(keys::prefixed(&hold_list(queue)))
         .arg(1)
         .query(connection)?;
     match arrived {
@@ -769,6 +791,120 @@ mod tests {
             .expect("restored message");
         assert_eq!(delivery.tag, "lost-reply");
         assert!(delivery.raw.contains("\"redelivered\":true"));
+    }
+
+    #[test]
+    #[ignore = "needs a scratch Redis on 16390"]
+    fn an_idle_slot_gets_its_share_next_to_a_blocked_kombu_consumer() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        const URL: &str = "redis://127.0.0.1:16390/7";
+        let open = || {
+            redis::Client::open(URL)
+                .expect("client")
+                .get_connection()
+                .expect("connection")
+        };
+        let mut producer = open();
+        redis::cmd("FLUSHDB").exec(&mut producer).expect("flush");
+        let taken = Arc::new(AtomicUsize::new(0));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let running = move |taken: &AtomicUsize| {
+            taken.load(Ordering::SeqCst) < 20 && Instant::now() < deadline
+        };
+
+        let kombu = std::thread::spawn({
+            let (mut connection, taken) = (open(), Arc::clone(&taken));
+            move || {
+                let mut got = 0;
+                while running(&taken) {
+                    let popped: Option<(String, String)> = redis::cmd("BRPOP")
+                        .arg("default")
+                        .arg(1)
+                        .query(&mut connection)
+                        .expect("brpop");
+                    if popped.is_some() {
+                        got += 1;
+                        taken.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                got
+            }
+        });
+        let slot = std::thread::spawn({
+            let (mut connection, taken) = (open(), Arc::clone(&taken));
+            move || {
+                let mut got = 0;
+                while running(&taken) {
+                    if pop(&mut connection, &["default".to_string()])
+                        .expect("pop")
+                        .is_some()
+                    {
+                        got += 1;
+                        taken.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                got
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        for index in 0..20 {
+            let message = serde_json::json!({
+                "body": "e30=",
+                "headers": {},
+                "properties": {"delivery_tag": format!("share-{index}")},
+            });
+            let _: i64 = redis::cmd("LPUSH")
+                .arg("default")
+                .arg(message.to_string())
+                .query(&mut producer)
+                .expect("push");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let kombu: i32 = kombu.join().expect("kombu");
+        let slot: i32 = slot.join().expect("slot");
+        assert_eq!(kombu + slot, 20);
+        assert!(slot >= 5, "slot {slot}, kombu {kombu}");
+    }
+
+    #[test]
+    #[ignore = "needs a scratch Redis on 16390"]
+    fn a_held_message_is_delivered_or_released() {
+        let mut connection = redis::Client::open("redis://127.0.0.1:16390/8")
+            .expect("client")
+            .get_connection()
+            .expect("connection");
+        redis::cmd("FLUSHDB").exec(&mut connection).expect("flush");
+        let order = ["default".to_string()];
+        let message = r#"{"headers":{},"properties":{"delivery_tag":"held"}}"#;
+        let push = |connection: &mut Connection| {
+            let _: i64 = redis::cmd("LPUSH")
+                .arg(hold_list("default"))
+                .arg(message)
+                .query(connection)
+                .expect("push");
+        };
+
+        // As left by a reply lost after the blocking pop: any slot picks it up.
+        push(&mut connection);
+        let delivery = pop(&mut connection, &order).expect("pop").expect("held");
+        assert_eq!(
+            (delivery.tag.as_str(), delivery.queue.as_str()),
+            ("held", "default")
+        );
+
+        // A stopping worker puts it back where Python workers read.
+        push(&mut connection);
+        release_held(&mut connection, &order).expect("release");
+        let queued: Vec<String> = redis::cmd("LRANGE")
+            .arg("default")
+            .arg(0)
+            .arg(-1)
+            .query(&mut connection)
+            .expect("lrange");
+        assert_eq!(queued, [message]);
     }
 
     #[test]
