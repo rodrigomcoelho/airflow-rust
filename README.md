@@ -285,7 +285,8 @@ To reuse an existing compose file, set
 `AIRFLOW_IMAGE_NAME=ghcr.io/rodrigomcoelho/airflow-rust:0.1.0-rc.1` instead.
 
 Every RC image is signed with cosign keyless (GitHub OIDC) and carries SBOM and provenance
-attestations from the native build. Verify the signature before running a release:
+attestations from the native build. Verify the signature before running a release, with cosign v3
+(cosign 2.4.1 answers `no signatures found`):
 
 ```bash
 cosign verify ghcr.io/rodrigomcoelho/airflow-rust:0.1.0 \
