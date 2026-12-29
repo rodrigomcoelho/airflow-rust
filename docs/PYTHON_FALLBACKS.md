@@ -43,7 +43,7 @@ The router is `crates/airflow-api-server/src/units/mod.rs`. A request reaches Py
 - `[core] multi_team` is on: most data routes (all of them with a manager other than
   SimpleAuthManager);
 - the route or method has no native handler (for example
-  `connections/enqueue-test`), including the router catch-all;
+  `/security/users/list/`), including the router catch-all;
 - a list request carries a query parameter the native answer does not apply;
 - a handler meets a shape it does not support and defers;
 - a plugin registers a listener and `RUST_API_LISTENER_CHILD` is unset (bulk Dag Run and Task
@@ -72,7 +72,7 @@ and its errors are only logged, as in 3.4.1. Unlike 3.4.1, which calls them befo
 
 ## CLI
 
-The native `airflow` handles `version`, `config list`/`get-value`, `dags list`/`pause`/`unpause`/`trigger`, `pools`,
+The native `airflow` handles `version`, `config list`/`get-value`, `dags list`/`details`/`list-runs`/`list-jobs`/`list-import-errors`/`state`/`next-execution`/`pause`/`unpause`/`trigger`, `pools`,
 `variables`, `connections`, `jobs check`, `users create`/`list`/`delete`, `db migrate`/`check`/
 `check-migrations`/`reset`/`shell`, `scheduler`, `triggerer`, `dag-processor` and `celery worker`,
 not in every shape (`dags trigger` of a Dag with a param that has a schema or no default is not native). Anything else runs `python3.13 -m airflow` in the image (`AIRFLOW_PYTHON`

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Connection test matrix: stored-only vs complete bodies, validation 422s, masked values, the
+# Connection test matrix (immediate and enqueued): stored-only vs complete bodies, validation 422s, masked values, the
 # disabled/readability 404s and multi-team role checks. A/B byte-for-byte against 3.4.1 with the
 # metadata child running in the reference container and no front-door fallback.
 #
@@ -141,6 +141,65 @@ empty-body|{}
 CASES
 }
 
+# Enqueued tests (`/connections/enqueue-test`): no scheduler runs on either side, so they stay
+# pending. Tokens and timestamps differ by nature and are blanked.
+poll() {
+  local base="$1" label="$2" token="$3" test_token="$4" status
+  local args=(-sS -o "$TMP/body" -w '%{http_code}' -H "Authorization: Bearer $token")
+  [ "$test_token" = - ] || args+=(-H "Airflow-Connection-Test-Token: $test_token")
+  status="$(curl "${args[@]}" "$base/api/v2/connections/enqueue-test")"
+  echo "### $label"
+  echo "status=$status"
+  cat "$TMP/body"
+  echo
+}
+
+enqueue() {
+  local base="$1" who="$2" token="$3" label body status test_token
+  while IFS='|' read -r label body; do
+    status="$(curl -sS -o "$TMP/body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+      -H "Authorization: Bearer $token" -d "$body" "$base/api/v2/connections/enqueue-test")"
+    echo "### enqueue $who $label"
+    echo "status=$status"
+    cat "$TMP/body"
+    echo
+    [ "$status" = 202 ] || continue
+    test_token="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["token"])' "$TMP/body")"
+    poll "$base" "poll own $who $label" "$token" "$test_token"
+    poll "$base" "poll team_b_op $who $label" "$TEAM_B" "$test_token"
+  done <<'CASES'
+new|{"connection_id":"enq_new","conn_type":"fs","password":"pw","extra":"{\"path\":\"/\"}","queue":"q"}
+again|{"connection_id":"enq_new","conn_type":"fs"}
+team-a-commit|{"connection_id":"stored_team_a","conn_type":"fs","commit_on_success":true}
+team-mismatch|{"connection_id":"stored_global","conn_type":"fs","team_name":"team_b"}
+bad-executor|{"connection_id":"enq_x","conn_type":"fs","executor":"Nope"}
+missing-type|{"connection_id":"enq_x"}
+unknown-field|{"connection_id":"enq_x","conn_type":"fs","zzz":1}
+null-commit|{"connection_id":"enq_x","conn_type":"fs","commit_on_success":null}
+CASES
+  poll "$base" "poll unknown $who" "$token" nope
+  poll "$base" "poll no header $who" "$token" -
+}
+
+sql() { docker exec "$NET-pg" psql -U airflow -d airflow -X -At -v ON_ERROR_STOP=1 -c "$1"; }
+
+enqueued() {
+  local base="$1"
+  sql 'delete from connection_test_request' >/dev/null
+  enqueue "$base" admin "$ADMIN"
+  enqueue "$base" team_a_op "$TEAM_A"
+  enqueue "$base" viewer_a "$VIEWER"
+  enqueue "$base" op_none "$OP_NONE"
+  sql "select connection_id, active_connection_id, state, conn_type, queue, executor, team_name,
+              commit_on_success, commit_allows_update, is_encrypted, is_extra_encrypted,
+              password = 'pw'
+         from connection_test_request order by connection_id"
+}
+
+blank() {
+  sed -E 's/"token":"[^"]*"/"token":"T"/g; s/token: `[^`]*`/token: `T`/g; s/"created_at":"[^"]*"/"created_at":"C"/g'
+}
+
 ADMIN="$(login root rootpw)"
 TEAM_A="$(login team_a_op apw)"
 TEAM_B="$(login team_b_op bpw)"
@@ -160,9 +219,13 @@ calls() {
 calls "$REF" > "$TMP/ref"
 calls "$RUST" > "$TMP/rust"
 diff "$TMP/ref" "$TMP/rust"
+enqueued "$REF" | blank > "$TMP/ref-enqueued"
+enqueued "$RUST" | blank > "$TMP/rust-enqueued"
+diff "$TMP/ref-enqueued" "$TMP/rust-enqueued"
+grep -q '^status=202' "$TMP/ref-enqueued"
 if [ -s "$TMP/fallback" ]; then
   echo "the front door proxied connection tests to the original:" >&2
   cat "$TMP/fallback" >&2
   exit 1
 fi
-echo "connection-test: $(grep -c '^###' "$TMP/ref") answers identical, 0 from the original"
+echo "connection-test: $(cat "$TMP/ref" "$TMP/ref-enqueued" | grep -c '^###') answers identical, 0 from the original"
