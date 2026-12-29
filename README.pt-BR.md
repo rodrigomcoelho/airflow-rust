@@ -25,7 +25,6 @@ Uma comparação que passa cobre o que ela envia, não toda entrada possível. O
 [`docs/FUNCTIONAL_GAPS_SCHEDULER.md`](docs/FUNCTIONAL_GAPS_SCHEDULER.md), por exemplo:
 
 - não há KubernetesExecutor, e só um Celery ou um `LocalExecutor`;
-- um Dag com timetable de um plugin não recebe execuções agendadas;
 - o worker não envia eventos do Celery e responde apenas `ping`, então o Flower não o enxerga;
 - a Execution API só suporta `jwt_secret` com HS512;
 - com um arquivo de certificado raiz do banco, os modos TLS `require` e `verify-*` também confiam
@@ -34,7 +33,7 @@ Uma comparação que passa cobre o que ela envia, não toda entrada possível. O
 | Parte | Rust | Python que ainda roda |
 | --- | --- | --- |
 | api-server (API v2, UI, `/execution/`, autenticação) | front door | o api-server original, iniciado ao lado, responde o que não é nativo; filhos pequenos para links de plugins, configuração, secrets backends, timetables de plugins e listeners de plugins (chamados depois do commit) |
-| scheduler | loop de agendamento | filhos para callbacks de executor e para o hook de mutação de task instance; um filho para os listeners de Dag run |
+| scheduler | loop de agendamento | filhos para callbacks de executor e para o hook de mutação de task instance; um filho para timetables de plugins e um para os listeners de Dag run |
 | dag-processor | gerenciador | um filho importa, faz o parse e serializa os arquivos de DAG e roda os callbacks deles |
 | worker | worker e supervisor | o task runner do Airflow, um fork por task; um supervisor Python completo com log remoto, OpenTelemetry e algumas outras configurações |
 | triggerer | gerenciador | um runner que hospeda os triggers |

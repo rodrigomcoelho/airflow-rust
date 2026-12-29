@@ -102,47 +102,8 @@ fn next_run_from_info(info: RunInfo) -> NextRun {
     }
 }
 
-/// `SerializedDAG._time_restriction` (`serialization/definitions/dag.py:442-456`), after
-/// `SerializedBaseOperator.set_task_dag_references` fills missing task dates from the Dag.
 fn time_restriction(dag: &Value) -> Result<TimeRestriction, NextRunError> {
-    let dag_start = timestamp_field(dag.get("start_date"), "dag.start_date")?;
-    let dag_end = timestamp_field(dag.get("end_date"), "dag.end_date")?;
-    let tasks = dag
-        .get("tasks")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let mut start_dates = Vec::new();
-    let mut end_dates = Vec::new();
-    for task in tasks {
-        let task = task.get("__var").unwrap_or(task);
-        let start = timestamp_field(task.get("start_date"), "task.start_date")?.or(dag_start);
-        let end = timestamp_field(task.get("end_date"), "task.end_date")?.or(dag_end);
-        if let Some(start) = start {
-            start_dates.push(start);
-        }
-        if let Some(end) = end {
-            end_dates.push(end);
-        }
-    }
-    if let Some(start) = dag_start {
-        start_dates.push(start);
-    }
-    let earliest = start_dates.into_iter().min();
-    let mut latest = dag_end;
-    if end_dates.len() == tasks.len() {
-        if let Some(end) = dag_end {
-            end_dates.push(end);
-        }
-        if let Some(end) = end_dates.into_iter().max() {
-            latest = Some(end);
-        }
-    }
-    Ok(TimeRestriction {
-        earliest,
-        latest,
-        catchup: dag.get("catchup").and_then(Value::as_bool).unwrap_or(true),
-    })
+    airflow_timetable::dag_time_restriction(dag).map_err(NextRunError::Invalid)
 }
 
 /// `Timetable.run_info_from_dag_run` (`timetables/base.py:542-550`) plus
@@ -180,35 +141,15 @@ fn reference_run_info(timetable: &Timetable, reference: &Value) -> Result<RunInf
     })
 }
 
-fn timestamp_field(
-    value: Option<&Value>,
-    field: &str,
-) -> Result<Option<DateTime<Utc>>, NextRunError> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(number)) => {
-            let seconds = number
-                .as_f64()
-                .ok_or_else(|| NextRunError::Invalid(format!("{field} is not a timestamp")))?;
-            let micros = (seconds * 1_000_000.0).round() as i64;
-            DateTime::<Utc>::from_timestamp_micros(micros)
-                .map(Some)
-                .ok_or_else(|| NextRunError::Invalid(format!("{field} is out of range")))
-        }
-        Some(Value::String(text)) => Ok(Some(parse_datetime(text, field)?)),
-        Some(_) => Err(NextRunError::Invalid(format!(
-            "{field} has an unexpected type"
-        ))),
-    }
-}
-
 fn parse_optional_datetime(
     object: &Value,
     field: &str,
 ) -> Result<Option<DateTime<Utc>>, NextRunError> {
     match object.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => parse_datetime(text, field).map(Some),
+        Some(Value::String(text)) => airflow_timetable::parse_datetime(text, field)
+            .map_err(NextRunError::Invalid)
+            .map(Some),
         Some(_) => Err(NextRunError::Invalid(format!(
             "reference_run.{field} is not a string"
         ))),
@@ -218,18 +159,6 @@ fn parse_optional_datetime(
 fn parse_required_datetime(object: &Value, field: &str) -> Result<DateTime<Utc>, NextRunError> {
     parse_optional_datetime(object, field)?
         .ok_or_else(|| NextRunError::Invalid(format!("reference_run.{field} is missing")))
-}
-
-fn parse_datetime(text: &str, field: &str) -> Result<DateTime<Utc>, NextRunError> {
-    if let Ok(value) = DateTime::parse_from_rfc3339(text) {
-        return Ok(value.with_timezone(&Utc));
-    }
-    if let Ok(value) = DateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f%:z") {
-        return Ok(value.with_timezone(&Utc));
-    }
-    Err(NextRunError::Invalid(format!(
-        "{field} is not an ISO timestamp: {text:?}"
-    )))
 }
 
 #[cfg(test)]

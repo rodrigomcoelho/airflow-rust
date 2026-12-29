@@ -25,7 +25,6 @@ comparisons cover what they send, not every input. What is still missing is in
 [`docs/FUNCTIONAL_GAPS_SCHEDULER.md`](docs/FUNCTIONAL_GAPS_SCHEDULER.md), for example:
 
 - no KubernetesExecutor, and only one Celery or one `LocalExecutor`;
-- a Dag with a timetable from a plugin gets no scheduled runs;
 - the worker sends no Celery events and answers only `ping`, so Flower does not see it;
 - the Execution API supports only an HS512 `jwt_secret`;
 - with a database root certificate file, the `require` and `verify-*` TLS modes also trust the
@@ -34,7 +33,7 @@ comparisons cover what they send, not every input. What is still missing is in
 | Part | Rust | Python that still runs |
 | --- | --- | --- |
 | api-server (API v2, UI, `/execution/`, auth) | front door | the original api-server, started next to it, answers what is not native; small children for plugin links, config, secrets backends, plugin timetables and plugin listeners (called after the commit) |
-| scheduler | scheduling loop | children for executor callbacks and the task instance mutation hook; a child for the Dag run listeners |
+| scheduler | scheduling loop | children for executor callbacks and the task instance mutation hook; one child for plugin timetables and one for the Dag run listeners |
 | dag-processor | manager | a child imports, parses and serializes Dag files and runs their callbacks |
 | worker | worker and supervisor | Airflow's task runner, one fork per task; a full Python supervisor with remote logging, OpenTelemetry and a few other settings |
 | triggerer | manager | a runner hosting the triggers |

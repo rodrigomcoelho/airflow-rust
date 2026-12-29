@@ -18,8 +18,9 @@ use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, ExecutorName, LOCAL_EXECUTOR_PATH};
 use airflow_dags::task_settings::DagTasks;
+use airflow_dags::timetable_child;
 use airflow_executor::publish;
-use airflow_timetable::RunInfo;
+use airflow_timetable::{RunInfo, TimetableError};
 
 #[path = "schedule.rs"]
 mod schedule;
@@ -32,6 +33,8 @@ mod queueing;
 
 /// `DBLocks.SCHEDULER_CRITICAL_SECTION` (`utils/db.py`).
 const SCHEDULER_LOCK: i64 = 2;
+/// One scheduler at a time starts queued runs ("startrun").
+const START_RUNS_LOCK: i64 = 0x7374_6172_7472_756e;
 
 /// The public map index/region of a TI row (`task_instance.region_index`; the sentinel region is
 /// "no region"). Shared by the Dag and task callback contexts.
@@ -697,7 +700,7 @@ async fn reset_attempt(
 
 /// `Log(event=…, task_instance=…, extra=…)`: the coordinates come from the TI row.
 async fn insert_event_for(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     id: &str,
     event: &str,
     extra: &str,
@@ -717,7 +720,7 @@ async fn insert_event_for(
     .bind(id)
     .bind(event)
     .bind(extra)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -834,6 +837,67 @@ pub(crate) fn resolved_bundle_version(
     } else {
         dag_bundle_version.map(str::to_string)
     }
+}
+
+/// Where the slot after a created run comes from: a built-in timetable computes it here, the
+/// timetable child has already answered it for a plugin one.
+enum SlotSource {
+    Builtin(Box<airflow_timetable::Timetable>),
+    Plugin(Option<RunInfo>),
+}
+
+/// The run id of the pending slot (none when a run already holds it), the run to create for it
+/// (`next_run_info_from_dag_model`) and the slot after it, from the plugin timetable.
+async fn plugin_slot(
+    timetable: &Value,
+    serialized: &Value,
+    row: &crate::assets::DueDag,
+    existing_run_after: Option<DateTime<Utc>>,
+) -> Result<(Option<String>, RunInfo, Option<RunInfo>), String> {
+    let command = timetable_child::command().ok_or("timetable not ported")?;
+    let restriction = airflow_timetable::dag_time_restriction(serialized)?;
+    let request = json!({
+        "mode": "scheduled_run",
+        "timetable": timetable,
+        "slot": {
+            "next_dagrun": row.next_dagrun,
+            "data_interval_start": row.next_dagrun_data_interval_start,
+            "data_interval_end": row.next_dagrun_data_interval_end,
+            "create_after": row.next_dagrun_create_after,
+            "partition_key": row.next_dagrun_partition_key,
+            "partition_date": row.next_dagrun_partition_date,
+        },
+        "existing_run_after": existing_run_after,
+        "restriction": {
+            "earliest": restriction.earliest,
+            "latest": restriction.latest,
+            "catchup": restriction.catchup,
+        },
+    });
+    let answer = timetable_child::serve(&command, &request).await?;
+    let run_id = answer["run_id"].as_str().map(str::to_owned);
+    let run = child_run_info(&answer["run"])?.ok_or("timetable child returned no run")?;
+    Ok((run_id, run, child_run_info(&answer["next"])?))
+}
+
+fn child_run_info(value: &Value) -> Result<Option<RunInfo>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let date = |key: &str| {
+        value[key]
+            .as_str()
+            .map(|text| airflow_timetable::parse_datetime(text, key))
+            .transpose()
+    };
+    Ok(Some(RunInfo {
+        logical_date: date("logical_date")?,
+        data_interval_start: date("data_interval_start")?,
+        data_interval_end: date("data_interval_end")?,
+        run_after: date("run_after")?.ok_or("timetable child returned no run_after")?,
+        partition_key: value["partition_key"].as_str().map(str::to_owned),
+        partition_date: date("partition_date")?,
+    }))
 }
 
 /// `Timetable.generate_run_id`: `scheduled__<run_after>` by default, and
@@ -1074,6 +1138,10 @@ pub(crate) async fn handle_attempt_failure(
         "failed"
     };
     queue_task_callback(&mut tx, &row, msg, Some(callback_type)).await?;
+    // Only the purge passes a timeout; its own event comes first (`SJR:4103-4113`).
+    if heartbeat_timeout.is_some() {
+        insert_event_for(&mut *tx, id, "heartbeat timeout", msg).await?;
+    }
     // `Log(TaskInstanceState.FAILED.value, ti)` (`models/taskinstance.py:2799`).
     sqlx::query(
         r#"
@@ -1231,7 +1299,7 @@ impl Scheduler {
             .and_then(|value| value.trim().parse::<f64>().ok())
             .unwrap_or(30.0);
         sqlx::query(
-            "update job set state = 'failed', end_date = now() where job_type = 'SchedulerJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
+            "update job set state = 'failed' where job_type = 'SchedulerJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
         )
         .bind(stale_after)
         .execute(pool)
@@ -1591,30 +1659,27 @@ impl Scheduler {
     /// paused and logs `drain_completed`. The backfill-initializing guard is out of scope (no
     /// backfills in v1).
     async fn finalize_draining_dags(&self) -> Result<usize, SchedulerError> {
-        let rows = sqlx::query(
+        // One statement, so a Dag is never paused without its `drain_completed` row.
+        let drained = sqlx::query(
             r#"
-            update dag d
-               set is_paused = true, is_draining = false
-             where d.is_draining
-               and not exists (
-                 select 1 from dag_run dr
-                  where dr.dag_id = d.dag_id and dr.state in ('queued', 'running')
-               )
-            returning d.dag_id
+            with drained as (
+                update dag d
+                   set is_paused = true, is_draining = false
+                 where d.is_draining
+                   and not exists (
+                     select 1 from dag_run dr
+                      where dr.dag_id = d.dag_id and dr.state in ('queued', 'running')
+                   )
+                returning d.dag_id
+            )
+            insert into log (dttm, event, dag_id, owner, owner_display_name)
+            select now(), 'drain_completed', dag_id, 'scheduler', 'Scheduler' from drained
             "#,
         )
-        .fetch_all(self.pool)
-        .await?;
-        for row in &rows {
-            let dag_id: String = row.get("dag_id");
-            sqlx::query(
-                "insert into log (dttm, event, dag_id, owner, owner_display_name) values (now(), 'drain_completed', $1, 'scheduler', 'Scheduler')",
-            )
-            .bind(&dag_id)
-            .execute(self.pool)
-            .await?;
-        }
-        Ok(rows.len())
+        .execute(self.pool)
+        .await?
+        .rows_affected();
+        Ok(drained as usize)
     }
 
     /// `_create_dagruns_for_dags` (`SJR:2674-2698`): the Dag rows stay locked for the whole pass
@@ -1766,20 +1831,18 @@ impl Scheduler {
         let Some(facts) = self.dag_facts_for(tx, dag_id, &version, &hash).await? else {
             return Ok(0);
         };
-        let timetable = match airflow_timetable::from_serialized(
-            serialized.get("timetable").unwrap_or(&Value::Null),
-        ) {
-            Ok(timetable) => timetable,
+        let timetable_value = serialized.get("timetable").unwrap_or(&Value::Null);
+        // A plugin timetable is user code: the timetable child answers for it.
+        let builtin = match airflow_timetable::from_serialized(timetable_value) {
+            Ok(timetable) => Some(timetable),
+            Err(TimetableError::Unsupported(_)) if timetable_child::command().is_some() => None,
             Err(_) => {
                 println!("airflow-scheduler: skipping {dag_id}: timetable not ported");
-                if let Ok(mut dags) = self.not_ported.lock() {
-                    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                    dags.insert(dag_id.to_string(), until);
-                }
+                self.back_off(dag_id);
                 return Ok(0);
             }
         };
-        if !timetable.generates_runs() {
+        if builtin.as_ref().is_some_and(|t| !t.generates_runs()) {
             return Ok(0);
         }
         if let Some(allowed) = serialized
@@ -1792,11 +1855,45 @@ impl Scheduler {
             return Ok(0);
         }
 
-        let run_id = scheduled_run_id(
-            &timetable,
+        // A built-in timetable creates the run from the Dag row; a plugin one answers it.
+        let mut created = RunInfo {
+            logical_date,
+            data_interval_start: interval_start,
+            data_interval_end: interval_end,
             run_after,
-            row.next_dagrun_partition_key.as_deref(),
-        );
+            partition_key: row.next_dagrun_partition_key.clone(),
+            partition_date: row.next_dagrun_partition_date,
+        };
+        let (timetable, run_id) = match builtin {
+            Some(timetable) => {
+                let run_id = scheduled_run_id(
+                    &timetable,
+                    run_after,
+                    row.next_dagrun_partition_key.as_deref(),
+                );
+                (SlotSource::Builtin(Box::new(timetable)), run_id)
+            }
+            None => {
+                let existing_run_after: Option<DateTime<Utc>> = sqlx::query_scalar(
+                    "select run_after from dag_run where dag_id = $1 and logical_date = $2",
+                )
+                .bind(dag_id)
+                .bind(row.next_dagrun)
+                .fetch_optional(&mut **tx)
+                .await?;
+                match plugin_slot(timetable_value, &serialized, row, existing_run_after).await {
+                    Ok((run_id, run, next)) => {
+                        created = run;
+                        (SlotSource::Plugin(next), run_id.unwrap_or_default())
+                    }
+                    Err(err) => {
+                        eprintln!("airflow-scheduler: skipping {dag_id}: {err}");
+                        self.back_off(dag_id);
+                        return Ok(0);
+                    }
+                }
+            }
+        };
         // A run already holding this slot or this run id is advanced past, never retried.
         let existing: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
             "select run_id, run_after from dag_run where dag_id = $1 and (logical_date = $2 or run_id = $3)",
@@ -1878,15 +1975,15 @@ impl Scheduler {
             &NewRun {
                 dag_id,
                 run_id: &run_id,
-                logical_date,
-                data_interval: interval_start.zip(interval_end),
-                run_after,
+                logical_date: created.logical_date,
+                data_interval: created.data_interval_start.zip(created.data_interval_end),
+                run_after: created.run_after,
                 run_type: "scheduled",
                 triggered_by: "TIMETABLE",
                 bundle_version: bundle_version.as_deref(),
                 dag_version_id: &version,
-                partition_key: row.next_dagrun_partition_key.as_deref(),
-                partition_date: row.next_dagrun_partition_date,
+                partition_key: created.partition_key.as_deref(),
+                partition_date: created.partition_date,
             },
             &data,
         )
@@ -1926,6 +2023,14 @@ impl Scheduler {
         Ok(1)
     }
 
+    /// Leave the Dag out of the next selections for a while: it stays due.
+    fn back_off(&self, dag_id: &str) {
+        if let Ok(mut dags) = self.not_ported.lock() {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            dags.insert(dag_id.to_string(), until);
+        }
+    }
+
     /// `_set_exceeds_max_active_runs` (`SJR:4666-4678`): the Dag row carries the answer into the
     /// next selection so no further run is created while it is at `max_active_runs`.
     async fn set_exceeds_max_active_runs(
@@ -1950,36 +2055,41 @@ impl Scheduler {
         dag_id: &str,
         version: Option<&str>,
         serialized: &Value,
-        timetable: &airflow_timetable::Timetable,
+        timetable: &SlotSource,
         previous: RunInfo,
     ) -> Result<(), SchedulerError> {
-        let epoch = |key: &str| {
-            serialized
-                .get(key)
-                .and_then(Value::as_f64)
-                .and_then(|value| {
-                    use chrono::TimeZone;
-                    Utc.timestamp_opt(value as i64, 0).single()
-                })
-        };
-        let restriction = airflow_timetable::TimeRestriction {
-            earliest: epoch("start_date"),
-            latest: epoch("end_date"),
-            catchup: serialized
-                .get("catchup")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-        };
-        // `next_dagrun_info_v2`, like `calculate_dagrun_date_fields`: only CronPartition differs
-        // from the classic call, and it is the one that carries the partition key and date.
-        let next = match timetable.next_dagrun_info(Some(&previous), Utc::now(), &restriction) {
-            Ok(next) => next,
-            Err(err) => {
-                // An invalid schedule value is one Dag's problem: keep its slot and retry next
-                // pass instead of ending every Dag's scheduling.
-                let err = dag_data_error(dag_id, version, err.to_string());
-                eprintln!("airflow-scheduler: skipping {err}");
-                return Ok(());
+        let next = match timetable {
+            SlotSource::Plugin(next) => next.clone(),
+            SlotSource::Builtin(timetable) => {
+                let epoch = |key: &str| {
+                    serialized
+                        .get(key)
+                        .and_then(Value::as_f64)
+                        .and_then(|value| {
+                            use chrono::TimeZone;
+                            Utc.timestamp_opt(value as i64, 0).single()
+                        })
+                };
+                let restriction = airflow_timetable::TimeRestriction {
+                    earliest: epoch("start_date"),
+                    latest: epoch("end_date"),
+                    catchup: serialized
+                        .get("catchup")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                };
+                // `next_dagrun_info_v2`, like `calculate_dagrun_date_fields`: only CronPartition differs
+                // from the classic call, and it is the one that carries the partition key and date.
+                match timetable.next_dagrun_info(Some(&previous), Utc::now(), &restriction) {
+                    Ok(next) => next,
+                    Err(err) => {
+                        // An invalid schedule value is one Dag's problem: keep its slot and retry next
+                        // pass instead of ending every Dag's scheduling.
+                        let err = dag_data_error(dag_id, version, err.to_string());
+                        eprintln!("airflow-scheduler: skipping {err}");
+                        return Ok(());
+                    }
+                }
             }
         };
         match next {
@@ -2022,7 +2132,7 @@ impl Scheduler {
             .and_then(|value| value.trim().parse::<f64>().ok())
             .unwrap_or(30.0);
         sqlx::query(
-            "update job set state = 'failed', end_date = now() where job_type = 'SchedulerJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
+            "update job set state = 'failed' where job_type = 'SchedulerJob' and state = 'running' and latest_heartbeat < now() - make_interval(secs => $1)",
         )
         .bind(stale_after)
         .execute(self.pool)
@@ -2146,22 +2256,20 @@ impl Scheduler {
         .fetch_one(self.pool)
         .await?;
         if stuck < self.config.stuck_retries {
+            // The log row is the retry counter: it commits with the requeue or not at all.
+            let mut tx = self.pool.begin().await?;
             let updated = sqlx::query(
                 "update task_instance set state = 'scheduled', queued_dttm = null, queued_by_job_id = null, scheduled_dttm = now(), updated_at = now() where id = $1::uuid and state = 'queued' and working_set",
             )
             .bind(id)
-            .execute(self.pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
             if updated == 1 {
-                insert_event_for(
-                    self.pool,
-                    id,
-                    "stuck in queued reschedule",
-                    reschedule_extra,
-                )
-                .await?;
+                insert_event_for(&mut *tx, id, "stuck in queued reschedule", reschedule_extra)
+                    .await?;
             }
+            tx.commit().await?;
         } else {
             let mut tx = self.pool.begin().await?;
             let attempt = lock_attempt(&mut tx, id, None).await?;
@@ -2186,16 +2294,11 @@ impl Scheduler {
             {
                 queue_task_callback(&mut tx, &row, failed_extra, None).await?;
             }
-            tx.commit().await?;
             if updated == 1 {
-                insert_event_for(
-                    self.pool,
-                    id,
-                    "stuck in queued tries exceeded",
-                    failed_extra,
-                )
-                .await?;
+                insert_event_for(&mut *tx, id, "stuck in queued tries exceeded", failed_extra)
+                    .await?;
             }
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -2331,6 +2434,18 @@ impl Scheduler {
     /// `max_active_runs` and the Dag's own limit are re-checked against the runs already started in
     /// this pass. A paused backfill starts nothing.
     async fn start_queued_runs(&self) -> Result<usize, SchedulerError> {
+        // The limits are counted and then applied, so one scheduler at a time does it; the others
+        // skip to their next pass. The lock is released with `section`, on every return path. All of
+        // it runs on that one connection, so a pool of one is enough, and the starts of a pass
+        // commit together, as the reference's do.
+        let mut section = self.pool.begin().await?;
+        let locked: bool = sqlx::query_scalar("select pg_try_advisory_xact_lock($1)")
+            .bind(START_RUNS_LOCK)
+            .fetch_one(&mut *section)
+            .await?;
+        if !locked {
+            return Ok(0);
+        }
         let running = sqlx::query(
             r#"
             select dag_id, backfill_id, count(*) as running
@@ -2338,7 +2453,7 @@ impl Scheduler {
              group by dag_id, backfill_id
             "#,
         )
-        .fetch_all(self.pool)
+        .fetch_all(&mut *section)
         .await?;
         let mut active: HashMap<(String, Option<i32>), i64> = HashMap::new();
         for row in &running {
@@ -2371,9 +2486,9 @@ impl Scheduler {
             "#,
         )
         .bind(self.config.max_dagruns_per_loop_to_schedule.max(1))
-        .fetch_all(self.pool)
+        .fetch_all(&mut *section)
         .await?;
-        let mut started = 0;
+        let mut started: Vec<i32> = Vec::new();
         for row in &candidates {
             let key = (row.get("dag_id"), row.get::<Option<i32>, _>("backfill_id"));
             let limit: Option<i32> = row.get("max_active_runs");
@@ -2385,16 +2500,20 @@ impl Scheduler {
                 "update dag_run set state = 'running', start_date = now() where id = $1 and state = 'queued'",
             )
             .bind(row.get::<i32, _>("id"))
-            .execute(self.pool)
+            .execute(&mut *section)
             .await?
             .rows_affected();
             if updated > 0 {
                 *current += 1;
-                started += 1;
-                airflow_db::listeners::scheduler_dag_run(row.get("id"), "running", "started").await;
+                started.push(row.get("id"));
             }
         }
-        Ok(started)
+        section.commit().await?;
+        // After the commit: a slow listener must not hold START_RUNS_LOCK.
+        for id in &started {
+            airflow_db::listeners::scheduler_dag_run(*id, "running", "started").await;
+        }
+        Ok(started.len())
     }
 
     /// `_mark_backfills_complete` (`SJR:2678-2710`): a backfill with an association (or past the
@@ -3068,5 +3187,153 @@ mod tests {
         assert_eq!(default_executor(&names).module_path, LOCAL_EXECUTOR_PATH);
         let names = executors("MyAlias:CeleryExecutor", false);
         assert_eq!(default_executor(&names).display_name(), "MyAlias");
+    }
+
+    async fn scheduler_on(dsn: &str) -> Scheduler {
+        // The scheduler connects through `airflow_db::pool()`, which reads this setting.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN", dsn)
+        };
+        let mut config = SchedulerConfig::from_config().expect("config");
+        config.redis_url = None;
+        Scheduler::start(config).await.expect("scheduler start")
+    }
+
+    /// Two schedulers pass over the same queued runs at once: `max_active_runs` holds.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn two_schedulers_do_not_exceed_max_active_runs() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        let one = scheduler_on(&scratch.dsn()).await;
+        let two = scheduler_on(&scratch.dsn()).await;
+        let pool = one.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_stale, bundle_name, fileloc, timetable_type,
+                             partition_mapper_info, max_active_tasks, max_active_runs,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('capped', false, false, 'dags-folder', '/opt/airflow/dags/capped.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 1, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            select nextval('dag_run_id_seq'), 'capped', 'r' || n, 'manual',
+                   now() - make_interval(mins => 10 - n), 'queued',
+                   now() - make_interval(mins => 10 - n)
+              from generate_series(1, 3) n;
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+
+        // Holds the first candidate so both passes are inside the section together.
+        let mut hold = pool.begin().await.expect("begin");
+        sqlx::query("select 1 from dag_run where run_id = 'r1' for update")
+            .execute(&mut *hold)
+            .await
+            .expect("hold");
+        let (first, second, ()) =
+            tokio::join!(one.start_queued_runs(), two.start_queued_runs(), async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                hold.commit().await.expect("release");
+            });
+        assert_eq!(first.expect("first") + second.expect("second"), 1);
+        let running: i64 =
+            sqlx::query_scalar("select count(*) from dag_run where state = 'running'")
+                .fetch_one(pool)
+                .await
+                .expect("running");
+        assert_eq!(running, 1);
+
+        // A pool of one connection is enough for a pass.
+        sqlx::query("update dag set max_active_runs = 2")
+            .execute(pool)
+            .await
+            .expect("room");
+        let mut narrow = scheduler_on(&scratch.dsn()).await;
+        narrow.pool = Box::leak(Box::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(std::time::Duration::from_secs(5))
+                .connect(&scratch.dsn())
+                .await
+                .expect("pool"),
+        ));
+        assert_eq!(narrow.start_queued_runs().await.expect("pool of one"), 1);
+    }
+
+    /// The log row is the record of what was done (and the stuck counter): a state change does not
+    /// survive without it.
+    #[tokio::test]
+    #[ignore = "needs a scratch PostgreSQL database in AIRFLOW_SCHEDULER_DSN"]
+    async fn a_state_change_and_its_log_row_are_written_together() {
+        let server = std::env::var("AIRFLOW_SCHEDULER_DSN").expect("AIRFLOW_SCHEDULER_DSN");
+        let scratch = airflow_db::scratch::ScratchDatabase::migrated(&server).await;
+        let mut scheduler = scheduler_on(&scratch.dsn()).await;
+        let pool = scheduler.pool;
+        sqlx::raw_sql(
+            r#"
+            insert into dag_bundle (name) values ('dags-folder') on conflict do nothing;
+            insert into dag (dag_id, is_paused, is_draining, is_stale, bundle_name, fileloc,
+                             timetable_type, partition_mapper_info, max_active_tasks,
+                             max_consecutive_failed_dag_runs, has_task_concurrency_limits)
+            values ('stuck', false, false, false, 'dags-folder', '/opt/airflow/dags/stuck.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false),
+                   ('drained', false, true, false, 'dags-folder', '/opt/airflow/dags/drained.py',
+                    'airflow.timetables.simple.NullTimetable', '[]', 16, 0, false);
+            insert into dag_run (id, dag_id, run_id, run_type, run_after, state, logical_date)
+            values (nextval('dag_run_id_seq'), 'stuck', 'r', 'manual', now(), 'running', now());
+            insert into task_instance (id, task_id, dag_id, run_id, try_number, max_tries, pool,
+                                       pool_slots, queue, state, working_set)
+            values ('00000000-0000-4000-8000-0000000000cc'::uuid, 't', 'stuck', 'r', 1, 0,
+                    'default_pool', 1, 'default', 'queued', true);
+            create function refuse_log() returns trigger language plpgsql
+                as 'begin raise exception ''log refused''; end';
+            create trigger refuse_log before insert on log
+                for each row execute function refuse_log();
+            "#,
+        )
+        .execute(pool)
+        .await
+        .expect("fixture");
+        let id = "00000000-0000-4000-8000-0000000000cc";
+        let state = "select state from task_instance where working_set";
+
+        // Every case runs; what went wrong is reported together.
+        let mut wrong = Vec::new();
+        for retries in [2, 0] {
+            scheduler.config.stuck_retries = retries;
+            scheduler
+                .requeue_or_fail_stuck(id, "requeued", "failed")
+                .await
+                .expect_err("the log row is refused");
+            let now: String = sqlx::query_scalar(state)
+                .fetch_one(pool)
+                .await
+                .expect("state");
+            if now != "queued" {
+                wrong.push(format!("stuck_retries {retries}: the task is {now}"));
+                sqlx::query("update task_instance set state = 'queued' where working_set")
+                    .execute(pool)
+                    .await
+                    .expect("reset");
+            }
+        }
+
+        scheduler
+            .finalize_draining_dags()
+            .await
+            .expect_err("the log row is refused");
+        let draining: bool =
+            sqlx::query_scalar("select is_draining from dag where dag_id = 'drained'")
+                .fetch_one(pool)
+                .await
+                .expect("dag");
+        if !draining {
+            wrong.push("the drain was finalized without its log row".to_string());
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
