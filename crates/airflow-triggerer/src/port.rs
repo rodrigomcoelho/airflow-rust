@@ -293,6 +293,9 @@ struct State {
     last_heartbeat: Option<Instant>,
 }
 
+/// Runner records read but not yet handled.
+const RUNNER_QUEUE: usize = 1024;
+
 enum RunnerEvent {
     Line(String),
     Exit { status: Option<i32>, stderr: String },
@@ -327,7 +330,7 @@ pub struct Triggerer {
     pub job_id: i32,
     config: TriggererConfig,
     state: Arc<Mutex<State>>,
-    sender: mpsc::UnboundedSender<RunnerEvent>,
+    sender: mpsc::Sender<RunnerEvent>,
     logs: TriggerLogs,
 }
 
@@ -388,7 +391,8 @@ impl Triggerer {
                 .await?;
         }
         println!("airflow-triggerer: job {job_id} started");
-        let (sender, receiver) = mpsc::unbounded_channel::<RunnerEvent>();
+        // Bounded: a slow database blocks the runner's pipe instead of growing this process.
+        let (sender, receiver) = mpsc::channel::<RunnerEvent>(RUNNER_QUEUE);
         let state = Arc::new(Mutex::new(State {
             runner: None,
             runs: HashMap::new(),
@@ -1458,7 +1462,7 @@ fn spawn_reader(
     stdout: tokio::process::ChildStdout,
     stderr: tokio::process::ChildStderr,
     mut kill_rx: oneshot::Receiver<()>,
-    sender: mpsc::UnboundedSender<RunnerEvent>,
+    sender: mpsc::Sender<RunnerEvent>,
 ) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
@@ -1497,7 +1501,7 @@ fn spawn_reader(
                 }
                 line = lines.next_line() => match line {
                     Ok(Some(line)) => {
-                        if sender.send(RunnerEvent::Line(line)).is_err() {
+                        if sender.send(RunnerEvent::Line(line)).await.is_err() {
                             break;
                         }
                     }
@@ -1510,15 +1514,14 @@ fn spawn_reader(
             None => child.wait().await.ok().and_then(|status| status.code()),
         };
         // Drain what the runner wrote before exiting, but never wait forever on a pipe a
-        // grandchild inherited.
-        let _ = tokio::time::timeout(Duration::from_secs(2), async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if sender.send(RunnerEvent::Line(line)).is_err() {
-                    break;
-                }
+        // grandchild inherited. The limit is on the pipe only: a full queue loses no line.
+        while let Ok(Ok(Some(line))) =
+            tokio::time::timeout(Duration::from_secs(2), lines.next_line()).await
+        {
+            if sender.send(RunnerEvent::Line(line)).await.is_err() {
+                break;
             }
-        })
-        .await;
+        }
         let stderr = match tokio::time::timeout(Duration::from_secs(5), &mut stderr_task).await {
             Ok(result) => result.unwrap_or_default(),
             Err(_) => {
@@ -1526,7 +1529,7 @@ fn spawn_reader(
                 String::new()
             }
         };
-        let _ = sender.send(RunnerEvent::Exit { status, stderr });
+        let _ = sender.send(RunnerEvent::Exit { status, stderr }).await;
     });
 }
 
@@ -1637,13 +1640,8 @@ async fn handle_runner_line(
             }
         }
         event::RunnerFrame::Finished { id } => {
-            // 3.4.1 uploads and closes the trigger log before it submits the event that
-            // resumes the task. Here the runner sends the event frame first, so the file can
-            // only be closed after it: wait a bounded moment so a worker that resumes at once
-            // usually finds it complete, and never let it hold the dispatcher (without an
-            // attached log channel the close returns at once).
+            // The runner's close marker queues behind every log line not yet written.
             let ack = logs.close(id).await;
-            let _ = tokio::time::timeout(Duration::from_secs(5), ack).await;
             let fail = {
                 let mut state = state.lock().await;
                 let mut fail = false;
@@ -1673,6 +1671,10 @@ async fn handle_runner_line(
                 fail
             };
             if fail {
+                // The log is complete before the task is resumed with the failure, as in 3.4.1.
+                // Any other trigger resumed with its event frame, so waiting would only delay
+                // the events queued behind this one.
+                let _ = tokio::time::timeout(Duration::from_secs(5), ack).await;
                 submit_failure(pool, job_id, id, None).await;
             }
         }
@@ -2739,7 +2741,7 @@ mod tests {
         let stdout = child.stdout.take().expect("stdout");
         let stderr = child.stderr.take().expect("stderr");
         let (_kill, kill_rx) = oneshot::channel();
-        let (sender, mut events) = mpsc::unbounded_channel();
+        let (sender, mut events) = mpsc::channel(RUNNER_QUEUE);
         spawn_reader(child, stdout, stderr, kill_rx, sender);
         let Some(RunnerEvent::Exit { status, stderr }) = events.recv().await else {
             panic!("the runner prints nothing on stdout");
@@ -3752,7 +3754,7 @@ mod tests {
             job_id: 1,
             config: TriggererConfig::from_config(),
             state: state.clone(),
-            sender: mpsc::unbounded_channel().0,
+            sender: mpsc::channel(1).0,
             logs: TriggerLogs::start(),
         };
         // Neither trigger is in the assignment, so both owners have to be looked up.
@@ -3798,6 +3800,41 @@ mod tests {
         assert!(state.runs.is_empty());
         assert!(!state.suppressed.contains(&7));
         assert!(state.finished.finished_after(7, 0));
+    }
+
+    #[tokio::test]
+    async fn a_finished_trigger_with_an_event_does_not_wait_for_its_log() {
+        let pool =
+            sqlx::PgPool::connect_lazy("postgres://user:pass@localhost:1/none").expect("lazy pool");
+        let state = Arc::new(Mutex::new(State {
+            runner: None,
+            runs: HashMap::from([(
+                7,
+                TriggerRun {
+                    status: RunStatus::Running,
+                    timeout_at: None,
+                    events: 1,
+                    failed: false,
+                },
+            )]),
+            suppressed: HashSet::new(),
+            finished: FinishedSince::default(),
+            last_heartbeat: None,
+        }));
+        // A log channel that is attached and never sends the close marker, as one with a long
+        // backlog.
+        let logs = TriggerLogs::start();
+        let (ours, _runner) = tokio::net::UnixStream::pair().expect("socket pair");
+        tokio::spawn(crate::logs::read_socket(ours, logs.clone()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        logs.register(7, "dag/run/task.log".to_string()).await;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            handle_runner_line(&pool, 1, &state, &logs, r#"{"type":"finished","id":7}"#),
+        )
+        .await
+        .expect("the dispatcher moved on");
+        assert!(state.lock().await.runs.is_empty());
     }
 
     #[tokio::test]
