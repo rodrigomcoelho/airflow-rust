@@ -304,7 +304,7 @@ fn missing_member(field: &str, index: usize, input: &Value) -> Value {
 
 /// Pydantic's lax bool: real booleans, 0/1 integers and the usual words. The error kind is
 /// `bool_parsing` for a value of an accepted shape that cannot be read, `bool_type` otherwise.
-fn lax_bool(value: &Value) -> Result<bool, &'static str> {
+pub(crate) fn lax_bool(value: &Value) -> Result<bool, &'static str> {
     match value {
         Value::Bool(flag) => Ok(*flag),
         Value::Number(number) => match number.as_i64() {

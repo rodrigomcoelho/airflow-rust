@@ -93,7 +93,7 @@ repetitions, 16 concurrent tasks (trivial / pandas / BigQuery hook):
 | Time per task (ms) | 259 / 371 / 586 | 49 / 163 / 317 |
 | Idle zygote, private (MiB) | 106 | 123 |
 
-x86 and other operators were not measured. This change is not in release `0.2.0`.
+x86 and other operators were not measured. This change is in releases from `0.3.0` on.
 
 ## Quick start
 
@@ -119,7 +119,7 @@ Build from source only if you want a modified image or unreleased code (see
 ### Fetch the compose file
 
 ```bash
-curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.0/docker-compose.yaml' # x-release-please-version
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.1/docker-compose.yaml' # x-release-please-version
 ```
 
 The file is saved as `docker-compose.yaml` so the `docker compose` commands below find it without
@@ -139,7 +139,7 @@ printf '%s\n' AIRFLOW__CORE__LOAD_EXAMPLES=false _AIRFLOW_WWW_USER_USERNAME=airf
 These commands work unchanged in bash, zsh and fish. Fetch the example DAG:
 
 ```bash
-curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.0/dags/canary.py' # x-release-please-version
+curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.1/dags/canary.py' # x-release-please-version
 ```
 
 `AIRFLOW_UID` owns the bind-mounted directories; on macOS set it to `50000` if you see file
@@ -170,7 +170,7 @@ docker compose ps   # wait until the seven services are healthy
 
 ### Web UI
 
-The image ships two UIs. The default, also in `0.2.0`, is the Rust (Dioxus) rebuild. It owns all 82
+The image ships two UIs. The default is the Rust (Dioxus) rebuild. It owns all 82
 page routes of the Airflow 3.4.1 router. Other paths (FAB security pages, legacy `/pluginsv2`,
 unknown top-level URLs) and multi-team deployments with an auth manager other than
 `SimpleAuthManager` still use the Python/React fallback; `core.multi_team` with `SimpleAuthManager`
@@ -241,7 +241,7 @@ This removes the containers, the Postgres volume and the `.auth-header` token fi
 directory as well to start from scratch.
 
 The commands above are the same sequence as [`scripts/quickstart.sh`](scripts/quickstart.sh);
-`.github/workflows/quickstart.yml` runs that script in a fresh directory on every change.
+`.github/workflows/quickstart.yml` runs that script in a fresh directory on every push to `main` and on pull requests that change code.
 
 ## Versions and releases
 
@@ -265,8 +265,9 @@ Release images are published for linux/amd64 and linux/arm64 under
 | `X` | newest release of a major line, from `1.0.0` on |
 | `X.Y.Z-rc.N` | release candidate for testing; never `latest` |
 
-Only release candidates and releases publish images. Every push to `main` and every pull request
-builds and smoke-tests both architectures, but publishes nothing. To run unreleased code, build from
+Only release candidates and releases publish images. Every push to `main` builds and
+smoke-tests both architectures; a pull request does it for amd64 only, and not at all when it changes
+only documentation or harness scripts. Neither publishes anything. To run unreleased code, build from
 a checkout with `compose.build.yaml` (see [Build from source](#build-from-source)).
 
 Release candidates are announced as GitHub pre-releases with a compose file pinned to the RC image
@@ -393,7 +394,7 @@ cargo test --workspace --locked
 cargo test -p airflow-auth
 ```
 
-Before pushing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets --locked -- -D warnings`; CI runs both on every pull request and on `main`. A push to a pull request that only changes documentation or harness scripts skips the heavy jobs when the same code already passed (`.github/actions/light-change`).
+Before pushing, run `cargo fmt --all` and `cargo clippy --workspace --all-targets --locked -- -D warnings`; CI runs both on every pull request and on `main`. A pull request skips the heavy jobs when it changes only documentation or harness scripts, or when only those changed since a head that already passed (`.github/actions/light-change`).
 
 State and decisions: [`docs/MAP.md`](docs/MAP.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
 

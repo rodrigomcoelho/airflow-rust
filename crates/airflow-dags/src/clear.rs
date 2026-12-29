@@ -876,28 +876,25 @@ async fn serialized_for(
     dag_id: &str,
     run_version: Option<&str>,
 ) -> Result<Option<(Value, Option<Value>)>, sqlx::Error> {
-    let load = |row: Option<sqlx::postgres::PgRow>| -> Option<(Value, Option<Value>)> {
-        let row = row?;
-        let dag: Option<Value> = row.try_get("dag").ok().flatten();
-        let dag = dag?;
-        let client_defaults: Option<Value> = row.try_get("client_defaults").ok().flatten();
-        Some((dag, client_defaults.filter(|value| !value.is_null())))
+    let load = |row: Option<sqlx::postgres::PgRow>| match row {
+        Some(row) => dag_and_client_defaults(&row),
+        None => Ok(None),
     };
     if let Some(version) = run_version {
         let row = sqlx::query(
-            "select data->'dag' as dag, data->'client_defaults' as client_defaults \
-             from serialized_dag s where s.dag_version_id = $1::uuid",
+            "select data->'dag' as dag, data->'client_defaults' as client_defaults, \
+             data_compressed from serialized_dag s where s.dag_version_id = $1::uuid",
         )
         .bind(version)
         .fetch_optional(pool)
         .await?;
-        if let Some(serialized) = load(row) {
+        if let Some(serialized) = load(row)? {
             return Ok(Some(serialized));
         }
     }
     let row = sqlx::query(
         r#"
-        select s.data->'dag' as dag, s.data->'client_defaults' as client_defaults
+        select s.data->'dag' as dag, s.data->'client_defaults' as client_defaults, s.data_compressed
         from dag_version v
         join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -908,7 +905,22 @@ async fn serialized_for(
     .bind(dag_id)
     .fetch_optional(pool)
     .await?;
-    Ok(load(row))
+    load(row)
+}
+
+/// `(dag, client_defaults)` of a row selected as `data->'dag' as dag,
+/// data->'client_defaults' as client_defaults, data_compressed`.
+pub(crate) fn dag_and_client_defaults(
+    row: &sqlx::postgres::PgRow,
+) -> Result<Option<(Value, Option<Value>)>, sqlx::Error> {
+    let (dag, client_defaults) = match airflow_db::serialized_row_compressed(row)? {
+        Some(mut document) => (
+            document.get_mut("dag").map(Value::take),
+            document.get_mut("client_defaults").map(Value::take),
+        ),
+        None => (row.try_get("dag")?, row.try_get("client_defaults")?),
+    };
+    Ok(dag.map(|dag| (dag, client_defaults.filter(|value| !value.is_null()))))
 }
 
 /// A finished run the shared clear engine can reprocess exactly for a backfill, preflighted
@@ -1011,7 +1023,7 @@ pub async fn prepare_backfill_reprocess(
     };
     let shared_has_created = match created.as_deref() {
         Some(version) => sqlx::query_scalar(
-            "select exists(select 1 from serialized_dag where dag_version_id = $1::uuid and data->'dag' is not null)",
+            "select exists(select 1 from serialized_dag where dag_version_id = $1::uuid and (data->'dag' is not null or data_compressed is not null))",
         )
         .bind(version)
         .fetch_one(&mut **tx)

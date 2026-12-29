@@ -290,6 +290,7 @@ async fn set_favorite(
                 airflow_dags::FavoriteError::NotFavorite => {
                     "Dag is not marked as favorite".to_string()
                 }
+                airflow_dags::FavoriteError::Database => "Internal Server Error".to_string(),
             };
             server_error(status, message)
         })

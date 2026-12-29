@@ -263,7 +263,10 @@ fn version_row(row: &sqlx::postgres::PgRow) -> Result<VersionData, sqlx::Error> 
         .try_get::<String, _>("id")
         .ok()
         .and_then(|value| Uuid::parse_str(&value).ok());
-    Ok((id, row.try_get("data")?))
+    Ok((
+        id,
+        airflow_db::serialized_row_data(row)?.unwrap_or_default(),
+    ))
 }
 
 async fn load_version_data(
@@ -271,7 +274,7 @@ async fn load_version_data(
     version_id: &str,
 ) -> Result<Option<VersionData>, sqlx::Error> {
     let row = sqlx::query(
-        "select s.dag_version_id::text as id, s.data from dag_version v \
+        "select s.dag_version_id::text as id, s.data, s.data_compressed from dag_version v \
          join serialized_dag s on s.dag_version_id = v.id where v.id = $1::uuid limit 1",
     )
     .bind(version_id)
@@ -285,7 +288,7 @@ async fn load_latest_dag_data(
     dag_id: &str,
 ) -> Result<Option<VersionData>, sqlx::Error> {
     let row = sqlx::query(
-        "select s.dag_version_id::text as id, s.data from dag_version v \
+        "select s.dag_version_id::text as id, s.data, s.data_compressed from dag_version v \
          join serialized_dag s on s.dag_version_id = v.id where v.dag_id = $1 \
          order by v.version_number desc limit 1",
     )

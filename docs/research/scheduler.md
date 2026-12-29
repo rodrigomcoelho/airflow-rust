@@ -1,5 +1,7 @@
 # Scheduler nativo: contrato, escopo e ordem (2026-11-20)
 
+> Nota histórica: o que este texto adia ou deixa fora do v1 pode já estar implementado; veja [`../FUNCTIONAL_GAPS.md`](../FUNCTIONAL_GAPS.md) e [`../MAP.md`](../MAP.md).
+
 Fonte primária: `reference/airflow` (3.4.0). Este documento fecha a pesquisa da onda 6 e alimenta
 ADR-033. Nenhum código foi escrito ainda.
 

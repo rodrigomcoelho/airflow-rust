@@ -17,7 +17,7 @@ use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, ExecutorName, LOCAL_EXECUTOR_PATH};
 use airflow_dags::timetable_child;
-use airflow_executor::publish;
+use airflow_executor::Publisher;
 use airflow_timetable::{RunInfo, TimetableError};
 
 #[path = "schedule.rs"]
@@ -1384,7 +1384,10 @@ impl Scheduler {
 
     /// One pass: create due runs, start them, schedule ready TIs, queue and publish.
     pub async fn run_once(&self) -> Result<RunActions, SchedulerError> {
-        self.heartbeat().await?;
+        // `perform_heartbeat`: a failed heartbeat is logged and the loop goes on.
+        if let Err(err) = self.heartbeat().await {
+            eprintln!("airflow-scheduler: heartbeat failed: {err}");
+        }
         let mut actions = 0;
         // A Dag with unusable data is logged once and skipped for the rest of the pass.
         let mut skipped: HashSet<String> = HashSet::new();
@@ -1398,7 +1401,7 @@ impl Scheduler {
             })
             .unwrap_or(false);
         if due {
-            actions += self.adopt_or_reset_orphaned_tasks().await?;
+            actions += with_db_retries(async || self.adopt_or_reset_orphaned_tasks().await).await?;
             if let Ok(mut last) = self.last_adoption.lock() {
                 *last = Some(std::time::Instant::now());
             }
@@ -1446,9 +1449,9 @@ impl Scheduler {
                 *last = Some(std::time::Instant::now());
             }
         }
-        actions += self.create_scheduled_runs(&mut skipped).await?;
-        actions += self.check_trigger_timeouts().await?;
-        actions += self.check_awaiting_input_timeouts().await?;
+        actions += with_db_retries(async || self.create_scheduled_runs(&mut skipped).await).await?;
+        actions += with_db_retries(async || self.check_trigger_timeouts().await).await?;
+        actions += with_db_retries(async || self.check_awaiting_input_timeouts().await).await?;
         let (finished_events, handed_back) = if let Some(executor) = &self.local_executor {
             executor.ensure_running()?;
             let results = executor.sync(self.pool, self.job_id).await?;
@@ -2563,7 +2566,7 @@ impl Scheduler {
 /// (`celery_executor_utils.py:98,489-492`; `celery_executor.py:159,211-225`), so a broker hiccup
 /// does not abort the scheduler loop.
 async fn publish_with_retries(
-    url: &str,
+    publisher: &mut Publisher<'_>,
     queue: &str,
     frame: &Value,
     max_retries: u32,
@@ -2576,7 +2579,7 @@ async fn publish_with_retries(
     );
     let mut last = String::new();
     for attempt in 0..=max_retries {
-        match tokio::time::timeout(timeout, publish(url, queue, frame)).await {
+        match tokio::time::timeout(timeout, publisher.publish(queue, frame)).await {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(err)) => last = err.to_string(),
             Err(_) => last = format!("publish timed out after {timeout:?}"),
@@ -2635,15 +2638,47 @@ impl RunCounter {
     }
 }
 
+/// `run_with_db_retries` (`utils/retries.py`), for the steps 3.4.1 wraps in it: a database error
+/// is tried again, `[database] max_db_retries` attempts in all, before it ends the scheduler.
+/// The step must be safe to run again.
+async fn with_db_retries<T>(
+    mut step: impl AsyncFnMut() -> Result<T, SchedulerError>,
+) -> Result<T, SchedulerError> {
+    let attempts = airflow_config::get("database", "max_db_retries")
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(3);
+    let mut attempt = 1;
+    loop {
+        match step().await {
+            Err(SchedulerError::Database(err)) if attempt < attempts => {
+                eprintln!("airflow-scheduler: database: {err}; retrying ({attempt}/{attempts})");
+                tokio::time::sleep(std::time::Duration::from_millis(500) * attempt).await;
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Run passes until the limit is reached. `num_runs <= 0` means unlimited; with `only_idle` only
 /// idle passes count toward the limit.
+/// `stop` resolves on a stop signal: the pass in hand is finished first, so a queued batch is not
+/// left unpublished, and a second signal drops it.
 pub async fn run_loop(
     scheduler: &Scheduler,
     num_runs: i64,
     only_idle: bool,
+    stop: impl AsyncFnMut(),
 ) -> Result<(), SchedulerError> {
     let idle_sleep = std::time::Duration::from_secs_f64(scheduler.idle_sleep_secs());
-    drive(num_runs, only_idle, idle_sleep, || scheduler.run_once()).await
+    drive(
+        num_runs,
+        only_idle,
+        idle_sleep,
+        || scheduler.run_once(),
+        stop,
+    )
+    .await
 }
 
 /// As 3.4.1, sleep only after an idle pass. A pass with handed-back tasks sleeps too: the next
@@ -2653,16 +2688,35 @@ async fn drive(
     only_idle: bool,
     idle_sleep: std::time::Duration,
     mut pass: impl AsyncFnMut() -> Result<RunActions, SchedulerError>,
+    mut stop: impl AsyncFnMut(),
 ) -> Result<(), SchedulerError> {
     let mut counter = RunCounter::default();
     loop {
-        let done = pass().await?;
+        let mut running = std::pin::pin!(pass());
+        let done = tokio::select! {
+            done = &mut running => done?,
+            () = stop() => {
+                tokio::select! {
+                    done = &mut running => { done?; }
+                    () = stop() => {}
+                }
+                return Ok(());
+            }
+        };
         counter.record(done.idle());
         if counter.should_stop(num_runs, only_idle) {
             return Ok(());
         }
-        if done.idle() || done.handed_back > 0 {
-            tokio::time::sleep(idle_sleep).await;
+        let sleep = done.idle() || done.handed_back > 0;
+        // Also between busy passes: a signal that arrived meanwhile must not start another one.
+        tokio::select! {
+            biased;
+            () = stop() => return Ok(()),
+            () = async {
+                if sleep {
+                    tokio::time::sleep(idle_sleep).await;
+                }
+            } => {}
         }
     }
 }
@@ -2733,7 +2787,8 @@ mod tests {
     #[tokio::test]
     async fn a_refused_publish_is_retried_then_errors() {
         let started = std::time::Instant::now();
-        let result = publish_with_retries("redis://127.0.0.1:1/0", "default", &json!({}), 3).await;
+        let mut publisher = Publisher::new("redis://127.0.0.1:1/0");
+        let result = publish_with_retries(&mut publisher, "default", &json!({}), 3).await;
         assert!(result.is_err());
         // Four attempts (default max retries 3) with a pause between them.
         assert!(started.elapsed() >= std::time::Duration::from_millis(400));
@@ -3015,11 +3070,50 @@ mod tests {
             (pass(1, 0, 1), true),
         ] {
             let hour = std::time::Duration::from_secs(3600);
-            let run = drive(2, false, hour, async || Ok(result));
+            let run = drive(
+                2,
+                false,
+                hour,
+                async || Ok(result),
+                async || std::future::pending().await,
+            );
             let slept = tokio::time::timeout(std::time::Duration::from_millis(100), run)
                 .await
                 .is_err();
             assert_eq!(slept, sleeps, "{result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_signal_finishes_the_pass_in_hand_and_a_second_one_drops_it() {
+        for (signals, finished) in [(1, 1), (2, 0)] {
+            let (send, mut receive) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let (mut started, mut done) = (0, 0);
+            drive(
+                0,
+                false,
+                std::time::Duration::ZERO,
+                async || {
+                    started += 1;
+                    for _ in 0..signals {
+                        send.send(()).expect("signal");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    done += 1;
+                    Ok(RunActions {
+                        actions: 1,
+                        queued_tis: 1,
+                        finished_events: 0,
+                        handed_back: 0,
+                    })
+                },
+                async || {
+                    receive.recv().await;
+                },
+            )
+            .await
+            .expect("stopped");
+            assert_eq!((started, done), (1, finished), "{signals} signals");
         }
     }
 
@@ -3040,6 +3134,29 @@ mod tests {
         assert_eq!(facts.order, ["a", "b", "c"]);
         assert_eq!(facts.upstream.get("b").unwrap(), &["a"]);
         assert!(!facts.upstream.contains_key("a"));
+    }
+
+    #[tokio::test]
+    async fn a_database_error_is_retried_and_other_errors_are_not() {
+        let mut calls = 0;
+        let done = with_db_retries(async || {
+            calls += 1;
+            if calls < 3 {
+                return Err(SchedulerError::Database(sqlx::Error::PoolTimedOut));
+            }
+            Ok(calls)
+        })
+        .await;
+        assert_eq!(done.expect("third attempt"), 3);
+
+        let mut calls = 0;
+        let failed: Result<(), _> = with_db_retries(async || {
+            calls += 1;
+            Err(SchedulerError::Config("no".into()))
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(calls, 1);
     }
 
     /// A database without `celery_taskmeta` (Celery creates it lazily) must not end the pass:
