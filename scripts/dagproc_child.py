@@ -1776,24 +1776,24 @@ def _callback_payload(entry: dict, env) -> dict:
     try:
         from airflow.dag_processing.bundles.base import BundleVersionLock
 
-        # Held from the checkout on: the cleanup must not remove it while the Dag file is parsed.
+        file, bundle_path = entry["file"], entry["bundle_path"]
+        if entry.get("bundle_version") is not None:
+            # A pinned run's callbacks run the code of its version (`prepare_callback_bundle`).
+            from airflow.dag_processing.bundles.manager import DagBundlesManager
+
+            bundle = DagBundlesManager().get_bundle(
+                name=entry["bundle_name"],
+                version=entry["bundle_version"],
+                version_data=entry.get("version_data"),
+            )
+            if bundle.supports_versioning:
+                bundle.initialize()
+                bundle_path = str(bundle.path)
+                file = f"{bundle_path}/{entry['filepath']}"
+        # Locked only after the checkout, as 3.4.1 does: a failed one must leave no tracking file.
         with BundleVersionLock(
             bundle_name=entry["bundle_name"], bundle_version=entry.get("bundle_version")
         ):
-            file, bundle_path = entry["file"], entry["bundle_path"]
-            if entry.get("bundle_version") is not None:
-                # A pinned run's callbacks run the code of its version (`prepare_callback_bundle`).
-                from airflow.dag_processing.bundles.manager import DagBundlesManager
-
-                bundle = DagBundlesManager().get_bundle(
-                    name=entry["bundle_name"],
-                    version=entry["bundle_version"],
-                    version_data=entry.get("version_data"),
-                )
-                if bundle.supports_versioning:
-                    bundle.initialize()
-                    bundle_path = str(bundle.path)
-                    file = f"{bundle_path}/{entry['filepath']}"
             bag = BundleDagBag(
                 dag_folder=file,
                 bundle_path=bundle_path,
