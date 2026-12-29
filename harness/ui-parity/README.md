@@ -1,6 +1,6 @@
 # UI parity harness
 
-Per-route acceptance gate for the Dioxus rewrite (ADR decision 16). It loads one deterministic
+Per-route acceptance gate for the Dioxus rewrite (ADR-122). It loads one deterministic
 fixture dataset into the metadata database, renders the reference React UI and the Rust UI against
 it, and compares text, states, computed styles and pixels on the same machine and browser.
 
@@ -173,9 +173,8 @@ cross-team rows and 403s. Both stacks use port 8080: stop a kept one first.
    table: the two are kept in sync by hand when a route family lands (the harness does not parse
    Rust).
 
-The `--ui-fixtures` api-server mode from the decision is not used yet: the seed writes the same
-metadata rows the real stack stores, which works for both the React BFF and the future Rust server
-functions. Switching to a fixture server later does not change the tests.
+There is no fixture server mode: the seed writes the same metadata rows the real stack stores, for
+both the React and the Rust UI.
 
 ## Determinism
 
@@ -190,9 +189,6 @@ other canvases must be masked per route until they are pixel-comparable.
 - **react-baseline** runs on `ubuntu-latest` and `ubuntu-24.04-arm` with the published multi-arch
   image, executes `run.sh react`, and uploads the React artifacts. This is the always-on proof that
   baseline capture works on both architectures. The amd64 job also runs `run.sh teams`.
-- **parity** runs on `ubuntu-latest`; with an empty manifest it runs the manifest unit test
-  (0 routes) and passes. When a route is added it builds the image from the PR, runs `run.sh parity`
-  and uploads React, Rust and diff artifacts. The route count is the merged total of
-  `routes/*.json`.
-- One more **parity** runner, in parallel with the shards, serves both UIs under `/airflow` and runs
-  the `@base-path` tests plus a few light routes. The selection is the job's `--grep`.
+- **parity** runs four route shards and one job that serves both UIs under `/airflow` and runs the
+  `@base-path` tests plus a few light routes (selected by the job's `--grep`).
+- **teams-rust** runs the multi-team Rust tests in two shards.

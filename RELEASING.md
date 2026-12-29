@@ -160,6 +160,9 @@ released tree.
 
 ## Maintainer steps for a release
 
+These are the mechanics of steps 5 and 7 of the [release checklist](#release-checklist). Do every
+step of the checklist before merging the release PR.
+
 1. Confirm `chore: release X.Y.Z` is the only open PR with the `autorelease: pending` label.
 2. Actions → **Release candidate** → *Run workflow*, branch `main`, `rc` and `ref` empty.
 3. Wait for the pre-release `vX.Y.Z-rc.N`. Confirm its assets, the green quickstart on both
