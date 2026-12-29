@@ -93,7 +93,7 @@ repetições intercaladas, 16 tasks concorrentes (trivial / pandas / hook do Big
 | Tempo por task (ms) | 259 / 371 / 586 | 49 / 163 / 317 |
 | Zygote ocioso, privada (MiB) | 106 | 123 |
 
-x86 e outros operators não foram medidos. Essa mudança não está na release `0.2.0`.
+x86 e outros operators não foram medidos. Essa mudança está nas releases a partir da `0.3.0`.
 
 ## Início rápido
 
@@ -115,12 +115,12 @@ a ponta.
 
 As imagens de release são publicadas para linux/amd64 e linux/arm64 (Apple Silicon as executa
 nativamente). Compile a partir do código-fonte só se quiser uma imagem modificada ou código não
-lançado (veja a seção Compilar a partir do código-fonte).
+lançado (veja [Compilar a partir do código-fonte](#compilar-a-partir-do-código-fonte)).
 
 ### Baixar o arquivo do compose
 
 ```bash
-curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.0/docker-compose.yaml' # x-release-please-version
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.1/docker-compose.yaml' # x-release-please-version
 ```
 
 O arquivo é salvo como `docker-compose.yaml` para os comandos `docker compose` abaixo o
@@ -140,7 +140,7 @@ printf '%s\n' AIRFLOW__CORE__LOAD_EXAMPLES=false _AIRFLOW_WWW_USER_USERNAME=airf
 Esses comandos funcionam sem alteração em bash, zsh e fish. Baixe o DAG de exemplo:
 
 ```bash
-curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.0/dags/canary.py' # x-release-please-version
+curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.1/dags/canary.py' # x-release-please-version
 ```
 
 O `AIRFLOW_UID` é o dono dos diretórios montados; no macOS use `50000` se aparecerem avisos de
@@ -171,7 +171,7 @@ docker compose ps   # espere até os sete serviços ficarem healthy
 
 ### UI web
 
-A imagem entrega duas UIs. A padrão, também na `0.2.0`, é a reescrita em Rust (Dioxus). Ela cobre as
+A imagem entrega duas UIs. A padrão é a reescrita em Rust (Dioxus). Ela cobre as
 82 rotas de página do router do Airflow 3.4.1. Outros caminhos (páginas de segurança do FAB,
 `/pluginsv2` legado, URLs top-level desconhecidas) e deployments multi-team com um auth manager
 diferente de `SimpleAuthManager` continuam no fallback Python/React; `core.multi_team` com
@@ -240,7 +240,7 @@ Isso remove os containers, o volume do Postgres e o arquivo de token `.auth-head
 o diretório para começar do zero.
 
 Os comandos acima são a mesma sequência de [`scripts/quickstart.sh`](scripts/quickstart.sh); o
-`.github/workflows/quickstart.yml` roda esse script em um diretório novo a cada mudança.
+`.github/workflows/quickstart.yml` roda esse script em um diretório novo a cada push no `main` e nos pull requests que mudam código.
 
 ## Versões e releases
 
@@ -264,8 +264,9 @@ As imagens de release são publicadas para linux/amd64 e linux/arm64 em
 | `X` | release mais nova de uma linha major, a partir de `1.0.0` |
 | `X.Y.Z-rc.N` | release candidate para teste; nunca vira `latest` |
 
-Só release candidates e releases publicam imagens. Todo push para `main` e todo pull request compila
-e testa as duas arquiteturas, mas não publica nada. Para rodar código não lançado, compile a partir
+Só release candidates e releases publicam imagens. Todo push para `main` compila e testa as
+duas arquiteturas; um pull request faz isso só para amd64, e não faz quando muda apenas documentação
+ou scripts de harness. Nenhum dos dois publica nada. Para rodar código não lançado, compile a partir
 de um checkout com `compose.build.yaml` (veja
 [Compilar a partir do código-fonte](#compilar-a-partir-do-código-fonte)).
 
@@ -392,7 +393,7 @@ cargo test --workspace --locked
 cargo test -p airflow-auth
 ```
 
-Antes de enviar, rode `cargo fmt --all` e `cargo clippy --workspace --all-targets --locked -- -D warnings`; a CI roda os dois em todo pull request e no `main`. Um push em um pull request que só muda documentação ou scripts de harness pula os jobs pesados quando o mesmo código já passou (`.github/actions/light-change`).
+Antes de enviar, rode `cargo fmt --all` e `cargo clippy --workspace --all-targets --locked -- -D warnings`; a CI roda os dois em todo pull request e no `main`. Um pull request pula os jobs pesados quando muda só documentação ou scripts de harness, ou quando só isso mudou desde um head que já passou (`.github/actions/light-change`).
 
 Estado e decisões: [`docs/MAP.md`](docs/MAP.md) e [`docs/DECISIONS.md`](docs/DECISIONS.md).
 

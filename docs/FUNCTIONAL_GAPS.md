@@ -15,6 +15,12 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 |---|---|---|
 | PX-01 | A proxied request on which the Python child stays silent for more than 300 s is cut (the reference has no limit): for example a long-polling plugin app, or `.../wait` with `interval` above 300 while its native unit is off | wrong |
 
+## UI (`crates/airflow-ui`)
+
+| ID | Missing compared with 3.4.1 | Severity |
+|---|---|---|
+| UI-01 | The image does not build the React plugin host (`crates/airflow-ui/plugin-host`), so React plugins (`react_apps`, React `ui_actions`) do not load in the Rust UI; `AIRFLOW__RUST_UI__MODE=react` serves the original UI | missing |
+
 ## Execution API (`crates/airflow-execution`)
 
 | ID | Missing compared with 3.4.1 | Severity |
@@ -33,7 +39,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | ID | Missing compared with 3.4.1 | Severity |
 |---|---|---|
 | WK-04 | No Celery task or worker events: Flower and event monitors see no worker | missing |
-| WK-05 | Remote control answers only `ping`: no `revoke`, `shutdown`, `active_queues` or add/cancel consumer, so the `airflow celery` control commands do not act on the Rust worker | missing |
+| WK-05 | Remote control answers `ping` and applies `revoke` (without `terminate`); no `shutdown`, `active_queues` or add/cancel consumer | missing |
 | WK-06 | Only `ExecuteTask` workloads are decoded (no `ExecuteCallback`) | missing |
 | WK-08 | `airflow celery worker` accepts only `-q` and `-n`; any other flag exits 2 | missing |
 | WK-09 | Concurrency comes only from `RUST_WORKER_CONCURRENCY` (default 16); `[celery] worker_concurrency`, `worker_autoscale`, pool and umask options are not read | ignored |
@@ -74,7 +80,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | DP-08 | The multi-team checks on plugin classes and timetables are not ported | missing |
 | DP-13 | `--num-runs` counts loop passes, not parses per file | wrong |
 
-## CLI and `db` (`crates/airflow-api-server/src/bin/airflow.rs`, `crates/airflow-cli`)
+## CLI and `db` (`crates/airflow-api-server/src/bin/airflow/`, `crates/airflow-cli`)
 
 Commands and flag shapes that are not native start the Python CLI
 ([PYTHON_FALLBACKS.md](PYTHON_FALLBACKS.md#cli)). Without a Python installation they fail.

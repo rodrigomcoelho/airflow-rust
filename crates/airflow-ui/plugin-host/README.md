@@ -24,15 +24,15 @@ cd crates/airflow-ui/plugin-host
 npm install
 
 # Write straight into the Dioxus dist the api-server serves at /static/rust-ui/:
-PLUGIN_HOST_OUT_DIR="$RUST_UI_DIST/plugin-host" npm run build
+PLUGIN_HOST_OUT_DIR="$DIOXUS_PUBLIC_PATH/plugin-host" npm run build
 
 # Or build locally and copy it yourself:
 npm run build      # -> dist/plugin-host.js
 npm run check      # tsc --noEmit
 ```
 
-`RUST_UI_DIST` is what the api-server reads (`docker-compose.yaml` sets it to
-`/opt/airflow/ui-dist`). The island is published as one ES module with no runtime imports; the
+`DIOXUS_PUBLIC_PATH` (`/opt/airflow/ui-rust` in the image) is what the api-server serves there.
+`RUST_UI_DIST` is the React UI. The image does not build the island yet. The island is published as one ES module with no runtime imports; the
 whole dependency set is bundled, so the page does not need React or Chakra.
 
 This package is deliberately **not** wired into the Rust CI: it needs Node and a `node_modules`

@@ -13,7 +13,7 @@ Source: `apache/airflow` tag `3.4.1`, commit `d598b0dce41b5718769a4162c76da18324
 
 `v2-rest-api.json` and `private-ui.json` are a direct YAML-to-JSON conversion of those
 files (same keys, order and values), committed so the test never downloads anything.
-Regenerate from the repo root with:
+Regenerate from the repo root, with `reference/airflow` checked out at `3.4.1`:
 
 ```sh
 ruby -ryaml -rjson -e '
