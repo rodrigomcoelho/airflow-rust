@@ -980,6 +980,8 @@ fn unique_violation(err: &sqlx::Error) -> Option<ApiError> {
 pub enum TriggeredBy {
     RestApi,
     Ui,
+    /// `airflow dags trigger`; the user id passed along is the OS user name itself.
+    Cli,
 }
 
 /// The `DagRunType` value a created run carries; the run id prefix and the
@@ -1017,6 +1019,7 @@ impl TriggeredBy {
         match self {
             TriggeredBy::RestApi => "REST_API",
             TriggeredBy::Ui => "UI",
+            TriggeredBy::Cli => "CLI",
         }
     }
 }
@@ -1053,6 +1056,29 @@ pub async fn create_run(
     kind: RunKind,
     user_id: Option<&str>,
 ) -> Result<String, ApiError> {
+    let (run_id, committed) = insert_run(pool, dag_id, bytes, triggered_by, kind, user_id).await?;
+    committed.map_err(internal)?;
+
+    // Answer from the row the API would read back: same field derivation as the GET.
+    let run = crate::dag_runs::run(pool, dag_id, &run_id)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| {
+            ApiError::NotFound(format!("Dag Run id {run_id} not found in dag {dag_id}"))
+        })?;
+    Ok(run.to_json())
+}
+
+/// `create_run` without reading the run back: its id and the result of the commit. An `Err` means
+/// nothing was written; a failed commit may still have reached the database.
+pub async fn insert_run(
+    pool: &PgPool,
+    dag_id: &str,
+    bytes: &[u8],
+    triggered_by: TriggeredBy,
+    kind: RunKind,
+    user_id: Option<&str>,
+) -> Result<(String, Result<(), sqlx::Error>), ApiError> {
     let body = parse_trigger(bytes, kind)?;
 
     let row = sqlx::query(
@@ -1196,6 +1222,7 @@ pub async fn create_run(
     let carrier = json!({ "traceparent": format!("00-{trace_id}-{span_id}-01") });
 
     let triggering_user_name = match user_id {
+        Some(user) if matches!(triggered_by, TriggeredBy::Cli) => Some(user.to_string()),
         Some(user) => display_name(pool, user).await.map_err(internal)?,
         None => None,
     };
@@ -1280,16 +1307,8 @@ pub async fn create_run(
     crate::deadlines::create_for_run(&mut tx, dag_id, run_pk, &dag_version_id)
         .await
         .map_err(internal)?;
-    tx.commit().await.map_err(internal)?;
-
-    // Answer from the row the API would read back: same field derivation as the GET.
-    let run = crate::dag_runs::run(pool, dag_id, &run_id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| {
-            ApiError::NotFound(format!("Dag Run id {run_id} not found in dag {dag_id}"))
-        })?;
-    Ok(run.to_json())
+    let committed = tx.commit().await;
+    Ok((run_id, committed))
 }
 
 async fn pool() -> Result<&'static PgPool, ApiError> {

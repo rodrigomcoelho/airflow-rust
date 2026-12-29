@@ -123,9 +123,32 @@ fn remeasured(widths: &[usize], headers: &[&str], rows: &[Vec<String>]) -> Vec<u
 fn content_width(headers: &[&str], rows: &[Vec<String>], column: usize) -> usize {
     let mut width = display_width(headers[column]);
     for row in rows {
-        width = width.max(display_width(&row[column]));
+        for line in cell_lines(&row[column]) {
+            width = width.max(display_width(&line));
+        }
     }
     width
+}
+
+/// rich splits a cell on newlines and expands tabs to 8 columns before it measures and wraps.
+fn cell_lines(text: &str) -> Vec<String> {
+    text.split('\n')
+        .map(|line| {
+            let mut out = String::with_capacity(line.len());
+            let mut column = 0;
+            for c in line.chars() {
+                if c == '\t' {
+                    let spaces = 8 - column % 8;
+                    out.extend(std::iter::repeat_n(' ', spaces));
+                    column += spaces;
+                } else {
+                    out.push(c);
+                    column += 1;
+                }
+            }
+            out
+        })
+        .collect()
 }
 
 /// `padding.py:128-134`: `pad_edge=False` zeroes the padding of the outermost edges.
@@ -225,7 +248,12 @@ fn render_table(headers: &[&str], widths: &[usize], cells: &[Vec<String>]) -> St
 
     for row in cells {
         let wrapped: Vec<Vec<String>> = (0..columns)
-            .map(|column| wrap(&row[column], area(widths, column)))
+            .map(|column| {
+                cell_lines(&row[column])
+                    .iter()
+                    .flat_map(|line| wrap(line, area(widths, column)))
+                    .collect()
+            })
             .collect();
         push_row(&mut output, widths, &wrapped, false);
     }
@@ -381,6 +409,15 @@ mod tests {
     fn short_words_wrap_greedily() {
         assert_eq!(wrap("a b c", 3), ["a b", "c"]);
         assert_eq!(wrap("aaaa bb", 4), ["aaaa", "bb"]);
+    }
+
+    #[test]
+    fn a_cell_with_newlines_takes_one_line_each() {
+        assert_eq!(cell_lines("a\n\tb"), ["a", "        b"]);
+        assert_eq!(
+            render(&["e"], &[vec!["x\nyy".to_string()]]),
+            "e \n==\nx \nyy\n  \n"
+        );
     }
 
     #[test]

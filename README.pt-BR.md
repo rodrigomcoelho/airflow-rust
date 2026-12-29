@@ -44,10 +44,9 @@ A sondagem de inventário [`harness/no-python/run.sh`](harness/no-python/run.sh)
 mínima por operação e comando e registra quais ainda chegam ao Python
 ([lista](harness/no-python/expected.txt)):
 
-- **HTTP:** 36 de 190 operações. 33 são rotas de dados `/ui` usadas pela UI React (a sondagem roda
-  em modo React). As outras três são `POST /api/v2/connections/enqueue-test`, `/security/users/list/` e
-  `/pluginsv2`.
-- **CLI:** 100 de 132 comandos, chamados com os argumentos mínimos. Alguns deles são nativos com as
+- **HTTP:** 35 de 190 operações. 33 são rotas de dados `/ui` usadas pela UI React (a sondagem roda
+  em modo React). As outras duas são `/security/users/list/` e `/pluginsv2`.
+- **CLI:** 92 de 132 comandos, chamados com os argumentos mínimos. Alguns deles são nativos com as
   flags usuais (veja [CLI](#cli)).
 
 A sondagem não vê proxies que dependem de dados, flags ou configuração (por exemplo deployments
@@ -336,7 +335,7 @@ docker compose exec airflow-apiserver airflow dags list
 docker compose run --rm airflow-cli airflow dags list
 ```
 
-No `main`, `version`, `config list`/`get-value`, `dags list`, `pools`, `variables`, `connections`,
+No `main`, `version`, `config list`/`get-value`, `dags list`/`details`/`list-runs`/`list-jobs`/`list-import-errors`/`state`/`next-execution`/`pause`/`unpause`/`trigger`, `pools`, `variables`, `connections`,
 `jobs check`, `users create`/`list`/`delete`, `db migrate`/`check`/`check-migrations`/`reset`/
 `shell`, `scheduler`, `triggerer`, `dag-processor` e `celery worker` são nativos, mas não em todo
 formato (`celery worker` aceita apenas `-q` e `-n`). O restante roda `python -m airflow` na imagem,

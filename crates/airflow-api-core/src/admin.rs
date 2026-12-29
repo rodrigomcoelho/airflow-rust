@@ -562,7 +562,7 @@ fn parse_hook_response(
     })
 }
 
-fn ensure_test_connection_enabled() -> Result<(), ConnectionTestError> {
+pub fn ensure_test_connection_enabled() -> Result<(), ConnectionTestError> {
     let value =
         airflow_config::get("core", "test_connection").unwrap_or_else(|| "Disabled".to_string());
     if value.trim().eq_ignore_ascii_case("enabled") {
