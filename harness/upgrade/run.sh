@@ -152,7 +152,7 @@ snapshot() {
       from xcom_v2 x join task_instance t on t.id=x.task_instance_id where t.state='success'"
     sql "select 'asset_event', id, asset_id, source_dag_id, source_run_id, source_task_id, \"timestamp\" from asset_event"
     # The logs of the finished runs that this script created.
-    find ../logs -type f -path '*/run_id=phase_*' -exec cksum {} + | sed 's/^/log /'
+    find logs -type f -path '*/run_id=phase_*' -exec cksum {} + | sed 's/^/log /'
   } | LC_ALL=C sort > "$OUT/$name.kept"
   {
     sql "select 'var', key, val, is_encrypted from variable"
