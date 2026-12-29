@@ -15,6 +15,14 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 |---|---|---|
 | PX-01 | A proxied request on which the Python child stays silent for more than 300 s is cut (the reference has no limit): for example a long-polling plugin app, or `.../wait` with `interval` above 300 while its native unit is off | wrong |
 
+## UI (`crates/airflow-ui`)
+
+| ID | Missing compared with 3.4.1 | Severity |
+|---|---|---|
+| UI-01 | A React plugin is mounted in its own `MemoryRouter`: its `Link` and `useNavigate` do not move the real page, and `useParams` does not see the page's route parameters | wrong |
+| UI-02 | The plugin host ships Chakra UI 3.37.0 and React Router 7.18.5; 3.4.1 declares `~3.38.0` and `^7.18.7` | cosmetic |
+| UI-03 | No test mounts a plugin in the host: CI only imports the module in a browser | missing |
+
 ## Execution API (`crates/airflow-execution`)
 
 | ID | Missing compared with 3.4.1 | Severity |
