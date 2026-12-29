@@ -19,7 +19,7 @@ use sqlx::{Acquire, PgPool, Postgres, Row, Transaction};
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, ExecutorName, LOCAL_EXECUTOR_PATH};
 use airflow_dags::task_settings::DagTasks;
 use airflow_dags::timetable_child;
-use airflow_executor::publish;
+use airflow_executor::Publisher;
 use airflow_timetable::{RunInfo, TimetableError};
 
 #[path = "schedule.rs"]
@@ -2595,7 +2595,7 @@ impl Scheduler {
 /// (`celery_executor_utils.py:98,489-492`; `celery_executor.py:159,211-225`), so a broker hiccup
 /// does not abort the scheduler loop.
 async fn publish_with_retries(
-    url: &str,
+    publisher: &mut Publisher<'_>,
     queue: &str,
     frame: &Value,
     max_retries: u32,
@@ -2608,7 +2608,7 @@ async fn publish_with_retries(
     );
     let mut last = String::new();
     for attempt in 0..=max_retries {
-        match tokio::time::timeout(timeout, publish(url, queue, frame)).await {
+        match tokio::time::timeout(timeout, publisher.publish(queue, frame)).await {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(err)) => last = err.to_string(),
             Err(_) => last = format!("publish timed out after {timeout:?}"),
@@ -2764,7 +2764,8 @@ mod tests {
     #[tokio::test]
     async fn a_refused_publish_is_retried_then_errors() {
         let started = std::time::Instant::now();
-        let result = publish_with_retries("redis://127.0.0.1:1/0", "default", &json!({}), 3).await;
+        let mut publisher = Publisher::new("redis://127.0.0.1:1/0");
+        let result = publish_with_retries(&mut publisher, "default", &json!({}), 3).await;
         assert!(result.is_err());
         // Four attempts (default max retries 3) with a pause between them.
         assert!(started.elapsed() >= std::time::Duration::from_millis(400));

@@ -15,7 +15,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 
 use airflow_config::executor::{CELERY_EXECUTOR_PATH, LOCAL_EXECUTOR_PATH, resolve_executor_name};
-use airflow_executor::{BundleInfo, TiRef, Workload, WorkloadType, frame, token};
+use airflow_executor::{BundleInfo, Publisher, TiRef, Workload, WorkloadType, frame, token};
 
 use super::{
     SCHEDULER_LOCK, Scheduler, SchedulerError, insert_event_for, publish_max_retries,
@@ -896,6 +896,7 @@ impl Scheduler {
             ids.push(candidate.id.clone());
         }
         let mut broker_down = false;
+        let mut publisher = None;
         // The batch is already `queued`: a database error must not strand the unpublished rest.
         let mut first_error: Option<SchedulerError> = None;
         let mut last_heartbeat = std::time::Instant::now();
@@ -910,7 +911,8 @@ impl Scheduler {
             let redis_url = self.config.redis_url.as_deref().ok_or_else(|| {
                 SchedulerError::Config("redis broker url is not configured".into())
             })?;
-            match publish_with_retries(redis_url, &queue, value, retries).await {
+            let publisher = publisher.get_or_insert_with(|| Publisher::new(redis_url));
+            match publish_with_retries(publisher, &queue, value, retries).await {
                 Ok(()) => {
                     broker_down = false;
                     println!("airflow-scheduler: queued {label}");
