@@ -6,8 +6,7 @@
 //! `:690-1233` (critical section: pool, advisory lock, queue) and
 //! `jobs/job.py:283-302,411-424` (job row and heartbeat).
 //!
-//! Scope: enough to drive a manual run with `all_success` upstreams, retries and deferred tasks to
-//! a terminal state with the Python worker. See `docs/research/scheduler.md` for what is deferred.
+//! What still differs from 3.4.1 is listed in `docs/FUNCTIONAL_GAPS_SCHEDULER.md`.
 
 use std::collections::{HashMap, HashSet};
 
