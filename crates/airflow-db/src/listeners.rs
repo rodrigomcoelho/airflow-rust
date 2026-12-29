@@ -8,7 +8,7 @@
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -47,19 +47,35 @@ pub fn enabled() -> bool {
 
 /// The scheduler's `notify_dagrun_state_changed`, after the change is committed. The first call
 /// asks a short-lived child whether a plugin implements a Dag run hook; if none does, nothing is
-/// started again.
+/// started again. A child that cannot answer is asked again only after `PROBE_RETRY`: the
+/// reference loads its listeners once, so starting it on every run would be a cost of its own.
 pub async fn scheduler_dag_run(id: i32, state: &str, msg: &str) {
     static LISTENING: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+    static FAILED_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     let Some(command) = command() else {
         return;
     };
+    if !LISTENING.initialized() && FAILED_AT.lock().is_ok_and(|at| backing_off(*at)) {
+        return;
+    }
     match LISTENING.get_or_try_init(|| probe(&command)).await {
         Ok(true) => {
             send(&json!({ "dag_run": id, "state": state, "msg": msg, "task_instances": [] })).await
         }
         Ok(false) => {}
-        Err(error) => log::error!("error calling listener: {error}"),
+        Err(error) => {
+            if let Ok(mut at) = FAILED_AT.lock() {
+                *at = Some(Instant::now());
+            }
+            log::error!("error calling listener: {error}");
+        }
     }
+}
+
+const PROBE_RETRY: Duration = Duration::from_secs(60);
+
+fn backing_off(failed_at: Option<Instant>) -> bool {
+    failed_at.is_some_and(|at| at.elapsed() < PROBE_RETRY)
 }
 
 async fn probe(command: &str) -> std::io::Result<bool> {
@@ -167,6 +183,13 @@ async fn exchange(mut host: Host, request: &Value) -> std::io::Result<Host> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_probe_is_not_repeated_at_once() {
+        assert!(!backing_off(None));
+        assert!(backing_off(Some(Instant::now())));
+        assert!(!backing_off(Instant::now().checked_sub(PROBE_RETRY)));
+    }
 
     #[tokio::test]
     async fn the_probe_reads_the_child_answer_and_an_empty_one_is_an_error() {
