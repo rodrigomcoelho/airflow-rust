@@ -15,16 +15,13 @@
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 
+use crate::mapped::PUBLIC_MAP_INDEX;
 use crate::port::{ExecutionError, reject_reserved_xcom_key};
 
 /// `SENTINEL_REGION_ID`: the region of a task instance that lives in no dynamic region.
 const SENTINEL: &str = "'00000000-0000-0000-0000-000000000000'";
 /// `XCOM_RETURN_KEY`.
 const RETURN_KEY: &str = "return_value";
-/// `public_map_index_expression` for the shapes this port resolves (`task_coordinates.py:106-112`).
-const PUBLIC_INDEX: &str = "case when ti.region_id = '00000000-0000-0000-0000-000000000000'
-        or exists (select 1 from dynamic_region pr where pr.id = ti.region_id and pr.parent_region_id is null)
-      then ti.region_index else -1 end";
 const FROM: &str = "
         from xcom_v2 x
         join task_instance ti on ti.id = x.task_instance_id
@@ -143,7 +140,8 @@ async fn guard_regions(
                      where cur.dag_id = $1 and cur.run_id = $2)
                and ti.region_id <> '00000000-0000-0000-0000-000000000000'
                and not exists (select 1 from dynamic_region r
-                                where r.id = ti.region_id and r.parent_region_id is null))
+                                where r.id = ti.region_id and r.node_id = ti.task_id
+                                  and r.parent_region_id is null))
         "#
     } else {
         r#"
@@ -153,7 +151,8 @@ async fn guard_regions(
                and ti.working_set
                and ti.region_id <> '00000000-0000-0000-0000-000000000000'
                and not exists (select 1 from dynamic_region r
-                                where r.id = ti.region_id and r.parent_region_id is null))
+                                where r.id = ti.region_id and r.node_id = ti.task_id
+                                  and r.parent_region_id is null))
         "#
     };
     let nested: bool = sqlx::query_scalar(sql)
@@ -331,7 +330,7 @@ pub async fn get(
         let caller = sqlx::query(sqlx::AssertSqlSafe(format!(
             "select ti.working_set from task_instance ti
               where ti.id = $1::uuid and ti.dag_id = $2 and ti.run_id = $3 and ti.task_id = $4
-                and {PUBLIC_INDEX} = $5 limit 1"
+                and {PUBLIC_MAP_INDEX} = $5 limit 1"
         )))
         .bind(token_id)
         .bind(dag_id)
@@ -513,7 +512,7 @@ async fn writer(
     map_index: i32,
 ) -> Result<Option<String>, ExecutionError> {
     let caller = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "select id::text as id, {PUBLIC_INDEX} as public_index
+        "select id::text as id, {PUBLIC_MAP_INDEX} as public_index
            from task_instance ti
           where ti.id = $1::uuid and ti.dag_id = $2 and ti.run_id = $3 and ti.task_id = $4"
     )))
@@ -534,7 +533,7 @@ async fn writer(
         "select ti.id::text as id
            from task_instance ti
           where ti.working_set and ti.dag_id = $1 and ti.run_id = $2 and ti.task_id = $3
-            and {PUBLIC_INDEX} = $4
+            and {PUBLIC_MAP_INDEX} = $4
           limit 2"
     )))
     .bind(dag_id)
