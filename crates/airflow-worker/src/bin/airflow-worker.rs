@@ -226,7 +226,11 @@ fn consume(
             }
             let delivery = match broker::pop(&mut connection, &order) {
                 Ok(Some(delivery)) => delivery,
-                Ok(None) => continue,
+                // The blocking wait covers one queue: wait on the next one.
+                Ok(None) => {
+                    order.rotate_left(1);
+                    continue;
+                }
                 Err(err) => {
                     eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
                     break;

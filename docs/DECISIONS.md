@@ -2461,6 +2461,9 @@ socket (30 s). Substitui o `BRPOP` citado no ADR-046; o resto do ADR-046 vale.
 Consequences: uma resposta perdida no script atrasa a mensagem até o `visibility_timeout` (24 h por
 padrão), e na espera ela fica em `rust-hold` até o próximo slot Rust (até 1 s); em nenhum caso se
 perde. Limite: workers Python não leem `rust-hold`, então uma mensagem deixada ali por um worker
-morto à força espera algum worker Rust daquela fila. A espera acorda para uma fila, só na prioridade
-0; o resto é visto em até 1 s. O Redis precisa permitir `EVAL` e `BRPOPLPUSH`; em `maxmemory` com
+morto à força espera algum worker Rust daquela fila. Antes de tirar o último worker Rust de uma
+fila (rollback para workers Python), confira `LLEN` e devolva o que restar, até a resposta vir vazia
+(com `global_keyprefix`, as duas chaves levam o prefixo):
+`redis-cli -n <db> RPOPLPUSH $'<fila>\x06\x16rust-hold' <fila>`. A espera acorda para uma fila, só na prioridade
+0, e passa à fila seguinte quando expira; o resto é visto em até 1 s. O Redis precisa permitir `EVAL` e `BRPOPLPUSH`; em `maxmemory` com
 `noeviction`, a mensagem continua na fila e o slot registra o erro até haver memória.

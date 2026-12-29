@@ -479,8 +479,8 @@ pub fn pop(connection: &mut Connection, order: &[String]) -> redis::RedisResult<
         return Ok(None);
     };
     // A blocking wait that takes the message, so it competes with a kombu `BRPOP` in turn; a wait
-    // that only peeked would always lose to one. It waits on the queue served last: the others are
-    // seen when it times out.
+    // that only peeked would always lose to one. It waits on the last queue of the order, which the
+    // caller rotates after a timeout; the others are seen when it times out.
     let arrived: Option<String> = redis::cmd("BRPOPLPUSH")
         .arg(keys::prefixed(queue))
         .arg(keys::prefixed(&hold_list(queue)))
