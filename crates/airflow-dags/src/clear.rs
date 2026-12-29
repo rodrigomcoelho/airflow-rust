@@ -512,6 +512,20 @@ struct ClearSelected<'a> {
     now: DateTime<Utc>,
 }
 
+/// `lock_dag_runs`: the runs of these task instances, in the order every clear takes them. A run
+/// lock comes before a task instance lock.
+async fn lock_runs(tx: &mut Transaction<'_, Postgres>, ids: &[String]) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "select 1 from dag_run where (dag_id, run_id) in \
+             (select dag_id, run_id from task_instance where id = any($1::uuid[])) \
+         order by dag_id, run_id for update",
+    )
+    .bind(ids)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// The shared clear engine: archive/refresh `ids`, touch their runs and update notes/state store.
 async fn clear_selected(
     tx: &mut Transaction<'_, Postgres>,
@@ -519,18 +533,13 @@ async fn clear_selected(
 ) -> Result<Vec<String>, ClearError> {
     let mut touched_runs: HashMap<String, Option<Value>> = HashMap::new();
     let mut successors: Vec<String> = Vec::new();
+    lock_runs(tx, options.ids).await?;
     for id in options.ids {
-        let row = sqlx::query(
-            "select task_id, run_id, state, try_number::int4 as try_number, max_tries::int4 as max_tries, \
-                    dag_version_id::text as version_id \
-             from task_instance where id = $1::uuid",
-        )
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await?;
-        let task_id: String = row.try_get("task_id")?;
-        let run_id: String = row.try_get("run_id")?;
-        let state: Option<String> = row.try_get("state")?;
+        let run_id: String =
+            sqlx::query_scalar("select run_id from task_instance where id = $1::uuid")
+                .bind(id)
+                .fetch_one(&mut **tx)
+                .await?;
 
         // Every cleared run is touched, running tasks included (`clear_task_instances` locks and
         // requeues the run before it branches on the TI's state).
@@ -559,6 +568,23 @@ async fn clear_selected(
                 carrier
             }
         };
+
+        // Locked, so the state branched on below is the state written over: a worker or the
+        // scheduler that moved it first is waited for and read. An attempt archived since it was
+        // selected has nothing left to clear.
+        let Some(row) = sqlx::query(
+            "select task_id, state, try_number::int4 as try_number, max_tries::int4 as max_tries, \
+                    dag_version_id::text as version_id \
+             from task_instance where id = $1::uuid and working_set for update",
+        )
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        else {
+            continue;
+        };
+        let task_id: String = row.try_get("task_id")?;
+        let state: Option<String> = row.try_get("state")?;
 
         let version_id: Option<String> = row.try_get("version_id")?;
         let run_version = match version_id.or_else(|| options.run_version_id.map(str::to_string)) {
@@ -791,9 +817,17 @@ pub async fn clear(
             .await
             .map_err(internal)?,
     };
-    let ids = candidates(&mut tx, dag_id, &body, run_logical_date, markers.as_deref())
+    let mut ids = candidates(&mut tx, dag_id, &body, run_logical_date, markers.as_deref())
         .await
         .map_err(internal)?;
+    if !body.dry_run {
+        // Selected again under the run locks, like the route: another clear may have replaced
+        // these attempts while this one waited.
+        lock_runs(&mut tx, &ids).await.map_err(internal)?;
+        ids = candidates(&mut tx, dag_id, &body, run_logical_date, markers.as_deref())
+            .await
+            .map_err(internal)?;
+    }
 
     // Loop gates and mapped expansions need the region machinery; refuse instead of guessing.
     if let Some(reason) = unported_selection(&mut tx, &ids).await.map_err(internal)? {
