@@ -3,7 +3,7 @@
 //! Every command decides from the database alone whether it can answer exactly; anything else
 //! returns `None` before writing, so the original CLI runs it.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sqlx::Row;
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::types::chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
