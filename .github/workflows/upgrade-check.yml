@@ -1,0 +1,96 @@
+# Upgrade from the previous release to a published image, roll back and upgrade again on one
+# runner, with the steps of docs/UPGRADING.md (harness/upgrade/).
+#
+#   gh workflow run upgrade-check.yml -f image=X.Y.Z-rc.N
+name: Upgrade check
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Release or candidate to upgrade to, for example 0.4.0-rc.1
+        required: true
+        type: string
+      previous:
+        description: Release to upgrade from (default, the last one before the image)
+        required: false
+        type: string
+  # A change of the check itself runs it against two published releases.
+  pull_request:
+    paths:
+      - .github/workflows/upgrade-check.yml
+      - harness/upgrade/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upgrade-check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  upgrade:
+    name: Upgrade and roll back ${{ inputs.image || '(pull request)' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fetch the compose files of both releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_IMAGE: ${{ inputs.image }}
+          INPUT_PREVIOUS: ${{ inputs.previous }}
+        run: |
+          set -euo pipefail
+          image="${INPUT_IMAGE:-0.3.1-rc.1}"
+          previous="${INPUT_PREVIOUS:-}"
+          [ -n "$INPUT_IMAGE" ] || previous=0.3.0
+          [[ "$image" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] ||
+            { echo "::error::image must be X.Y.Z or X.Y.Z-rc.N (got '$image')"; exit 1; }
+          if [ -z "$previous" ]; then
+            target="v${image%-rc.*}"
+            previous=$({ gh release list --limit 200 --exclude-drafts --exclude-pre-releases \
+              --json tagName --jq '.[].tagName'; echo "$target"; } |
+              sort -Vu | grep -B1 -xF "$target" | head -n 1)
+            [ "$previous" != "$target" ] || { echo "::error::no release before $target"; exit 1; }
+            previous="${previous#v}"
+          fi
+          [[ "$previous" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            { echo "::error::previous must be X.Y.Z (got '$previous')"; exit 1; }
+          gh release download "v$previous" --pattern docker-compose.yaml --output "$RUNNER_TEMP/old.yaml"
+          gh release download "v$image" --pattern docker-compose.yaml --output "$RUNNER_TEMP/new.yaml"
+          git fetch --depth 1 origin "refs/tags/v$previous"
+          git show FETCH_HEAD:dags/canary.py > "$RUNNER_TEMP/canary.py"
+          echo "from $previous to $image, linux/amd64" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upgrade, roll back, upgrade again
+        # Shorter than the job, so a hung step still uploads its logs.
+        timeout-minutes: 50
+        shell: bash
+        run: |
+          bash harness/upgrade/run.sh "$RUNNER_TEMP/old.yaml" "$RUNNER_TEMP/new.yaml" \
+            "$RUNNER_TEMP/canary.py" "$RUNNER_TEMP/upgrade" 2>&1 |
+            tee "$RUNNER_TEMP/upgrade.log"
+
+      - name: Summarize
+        if: always()
+        run: |
+          [ ! -f "$RUNNER_TEMP/upgrade.log" ] ||
+            grep -E '^(==|FAIL|PASS|phase|.* keeps all )' "$RUNNER_TEMP/upgrade.log" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: upgrade-check
+          path: ${{ runner.temp }}/upgrade/out
+          retention-days: 14

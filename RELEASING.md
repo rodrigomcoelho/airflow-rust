@@ -304,13 +304,29 @@ the tag and the GitHub Release.
 4. Require the full parity run (`gh workflow run parity-harness.yml --ref release/X.Y.x -f all=true`,
    12 groups at once) and CI to be green on that commit.
 5. Cut a release candidate.
-6. With the candidate image: upgrade from the previous release, roll back, and run the
+6. With the candidate image: run the [upgrade check](#upgrade-and-rollback) and the
    [soak](#soak) for 260 minutes ([patch releases](#patch-releases) soak less).
 7. Squash-merge the release PR, check the promotion and
    [port the release files to `main`](#after-the-promotion).
 
 A fix found on the way goes to `main`, is cherry-picked to the release branch, and the checklist
 restarts at step 3.
+
+## Upgrade and rollback
+
+```bash
+gh workflow run upgrade-check.yml -f image=X.Y.Z-rc.N
+```
+
+The **Upgrade check** workflow runs the quick start of the previous release on one GitHub-hosted
+runner (linux/amd64) under `harness/upgrade/`, creates runs, variables, a connection and a pool,
+and then follows [`docs/UPGRADING.md`](docs/UPGRADING.md): upgrade to the candidate, roll back,
+upgrade again. It fails when a finished run, task, XCom, asset event or task log is lost or changed,
+when a variable, connection, pool or user differs, when a run fails, or when a service is unhealthy
+or restarts. When `docs/UPGRADING.md` gets a new step, add it to `harness/upgrade/run.sh`.
+
+It does not cover arm64, `LocalExecutor`, plugins, extra providers, an external database or restoring
+a dump.
 
 ## Soak
 
@@ -339,7 +355,7 @@ The job limit of 6 h caps the load at 300 minutes.
 7. API: at least 99.5 % 2xx, no 5xx, p95 under 2 s.
 8. Each time-scheduled Dag gets at least 98 % of its scheduled runs.
 
-The workflow does not cover upgrade and rollback (still by hand), arm64, or many Dags.
+The workflow does not cover upgrade and rollback (see above), arm64, or many Dags.
 
 ## Patch releases
 
@@ -347,7 +363,7 @@ The workflow does not cover upgrade and rollback (still by hand), arm64, or many
   24 hours. Other fixes are released as soon as they are merged.
 - Every patch goes through a release candidate on its release branch; `main` stays open.
 - Do not hold a patch to collect more fixes.
-- Step 6 of the checklist is shorter for a patch: upgrade and roll back always; soak for 60 minutes when
+- Step 6 of the checklist is shorter for a patch: run the upgrade check always; soak for 60 minutes when
   the patch changes the scheduler, the worker or database access, and skip the soak otherwise.
   Releases with new features keep the 260 minute soak.
 - The fix PR updates the documentation and both READMEs.
