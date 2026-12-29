@@ -195,7 +195,7 @@ pub async fn trigger(
 
     let latest = sqlx::query(
         r#"
-        select v.id::text as id, s.data as data
+        select v.id::text as id, s.data as data, s.data_compressed
           from dag_version v
           left join serialized_dag s on s.dag_version_id = v.id
          where v.dag_id = $1
@@ -213,7 +213,7 @@ pub async fn trigger(
         }))
     })?;
     let version_id: String = latest.get("id");
-    let data: Value = latest.try_get("data").unwrap_or(Value::Null);
+    let data = airflow_db::serialized_row_data(&latest)?.unwrap_or_default();
     let serialized = data.get("dag").cloned().unwrap_or(Value::Null);
 
     validate_run_id(run_id).map_err(|message| rejected("value_error", message))?;

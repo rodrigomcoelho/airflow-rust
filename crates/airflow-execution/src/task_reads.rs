@@ -114,9 +114,9 @@ pub async fn inactive_assets(pool: &PgPool, ti_id: &str) -> Result<Value, Execut
     let dag_id: String = row.try_get("dag_id")?;
     let version_id: Option<String> = row.try_get("version_id")?;
     // `DBDagBag._version_from_dag_run`: the run's version, or the latest when it has none.
-    let data: Option<Value> = sqlx::query_scalar(
+    let row = sqlx::query(
         r#"
-        select sd.data from serialized_dag sd
+        select sd.data, sd.data_compressed from serialized_dag sd
          where sd.dag_version_id = coalesce(
                  $1::uuid,
                  (select dv.id from dag_version dv
@@ -128,8 +128,11 @@ pub async fn inactive_assets(pool: &PgPool, ti_id: &str) -> Result<Value, Execut
     .bind(&version_id)
     .bind(&dag_id)
     .fetch_optional(pool)
-    .await?
-    .flatten();
+    .await?;
+    let data = match row {
+        Some(row) => airflow_db::serialized_row_data(&row)?,
+        None => None,
+    };
 
     let mut keys: Vec<(String, String)> = Vec::new();
     if let Some(data) = data

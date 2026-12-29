@@ -11,6 +11,7 @@ pub mod xcom;
 
 pub use compressed::{
     MAX_DECOMPRESSED_BYTES, decode_compressed_payload, decompress_serialized_dags,
+    serialized_row_data,
 };
 pub use port::{
     HealthResponse, Migrate, ResetOutcome, configured_dsn, database_url, health, lazy_pool,
