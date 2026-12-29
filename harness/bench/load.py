@@ -266,14 +266,26 @@ def insert_history(project: str, per_dag: int) -> dict:
         f"'run_id', 'bench_hist_' || n, {shifted}))).* from {seed}",
         timeout=3600,
     )
+    # Bulk setup only, reset before anything is measured: the default 1 GB of WAL checkpoints
+    # without end while millions of rows go in.
+    psql(project, "alter system set max_wal_size = '8GB'")
+    psql(project, "select pg_reload_conf()")
+    # Time-ordered ids, as Airflow's own uuid7: random ones scatter the primary key writes.
+    task_id = (
+        "(lpad(to_hex((extract(epoch from clock_timestamp()) * 1000)::bigint), 12, '0') || "
+        "substr(replace(gen_random_uuid()::text, '-', ''), 13))::uuid"
+    )
     psql(
         project,
         "insert into task_instance select (jsonb_populate_record(null::task_instance, "
-        "to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), "
+        f"to_jsonb(t) || jsonb_build_object('id', {task_id}, "
         "'run_id', 'bench_hist_' || n))).* "
         f"from {seed} join task_instance t on t.dag_id = s.dag_id and t.run_id = s.run_id",
-        timeout=3600,
+        timeout=14400,
     )
+    psql(project, "alter system reset max_wal_size")
+    psql(project, "select pg_reload_conf()")
+    psql(project, "checkpoint", timeout=3600)
     psql(project, "analyze", timeout=3600)
     counts = psql(
         project,
