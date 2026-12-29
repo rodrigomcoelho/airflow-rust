@@ -4,6 +4,7 @@
 pub mod api_error;
 pub mod batch;
 pub mod bulk;
+pub mod bundle_links;
 pub mod calendar_planned;
 pub mod clear;
 mod clear_api;

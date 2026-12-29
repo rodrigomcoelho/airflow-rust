@@ -177,7 +177,7 @@ async fn latest_version(pool: &PgPool, dag_id: &str) -> Result<Option<DagVersion
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else { return Ok(None) };
-    Ok(Some(DagVersion {
+    let mut version = DagVersion {
         id: row.try_get("id")?,
         version_number: row.try_get("version_number")?,
         dag_id: row.try_get("dag_id")?,
@@ -186,7 +186,9 @@ async fn latest_version(pool: &PgPool, dag_id: &str) -> Result<Option<DagVersion
         created_at: crate::dag_list::isoformat_z(row.try_get("created_at")?),
         dag_display_name: row.try_get("dag_display_name")?,
         bundle_url: None,
-    }))
+    };
+    crate::bundle_links::fill(pool, std::slice::from_mut(&mut version)).await?;
+    Ok(Some(version))
 }
 
 /// Latest serialized Dag root (`data`, including `client_defaults`) for a Dag.
