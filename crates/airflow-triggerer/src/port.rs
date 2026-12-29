@@ -3230,7 +3230,7 @@ mod tests {
         config.multi_team = false;
         config.queues = None;
         config.team_name = None;
-        let rows = assigned_rows(pool, 9, &config)
+        let rows = assigned_rows(pool, 9, &config, &[])
             .await
             .expect("assigned rows");
         assert_eq!(rows.len(), 1);
