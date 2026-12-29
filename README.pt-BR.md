@@ -44,9 +44,8 @@ A sondagem de inventário [`harness/no-python/run.sh`](harness/no-python/run.sh)
 mínima por operação e comando e registra quais ainda chegam ao Python
 ([lista](harness/no-python/expected.txt)):
 
-- **HTTP:** 36 de 190 operações. 33 são rotas de dados `/ui` usadas pela UI React (a sondagem roda
-  em modo React). As outras três são `POST /api/v2/connections/enqueue-test`, `/security/users/list/` e
-  `/pluginsv2`.
+- **HTTP:** 35 de 190 operações. 33 são rotas de dados `/ui` usadas pela UI React (a sondagem roda
+  em modo React). As outras duas são `/security/users/list/` e `/pluginsv2`.
 - **CLI:** 100 de 132 comandos, chamados com os argumentos mínimos. Alguns deles são nativos com as
   flags usuais (veja [CLI](#cli)).
 

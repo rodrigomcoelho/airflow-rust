@@ -133,4 +133,3 @@ http GET /ui/partitioned_dag_runs
 http GET /ui/pending_partitioned_dag_run/{dag_id}
 http GET /ui/structure/structure_data
 http GET /ui/teams
-http POST /api/v2/connections/enqueue-test
