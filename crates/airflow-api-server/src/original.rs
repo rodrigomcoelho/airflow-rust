@@ -2,8 +2,8 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -12,6 +12,8 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 use airflow_fab::evictions::Evictions;
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const RUN: &[&str] = &["sh", "scripts/run-original-stack.sh", "{port}"];
@@ -37,6 +39,8 @@ fn child_command(port: u16) -> (Vec<OsString>, Option<&'static str>) {
 /// The longest the child may stay silent, before or during an answer; an active stream is not cut.
 // shortcut: fixed, make it an option if a proxied route is legitimately quiet for longer.
 const CHILD_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Time the child has to leave on SIGTERM; Docker kills the container 10s after its own.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const FALLBACK_LOG: &str = "RUST_FALLBACK_LOG";
 /// Carries the secret of the child's eviction endpoint; never taken from a client.
 const EVICT_KEY_HEADER: &str = "x-rust-evict-key";
@@ -84,6 +88,58 @@ pub fn report_fallbacks() {
     let _ = log();
 }
 
+/// The task that owns the child process.
+#[derive(Clone)]
+struct Supervised {
+    stop: Arc<watch::Sender<bool>>,
+    gone: watch::Receiver<bool>,
+}
+
+impl Supervised {
+    fn new(mut child: Child) -> Self {
+        let (stop, mut stopping) = watch::channel(false);
+        let (exited, gone) = watch::channel(false);
+        tokio::spawn(async move {
+            tokio::select! {
+                status = child.wait() => match status {
+                    Ok(status) => eprintln!("front door: the original exited ({status})"),
+                    Err(err) => eprintln!("front door: waiting for the original: {err}"),
+                },
+                _ = stopping.changed() => terminate(child).await,
+            }
+            exited.send_replace(true);
+        });
+        Supervised {
+            stop: Arc::new(stop),
+            gone,
+        }
+    }
+
+    async fn exited(&self) {
+        let _ = self.gone.clone().wait_for(|gone| *gone).await;
+    }
+
+    async fn stop(&self) {
+        self.stop.send_replace(true);
+        self.exited().await;
+    }
+}
+
+/// SIGTERM, so the child can finish and stop its own workers; SIGKILL if it does not leave.
+async fn terminate(mut child: Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: `id` is `Some` only while the child is not reaped, so the pid is still its own.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    }
+    if tokio::time::timeout(STOP_TIMEOUT, child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+    }
+}
+
 /// The original server, started on a free port of its own.
 #[derive(Clone)]
 pub struct Original {
@@ -92,7 +148,7 @@ pub struct Original {
     /// original must see it: FAB's WSGI mount derives `PATH_INFO` from the full path.
     prefix: String,
     client: reqwest::Client,
-    child: Arc<Mutex<Option<Child>>>,
+    child: Option<Supervised>,
     /// The FAB users the original must drop from its cache, and the secret it takes them with.
     evictions: &'static Evictions,
     evict_key: String,
@@ -119,7 +175,9 @@ impl Original {
             .env_remove(FALLBACK_LOG)
             .env("PYTHONPATH", python_path())
             .env("RUST_ORIGINAL_EVICT_KEY", &evict_key)
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            // A start that fails must not leave the child behind.
+            .kill_on_drop(true);
         if crate::proxy::proxy_headers() {
             // The child only talks to the front door over loopback. When uvicorn's
             // `--proxy-headers` is active the front door has already decided which forwarded
@@ -160,7 +218,7 @@ impl Original {
                 .trim_end_matches('/')
                 .to_string(),
             client,
-            child: Arc::new(Mutex::new(Some(child))),
+            child: Some(Supervised::new(child)),
             evictions: &airflow_fab::evictions::PENDING,
             evict_key,
             delivering: Arc::default(),
@@ -175,7 +233,7 @@ impl Original {
             base: format!("http://127.0.0.1:{port}"),
             prefix: root.trim_end_matches('/').to_string(),
             client: reqwest::Client::new(),
-            child: Arc::new(Mutex::new(None)),
+            child: None,
             // Their own queue: what other tests write must not reach these originals.
             evictions: Box::leak(Box::default()),
             evict_key: "test-key".to_string(),
@@ -223,12 +281,17 @@ impl Original {
         !required
     }
 
-    pub fn stop(&self) {
-        if let Ok(mut slot) = self.child.lock()
-            && let Some(mut child) = slot.take()
-        {
-            let _ = child.kill();
-            let _ = child.wait();
+    /// Resolves once the child is gone.
+    pub async fn exited(&self) {
+        match &self.child {
+            Some(child) => child.exited().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    pub async fn stop(&self) {
+        if let Some(child) = &self.child {
+            child.stop().await;
         }
     }
 
@@ -239,7 +302,7 @@ impl Original {
             base,
             prefix: String::new(),
             client: child_client(CHILD_IDLE_TIMEOUT),
-            child: Arc::new(Mutex::new(None)),
+            child: None,
             // Their own queue: what other tests write must not reach these originals.
             evictions: Box::leak(Box::default()),
             evict_key: "test-key".to_string(),
@@ -449,6 +512,22 @@ mod tests {
     use super::*;
     use futures_core::Stream;
     use std::pin::Pin;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_child_is_watched_and_stopped_with_sigterm() {
+        let run = |script: &str| {
+            Supervised::new(Command::new("sh").args(["-c", script]).spawn().expect("sh"))
+        };
+        let limit = STOP_TIMEOUT - Duration::from_secs(1);
+
+        tokio::time::timeout(limit, run("exit 3").exited())
+            .await
+            .expect("an exit is noticed");
+        tokio::time::timeout(limit, run("exec sleep 60").stop())
+            .await
+            .expect("SIGTERM ends the child before the kill deadline");
+    }
 
     #[tokio::test]
     async fn proxied_bodies_are_bounded() {
