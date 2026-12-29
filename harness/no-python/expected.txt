@@ -20,17 +20,11 @@ cli connections import
 cli connections test
 cli dags clear
 cli dags delete
-cli dags details
-cli dags list-import-errors
-cli dags list-jobs
-cli dags list-runs
-cli dags next-execution
 cli dags pause
 cli dags report
 cli dags reserialize
 cli dags show
 cli dags show-dependencies
-cli dags state
 cli dags test
 cli dags trigger
 cli dags unpause
@@ -133,4 +127,3 @@ http GET /ui/partitioned_dag_runs
 http GET /ui/pending_partitioned_dag_run/{dag_id}
 http GET /ui/structure/structure_data
 http GET /ui/teams
-http POST /api/v2/connections/enqueue-test

@@ -166,6 +166,11 @@ cli_admin_ab() {
     sh harness/cli/admin.sh --rust > /tmp/suite-cli-admin-rust.txt &&
     diff -q /tmp/suite-cli-admin-original.txt /tmp/suite-cli-admin-rust.txt
 }
+cli_dags_ab() {
+  sh harness/cli/dags.sh original > /tmp/suite-cli-dags-original.txt &&
+    sh harness/cli/dags.sh --rust > /tmp/suite-cli-dags-rust.txt &&
+    diff /tmp/suite-cli-dags-original.txt /tmp/suite-cli-dags-rust.txt
+}
 cli_config_interpolation_ab() {
   sh harness/cli/config-interpolation.sh original > /tmp/suite-cli-config-interpolation-original.txt &&
     sh harness/cli/config-interpolation.sh --rust > /tmp/suite-cli-config-interpolation-rust.txt &&
@@ -496,6 +501,7 @@ step "api/session" session_ab
 step "api/users" users_ab
 step "cli/fallback" cli_fallback_ab
 step "cli/admin" cli_admin_ab
+step "cli/dags" cli_dags_ab
 step "cli/db-shell" cli_db_shell_ab
 step "cli/config-interpolation" cli_config_interpolation_ab
 step "db/engine-args" engine_args_ab

@@ -1,10 +1,12 @@
 //! Native implementations of the Airflow admin CLI families (`pools`, `variables`,
-//! `connections`, `db`, `jobs`, `users`), matching Apache Airflow 3.4.1 stdout, stderr and exit
+//! `connections`, `dags`, `db`, `jobs`, `users`), matching Apache Airflow 3.4.1 stdout, stderr and exit
 //! codes.
 
 pub mod json;
 
 mod connections;
+mod console;
+mod dags;
 mod db;
 mod jobs;
 mod pools;
@@ -22,6 +24,7 @@ pub(crate) fn exit_message(message: &str) -> Option<i32> {
 /// Dispatch the ported family commands. `None` leaves the invocation to the P0 Python fallback.
 pub async fn dispatch(args: &[String]) -> Option<i32> {
     match args.first().map(String::as_str) {
+        Some("dags") => dags::dispatch(&args[1..]).await,
         Some("pools") => pools::dispatch(&args[1..]).await,
         Some("variables") => variables::dispatch(&args[1..]).await,
         Some("connections") => connections::dispatch(&args[1..]).await,
