@@ -1,5 +1,7 @@
 # dag-processor nativo: fronteira, ordem e provas (2026-11-20)
 
+> Nota histórica: o que este texto adia ou deixa fora do v1 pode já estar implementado; veja [`../FUNCTIONAL_GAPS.md`](../FUNCTIONAL_GAPS.md) e [`../MAP.md`](../MAP.md).
+
 Fontes: `reference/airflow` 3.4.0, o seed (`crates/airflow-db/seed.sql`) e o port atual. Fecha a pesquisa da
 onda 5.
 

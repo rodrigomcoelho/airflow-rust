@@ -1,5 +1,7 @@
 # Airflow 3.4.0 UI — route inventory and Dioxus migration units
 
+> Historical note: the relative links are rooted elsewhere (see Source pin) and do not resolve here.
+
 **Status:** research only, 2026-12-04. No repository changes, no commit, no push.
 **Scope:** Apache Airflow 3.4.0 React UI as served by `github.com/rodrigomcoelho/airflow-rust` under `/ui` and `/static`; inventory of router routes, pages, tabs, API calls, mutations, heavy widgets, work packages, and a Dioxus fullstack layout that minimizes file conflicts.
 **Source pin:** upstream checkout at `apache/airflow@3.4.0:airflow-core/src/airflow/ui` (Airflow `3.4.0`). All upstream links below are relative to that directory; Rust-repo links are relative to the repository root.
