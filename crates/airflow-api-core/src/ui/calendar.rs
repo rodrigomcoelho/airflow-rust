@@ -322,15 +322,18 @@ async fn historical_runs(
         .fetch_all(pool)
         .await
         .map_err(ApiError::from)?;
-    let dag_runs: Vec<CalendarRun> = rows
+    // A run with neither date (or no state) fails the reference's response model: a 500.
+    let dag_runs = rows
         .iter()
-        .map(|row| CalendarRun {
-            date: timestamp(row.get("datetime")),
-            state: row.get("state"),
-            count: row.get("count"),
-            is_backfill: row.get("is_backfill"),
+        .map(|row| {
+            Ok(CalendarRun {
+                date: timestamp(row.try_get("datetime")?),
+                state: row.try_get("state")?,
+                count: row.get("count"),
+                is_backfill: row.get("is_backfill"),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
     // `_get_last_data_interval` reads the last aggregated row; the query orders by the bucket.
     let last_interval = rows.last().and_then(|row| {
         let start: Option<DateTime<Utc>> = row.get("data_interval_start");
