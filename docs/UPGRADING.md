@@ -2,8 +2,17 @@
 
 ## 0.3.0 to 0.3.1
 
-The database schema does not change. Replace the compose file together with the image, as in the
-steps below.
+The database schema does not change. Pause your Dags, wait until no task is queued or running, and
+replace the compose file together with the image:
+
+```bash
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.1/docker-compose.yaml'
+# remove AIRFLOW_IMAGE_NAME from .env, if you set it
+docker compose up airflow-init   # must exit with code 0
+docker compose up -d
+```
+
+To roll back, restore your 0.3.0 compose file and run `docker compose up -d`.
 
 If you keep your own compose file, add these to the `environment` of `airflow-scheduler`, with the
 same values as in the shipped [`docker-compose.yaml`](../docker-compose.yaml):
@@ -11,6 +20,16 @@ same values as in the shipped [`docker-compose.yaml`](../docker-compose.yaml):
 - `RUST_API_BACKFILL_CHILD`: without it, a Dag with a timetable from a plugin gets no scheduled
   runs.
 - `RUST_API_LISTENER_CHILD`: without it, the scheduler does not call the Dag run listener hooks.
+
+Behaviour that changes with 0.3.1:
+
+- A Dag with a timetable from a plugin gets scheduled runs. With `catchup` on, expect runs for the
+  missed intervals.
+- The scheduler calls the Dag run listener hooks.
+- Creating a run with a `conf` that does not satisfy the Dag `params` is refused, as in Airflow
+  3.4.1.
+- A request proxied to the Python api-server is cut after 300 s of silence (PX-01 in
+  [`FUNCTIONAL_GAPS.md`](FUNCTIONAL_GAPS.md)).
 
 ## 0.2.0 to 0.3.0
 

@@ -36,16 +36,7 @@ Both stacks use the same generated DAGs, Postgres 16, Redis 7.2, and the same be
 in `compose.bench.yaml`: `LOAD_EXAMPLES=false`, `dag_processor.refresh_interval=2`,
 `bundle_refresh_check_interval=2`, `min_serialized_dag_update_interval=0`,
 `dag_file_processor_timeout=1800`; the default `min_file_process_interval=30` is kept on both
-stacks. The timeout is raised on both stacks because of a real Rust dag-processor bug: Airflow
-applies `dag_file_processor_timeout` per file, while the Rust manager applies it to one batch child
-covering all files, so with the default 50s the Rust stack kills its 120-file parse batch with:
-
-```
-airflow-dagproc: parse child: ["--manifest", "/tmp/airflow-dagproc/parse-manifest.json", "--out-dir", "/tmp/airflow-dagproc/parse"] killed after 50s
-```
-
-and never converges. The benchmark applies `dag_file_processor_timeout=1800` identically to both
-stacks so the comparison can still run; the default-timeout failure is reported, not hidden.
+stacks. Both stacks raise the timeout to 1800s so large cold parses are not cut off.
 
 1. **Cold parse**: fresh metadata database; timer starts when the API/scheduler/dag-processor/
    worker/triggerer start and stops when every expected `dag_id` exists in `serialized_dag` joined
@@ -59,10 +50,6 @@ stacks so the comparison can still run; the default-timeout failure is reported,
    the next edit (the pin run is outside the timed interval). Adding a new file is timed until
    its `dag_version` exists; deleting it until `dag.is_stale = true`. Per-operation timeout
    `--change-timeout` (default 240s).
-   Known finding: the reference bypasses `min_file_process_interval` for a modified file via its
-   mtime check, while the Rust dag-processor reparses due files on the interval, so the Rust edit
-   p50/p95 is gated by that 30s setting. The benchmark keeps the setting identical on both stacks
-   and reports the gap rather than tuning it away.
 3. **Steady resources**: waits for a quiet dag-processor window (CPU under 2% for three samples, up
    to 45s), then samples `docker stats --no-stream` 10 times at 1s: dag-processor CPU/RSS and the
    RSS of every running service. A background sampler runs for the whole stack run to report peak

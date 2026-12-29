@@ -1,5 +1,7 @@
 # Worker Celery e triggerer nativos: fronteira, ordem e provas (2026-11-20)
 
+> Nota histórica: o que este texto adia ou deixa fora do v1 pode já estar implementado; veja [`../FUNCTIONAL_GAPS.md`](../FUNCTIONAL_GAPS.md) e [`../MAP.md`](../MAP.md).
+
 Fontes: `reference/airflow` 3.4.0 e o estado atual do port (`crates/airflow-execution`, `crates/airflow-executor`,
 `crates/airflow-scheduler`). Este documento fecha a pesquisa da onda 7 (worker/triggerer).
 

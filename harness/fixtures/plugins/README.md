@@ -23,7 +23,7 @@ host:
 ```sh
 cp harness/fixtures/plugins/plugin_fixture.py plugins/
 # the module serves fixture_bundle.js from its own directory, so also copy the assets
-cp harness/fixtures/plugins/fixture_bundle.js harness/fixtures/plugins/embed.html plugins/
+cp harness/fixtures/plugins/fixture_bundle.js harness/fixtures/plugins/embed.html harness/fixtures/plugins/icon.svg plugins/
 ```
 
 Or mount the directory with the other plugin files in a dedicated compose override. The FastAPI
