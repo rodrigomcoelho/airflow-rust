@@ -1409,7 +1409,10 @@ impl Scheduler {
 
     /// One pass: create due runs, start them, schedule ready TIs, queue and publish.
     pub async fn run_once(&self) -> Result<RunActions, SchedulerError> {
-        self.heartbeat().await?;
+        // `perform_heartbeat`: a failed heartbeat is logged and the loop goes on.
+        if let Err(err) = self.heartbeat().await {
+            eprintln!("airflow-scheduler: heartbeat failed: {err}");
+        }
         let mut actions = 0;
         // A Dag with unusable data is logged once and skipped for the rest of the pass.
         let mut skipped: HashSet<String> = HashSet::new();
@@ -1423,7 +1426,7 @@ impl Scheduler {
             })
             .unwrap_or(false);
         if due {
-            actions += self.adopt_or_reset_orphaned_tasks().await?;
+            actions += with_db_retries(async || self.adopt_or_reset_orphaned_tasks().await).await?;
             if let Ok(mut last) = self.last_adoption.lock() {
                 *last = Some(std::time::Instant::now());
             }
@@ -1471,9 +1474,9 @@ impl Scheduler {
                 *last = Some(std::time::Instant::now());
             }
         }
-        actions += self.create_scheduled_runs(&mut skipped).await?;
-        actions += self.check_trigger_timeouts().await?;
-        actions += self.check_awaiting_input_timeouts().await?;
+        actions += with_db_retries(async || self.create_scheduled_runs(&mut skipped).await).await?;
+        actions += with_db_retries(async || self.check_trigger_timeouts().await).await?;
+        actions += with_db_retries(async || self.check_awaiting_input_timeouts().await).await?;
         let (finished_events, handed_back) = if let Some(executor) = &self.local_executor {
             executor.ensure_running()?;
             let results = executor.sync(self.pool, self.job_id).await?;
@@ -2667,6 +2670,28 @@ impl RunCounter {
     }
 }
 
+/// `run_with_db_retries` (`utils/retries.py`), for the steps 3.4.1 wraps in it: a database error
+/// is tried again, `[database] max_db_retries` attempts in all, before it ends the scheduler.
+/// The step must be safe to run again.
+async fn with_db_retries<T>(
+    mut step: impl AsyncFnMut() -> Result<T, SchedulerError>,
+) -> Result<T, SchedulerError> {
+    let attempts = airflow_config::get("database", "max_db_retries")
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(3);
+    let mut attempt = 1;
+    loop {
+        match step().await {
+            Err(SchedulerError::Database(err)) if attempt < attempts => {
+                eprintln!("airflow-scheduler: database: {err}; retrying ({attempt}/{attempts})");
+                tokio::time::sleep(std::time::Duration::from_millis(500) * attempt).await;
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Run passes until the limit is reached. `num_runs <= 0` means unlimited; with `only_idle` only
 /// idle passes count toward the limit.
 /// `stop` resolves on a stop signal: the pass in hand is finished first, so a queued batch is not
@@ -3156,6 +3181,29 @@ mod tests {
             effective_cached(&cache, "d", "v1", "hash-b").is_none(),
             "a rewritten version row must not reuse the old effective tasks"
         );
+    }
+
+    #[tokio::test]
+    async fn a_database_error_is_retried_and_other_errors_are_not() {
+        let mut calls = 0;
+        let done = with_db_retries(async || {
+            calls += 1;
+            if calls < 3 {
+                return Err(SchedulerError::Database(sqlx::Error::PoolTimedOut));
+            }
+            Ok(calls)
+        })
+        .await;
+        assert_eq!(done.expect("third attempt"), 3);
+
+        let mut calls = 0;
+        let failed: Result<(), _> = with_db_retries(async || {
+            calls += 1;
+            Err(SchedulerError::Config("no".into()))
+        })
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(calls, 1);
     }
 
     /// A database without `celery_taskmeta` (Celery creates it lazily) must not end the pass:
