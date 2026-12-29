@@ -1935,7 +1935,8 @@ fn connection_extra(
     let stored = if is_extra_encrypted {
         match decrypt_to_string(stored) {
             Some(plain) => plain,
-            None => return Ok(None),
+            // As `get_extra`: an empty answer would read as "no extra" and hide a wrong key.
+            None => return Err("cannot decrypt connection extra: check the Fernet key".into()),
         }
     } else {
         stored.to_string()
@@ -2560,7 +2561,7 @@ mod tests {
             Ok(Some(r#"{"password": "***", "host": "h"}"#.to_string()))
         );
         // Encrypted extras are not decrypted (documented shortcut).
-        assert_eq!(connection_extra(Some(r#"{"a":1}"#), true), Ok(None));
+        assert!(connection_extra(Some(r#"{"a":1}"#), true).is_err());
         assert!(connection_extra(Some("not json"), false).is_err());
     }
 
