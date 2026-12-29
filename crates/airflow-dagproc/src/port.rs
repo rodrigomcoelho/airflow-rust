@@ -4451,8 +4451,8 @@ done
     #[tokio::test]
     #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
     async fn only_the_dirs_of_ended_processors_of_this_host_are_removed() {
-        let scratch = scratch_database().await;
-        let pool = scratch.pool().clone();
+        let database = scratch_database().await;
+        let pool = database.pool().clone();
         // (id, state, host, seconds since the last heartbeat, removed)
         let jobs = [
             (1, "failed", "here", 3600, true),
