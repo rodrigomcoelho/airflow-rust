@@ -71,6 +71,7 @@ dagproc/daemon 58
 dagproc/discovery 83
 dagproc/discovery-gap 409
 dagproc/errors 89
+dagproc/git-bundle 2400
 dagproc/incremental 107
 dagproc/next-run 62
 dagproc/parse 109
