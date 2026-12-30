@@ -32,6 +32,7 @@ The document is the inner `serialized_dag.data` object, not the `LazyDeserialize
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import enum
 import errno
@@ -1377,6 +1378,24 @@ def _has_custom_importers(name: str) -> bool:
     return False
 
 
+@contextlib.contextmanager
+def _manager_context():
+    """The reference's manager runs as "server", so a bundle can read its connection from the
+    database (`DagFileProcessorManager.prepare_process_context`). Restored on exit: user code
+    stays out of it.
+    """
+    previous = os.environ.get("_AIRFLOW_PROCESS_CONTEXT")
+    os.environ["_AIRFLOW_PROCESS_CONTEXT"] = "server"
+    try:
+        yield
+    finally:
+        if previous is None:
+            del os.environ["_AIRFLOW_PROCESS_CONTEXT"]
+        else:
+            os.environ["_AIRFLOW_PROCESS_CONTEXT"] = previous
+
+
+@_manager_context()
 def bundles() -> list[dict]:
     """The bundle specs the manager must persist, including the example bundles Airflow injects.
 
@@ -1482,6 +1501,7 @@ def _ensure_bundle(bundle) -> None:
         bundle.refresh()
 
 
+@_manager_context()
 def bundle_refresh(bundle_name: str, recover: bool = False) -> dict:
     """Initialize or refresh one configured bundle and report its path and version.
 
@@ -1705,15 +1725,16 @@ def _callback_payload(entry: dict, env) -> dict:
             # A pinned run's callbacks run the code of its version (`prepare_callback_bundle`).
             from airflow.dag_processing.bundles.manager import DagBundlesManager
 
-            bundle = DagBundlesManager().get_bundle(
-                name=entry["bundle_name"],
-                version=entry["bundle_version"],
-                version_data=entry.get("version_data"),
-            )
-            if bundle.supports_versioning:
-                bundle.initialize()
-                bundle_path = str(bundle.path)
-                file = f"{bundle_path}/{entry['filepath']}"
+            with _manager_context():
+                bundle = DagBundlesManager().get_bundle(
+                    name=entry["bundle_name"],
+                    version=entry["bundle_version"],
+                    version_data=entry.get("version_data"),
+                )
+                if bundle.supports_versioning:
+                    bundle.initialize()
+                    bundle_path = str(bundle.path)
+                    file = f"{bundle_path}/{entry['filepath']}"
         bag = BundleDagBag(
             dag_folder=file,
             bundle_path=bundle_path,
