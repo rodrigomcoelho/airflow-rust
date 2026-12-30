@@ -4832,7 +4832,8 @@ while IFS= read -r line; do
   esac
   file=$(printf '%s\n' "$line" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')
   echo "$file" >> "$log"
-  printf '{"ok":true,"result":'
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  printf '{"id":%s,"ok":true,"result":' "$id"
   cat "$file.json"
   printf '}\n'
 done
@@ -5474,7 +5475,7 @@ done
         let root = self::scratch("priority-next-run");
         std::fs::write(root.join("fixture.py"), "from airflow.sdk import DAG\n").expect("dag file");
         let dags = fixture_named(&["asset_produces_1"]);
-        let payload = json!({"ok": true, "result": {
+        let payload = json!({"id": 0, "ok": true, "result": {
             "fileloc": root.join("fixture.py"),
             "relative": "fixture.py",
             "bundle_name": "dags-folder",
@@ -5643,7 +5644,8 @@ while IFS= read -r line; do
       continue ;;
   esac
   file=$(printf '%s\n' "$line" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')
-  printf '{"ok":true,"result":{"fileloc":"%s","relative":"%s","bundle_name":"b"}}\n' "$file" "${file##*/}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  printf '{"id":%s,"ok":true,"result":{"fileloc":"%s","relative":"%s","bundle_name":"b"}}\n' "$id" "$file" "${file##*/}"
 done
 "#,
         )
