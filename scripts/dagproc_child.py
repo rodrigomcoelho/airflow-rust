@@ -20,7 +20,8 @@ Two modes:
         JSON request lines on stdin (`mode`: bundles, bundle-refresh, discover, parse, priority,
         next-runs, callbacks, shutdown) and writes one JSON reply line per request.
         `bundle-refresh` initializes or refreshes one configured bundle in this process and
-        returns its working copy path and version; every other mode forks per file. A `parse`/`priority`
+        returns its working copy path and version; every other mode forks per request, so requests
+        run side by side and each reply carries the request's `id`. A `parse`/`priority`
         request names one file and streams its payload back through a pipe without touching the
         disk (a `manifest`/`out_dir` request still writes per-file JSON). Every user Dag/plugin
         path forks a child; the parent never imports user Dag code.
@@ -94,48 +95,6 @@ def _wait_child(pid: int, timeout: float | None = None) -> tuple[int, bool]:
     return status, timed_out
 
 
-def _wait_child_payload(
-    pid: int, read_fd: int, timeout: float | None = None
-) -> tuple[bytes, int, bool]:
-    """Wait for a fork child while draining its result pipe (the payload can exceed the pipe
-    buffer, so waiting first would deadlock). Returns (payload, status, timed_out)."""
-    global _active_pid
-    _active_pid = pid
-    chunks: list[bytes] = []
-    timed_out = False
-    status = 0
-    deadline = None if not timeout or timeout <= 0 else time.monotonic() + timeout
-    try:
-        while True:
-            done, status = os.waitpid(pid, os.WNOHANG)
-            wait = 0.0 if done else 0.01
-            ready, _, _ = select.select([read_fd], [], [], wait)
-            if ready:
-                chunk = os.read(read_fd, 1 << 20)
-                if chunk:
-                    chunks.append(chunk)
-            if done:
-                # Drain only what is already there: a grandchild of the Dag could still hold
-                # the write end open, and waiting for EOF would hang on it.
-                while select.select([read_fd], [], [], 0)[0]:
-                    chunk = os.read(read_fd, 1 << 20)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                break
-            if deadline is not None and time.monotonic() >= deadline:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                _, status = os.waitpid(pid, 0)
-                timed_out = True
-                break
-    finally:
-        _active_pid = None
-    return b"".join(chunks), status, timed_out
-
-
 def _timeout_result(entry: dict, timeout: float) -> dict:
     """Synthesize the DagBag import timeout payload for a child killed at the per-file timeout."""
     file = entry.get("file", "")
@@ -173,6 +132,7 @@ def _timeout_result(entry: dict, timeout: float) -> dict:
 
 
 def _terminate(signum: int, _frame: object) -> None:
+    # Pool job children die with this process (`_child_lifeline`).
     pid = _active_pid
     if pid:
         try:
@@ -1717,52 +1677,6 @@ def fork_batch(
     return failures
 
 
-def fork_parse_one_raw(entry: dict, timeout: float | None = None) -> str:
-    """One file in the pool: fork, parse, and return the complete reply line.
-
-    The result never touches the disk: the parent forwards the child's bytes to the Rust
-    manager without parsing them again, so a slow file only occupies its own slot.
-    """
-    file = entry.get("file", "")
-    bundle_path = entry.get("bundle_path", "")
-    bundle_name = entry.get("bundle_name", "")
-    serializer = entry.get("serializer") or os.environ.get("RUST_DAGPROC_SERIALIZER", "python")
-    parent = os.getpid()
-    _pre_import(file)
-    read_fd, write_fd = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        os.close(read_fd)
-        _child_lifeline(parent)
-        try:
-            payload = parse(file, bundle_path, bundle_name, serializer)
-            data = json.dumps(payload).encode()
-        except BaseException:
-            # A payload that cannot be encoded must still reach the manager as a real error,
-            # not as an empty result with status 0.
-            data = json.dumps({"fileloc": file, "error": traceback.format_exc()}).encode()
-        try:
-            with os.fdopen(write_fd, "wb") as handle:
-                handle.write(data)
-        finally:
-            os._exit(0)
-    os.close(write_fd)
-    try:
-        data, status, timed_out = _wait_child_payload(pid, read_fd, timeout)
-    finally:
-        os.close(read_fd)
-    if timed_out:
-        payload = _timeout_result(entry, float(timeout))
-    elif status != 0 or not data:
-        payload = {
-            "fileloc": file,
-            "error": f"parse child for {file!r} exited with status {status} and no result",
-        }
-    else:
-        return '{"ok": true, "result": ' + data.decode() + "}\n"
-    return json.dumps({"ok": True, "result": payload}) + "\n"
-
-
 def _callback_env():
     import airflow  # noqa: F401  (warm the imports)
     import airflow.dag_processing.bundles.local  # noqa: F401
@@ -1846,53 +1760,164 @@ def fork_callbacks_isolated(manifest: str, out_dir: str, timeout: float | None =
     return failures
 
 
-def _fork_result(fn) -> object:
-    """Run an internal (non-Dag) operation in a fork child and return its JSON result."""
-    global _active_pid
-    read_fd, write_fd = os.pipe()
-    parent = os.getpid()
-    pid = os.fork()
-    if pid == 0:
-        os.close(read_fd)
-        _child_lifeline(parent)
+class _Job:
+    """One pool request running in its own fork child; the reply comes back through a pipe."""
+
+    def __init__(self, work, request_id, timeout: float | None, on_timeout, on_lost=None):
+        read_fd, write_fd = os.pipe()
+        parent = os.getpid()
+        pid = os.fork()
+        if pid == 0:
+            os.close(read_fd)
+            _child_lifeline(parent)
+            # User code must not read the requests of other files from the parent's stdin.
+            os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+            try:
+                data = work()
+                with os.fdopen(write_fd, "wb") as handle:
+                    handle.write(data)
+            finally:
+                os._exit(0)
+        os.close(write_fd)
+        self.pid, self.fd, self.id = pid, read_fd, request_id
+        self.on_timeout, self.on_lost = on_timeout, on_lost
+        self.deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
+        self.chunks: list[bytes] = []
+        self.eof = False
+
+    def read(self) -> None:
+        chunk = os.read(self.fd, 1 << 20)
+        if chunk:
+            self.chunks.append(chunk)
+        else:
+            self.eof = True
+
+    def poll(self) -> str | None:
+        """The reply line once the child has ended or passed its deadline, else None."""
+        done, status = os.waitpid(self.pid, os.WNOHANG)
+        if done:
+            # Drain only what is already there: a grandchild of the Dag could still hold
+            # the write end open, and waiting for EOF would hang on it.
+            while not self.eof and select.select([self.fd], [], [], 0)[0]:
+                self.read()
+            data = b"".join(self.chunks)
+            if status != 0 or not data:
+                response = (
+                    self.on_lost(status)
+                    if self.on_lost
+                    else {"ok": False, "error": f"child exited with status {status} and no result"}
+                )
+            else:
+                response = None
+        elif self.deadline is not None and time.monotonic() >= self.deadline:
+            self.kill()
+            os.waitpid(self.pid, 0)
+            response = self.on_timeout()
+        else:
+            return None
+        os.close(self.fd)
+        if response is None:
+            body = data.decode()
+        else:
+            body = json.dumps(response)
+        if self.id is not None:
+            # The child's bytes are forwarded verbatim: only the id is spliced in front.
+            body = f'{{"id": {json.dumps(self.id)}, ' + body[1:]
+        return body + "\n"
+
+    def kill(self) -> None:
         try:
-            reply = {"ok": True, "result": fn()}
-        except BaseException:
-            reply = {"ok": False, "error": traceback.format_exc()}
-        data = json.dumps(reply).encode("utf-8")
-        try:
-            view = memoryview(data)
-            while view:
-                written = os.write(write_fd, view)
-                view = view[written:]
-        finally:
-            os.close(write_fd)
-            os._exit(0)
-    os.close(write_fd)
-    chunks: list[bytes] = []
-    _active_pid = pid
+            os.kill(self.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def _reply_bytes(fn) -> bytes:
+    """Run `fn` in a job child and encode its outcome as a reply object."""
     try:
-        while True:
-            chunk = os.read(read_fd, 65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        os.close(read_fd)
-        _, status = os.waitpid(pid, 0)
-    finally:
-        _active_pid = None
-    if status != 0:
-        raise RuntimeError(f"child exited with {status}")
-    reply = json.loads(b"".join(chunks))
-    if not reply.get("ok"):
-        raise RuntimeError(reply.get("error", "child failed"))
-    return reply.get("result")
+        return json.dumps({"ok": True, "result": fn()}).encode()
+    except BaseException:
+        # A result that cannot be encoded must still reach the manager as a real error.
+        return json.dumps({"ok": False, "error": traceback.format_exc()}).encode()
+
+
+def _parse_job(entry: dict, request_id, timeout: float | None) -> _Job:
+    """One file: pre-import in this parent, then parse in a fork child."""
+    file = entry.get("file", "")
+    bundle_path = entry.get("bundle_path", "")
+    bundle_name = entry.get("bundle_name", "")
+    serializer = entry.get("serializer") or os.environ.get("RUST_DAGPROC_SERIALIZER", "python")
+    _pre_import(file)
+
+    def work() -> bytes:
+        try:
+            payload = parse(file, bundle_path, bundle_name, serializer)
+            return json.dumps({"ok": True, "result": payload}).encode()
+        except BaseException:
+            # Reported as this file's error, not as a failed request.
+            payload = {"fileloc": file, "error": traceback.format_exc()}
+            return json.dumps({"ok": True, "result": payload}).encode()
+
+    def lost(status: int) -> dict:
+        error = f"parse child for {file!r} exited with status {status} and no result"
+        return {"ok": True, "result": {"fileloc": file, "error": error}}
+
+    return _Job(
+        work,
+        request_id,
+        timeout,
+        lambda: {"ok": True, "result": _timeout_result(entry, timeout)},
+        lost,
+    )
+
+
+def _start_job(request: dict) -> _Job:
+    """Fork the child that answers one request. Every user Dag/plugin path runs in it."""
+    mode = request["mode"]
+    timeout = float(request.get("timeout") or 0.0)
+    guard = float(request.get("guard") or timeout)
+    file_timeout = timeout if timeout > 0 else None
+    request_id = request.get("id")
+    if mode in ("parse", "priority") and "manifest" not in request:
+        return _parse_job(request, request_id, file_timeout)
+
+    def manifest(run) -> bytes:
+        try:
+            args = (request["manifest"], request["out_dir"], file_timeout)
+            return json.dumps({"ok": True, "failures": run(*args)}).encode()
+        except BaseException:
+            return json.dumps({"ok": False, "error": traceback.format_exc()}).encode()
+
+    def listing() -> list[dict]:
+        return list_bundle_definitions(
+            request["bundle_name"], request["root"], bool(request.get("safe_mode", True))
+        )
+
+    if mode == "bundles":
+        work = lambda: _reply_bytes(bundles)
+    elif mode == "list_definitions" or (mode == "discover" and "bundle_name" in request):
+        work = lambda: _reply_bytes(listing)
+    elif mode == "discover":
+        work = lambda: _reply_bytes(lambda: discover(request["root"]))
+    elif mode in ("parse", "priority"):
+        work = lambda: manifest(fork_batch)
+    elif mode == "next-runs":
+        work = lambda: manifest(fork_next_runs)
+    elif mode == "callbacks":
+        work = lambda: manifest(fork_callbacks_isolated)
+    else:
+        raise ValueError(f"unknown pool mode {mode!r}")
+    # A manifest has its own per-file timeouts: the whole job only gets the guard.
+    return _Job(
+        work, request_id, guard, lambda: {"ok": False, "error": f"{mode} timed out after {guard}s"}
+    )
 
 
 def _preload_pool() -> None:
     """Import the Airflow internals every request inherits, once, before accepting work."""
     import airflow  # noqa: F401
     import airflow.dag_processing.bundles.local  # noqa: F401
+    import airflow.dag_processing.processor  # noqa: F401
     import airflow.example_dags  # noqa: F401
     from airflow.configuration import conf  # noqa: F401
     from airflow.dag_processing.bundles.manager import DagBundlesManager  # noqa: F401
@@ -1906,12 +1931,15 @@ def _preload_pool() -> None:
 
 
 def run_pool() -> int:
-    """Long-lived worker: read JSON requests on stdin and answer one JSON line on stdout.
+    """Long-lived parent: read JSON requests on stdin, answer one JSON line each on stdout.
+
+    Every request is a fork child, so as many run at once as the manager has sent; a reply
+    carries the request's `id`. One parent means one copy of Airflow and of the pre-imported
+    modules, shared copy-on-write by all children, like `DagFileProcessorManager`.
 
     fd 1 is moved to a private protocol handle and replaced with stderr, so a forked Dag that
-    prints cannot corrupt the protocol. Every user Dag path runs in a fork child; this parent
-    only loads Airflow internals and config/discovery metadata. The request timeout is enforced
-    by Rust; the watchdog here (+1 s) kills a hung fork child and exits if the parent dies.
+    prints cannot corrupt the protocol. This parent only loads Airflow internals; it never
+    imports user Dag code. `bundle-refresh` is the one mode that runs in the parent itself.
     """
     protocol = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)
@@ -1925,104 +1953,61 @@ def run_pool() -> int:
     # it (broken environment, no memory) could not start at all: that is not a file failure.
     protocol.write(json.dumps({"ok": True, "ready": True}) + "\n")
     protocol.flush()
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        shutdown = False
-        reply = None
-        request = None
-        try:
-            request = json.loads(line)
-            mode = request["mode"]
-            if mode == "shutdown":
-                shutdown = True
-            else:
-                timeout = float(request.get("timeout") or 0.0)
-                guard = float(request.get("guard") or timeout)
-                if guard > 0:
-                    signal.setitimer(signal.ITIMER_REAL, guard + 1.0)
-                file_timeout = timeout if timeout > 0 else None
-                if mode == "bundles":
-                    response = {"ok": True, "result": _fork_result(bundles)}
-                elif mode == "discover":
-                    if "bundle_name" in request:
-                        response = {
-                            "ok": True,
-                            "result": _fork_result(
-                                lambda: list_bundle_definitions(
-                                    request["bundle_name"],
-                                    request["root"],
-                                    bool(request.get("safe_mode", True)),
-                                )
-                            ),
-                        }
-                    else:
-                        response = {
-                            "ok": True,
-                            "result": _fork_result(lambda: discover(request["root"])),
-                        }
-                elif mode == "list_definitions":
-                    response = {
-                        "ok": True,
-                        "result": _fork_result(
-                            lambda: list_bundle_definitions(
-                                request["bundle_name"],
-                                request["root"],
-                                bool(request.get("safe_mode", True)),
-                            )
-                        ),
-                    }
-                elif mode in ("parse", "priority"):
-                    if "manifest" in request:
-                        response = {
-                            "ok": True,
-                            "failures": fork_batch(
-                                request["manifest"], request["out_dir"], file_timeout
-                            ),
-                        }
-                    else:
-                        # The child's payload is forwarded verbatim: no second parse here.
-                        reply = fork_parse_one_raw(request, file_timeout)
-                elif mode == "next-runs":
-                    response = {
-                        "ok": True,
-                        "failures": fork_next_runs(
-                            request["manifest"], request["out_dir"], file_timeout
-                        ),
-                    }
-                elif mode == "callbacks":
-                    response = {
-                        "ok": True,
-                        "failures": fork_callbacks_isolated(
-                            request["manifest"], request["out_dir"], file_timeout
-                        ),
-                    }
-                elif mode == "bundle-refresh":
-                    # Runs in this process, not a fork: the bundle instance (Git repo, S3 hook,
-                    # working copy) is the cache the next call reuses.
-                    response = {
-                        "ok": True,
-                        "id": request.get("id"),
-                        "result": bundle_refresh(
-                            request["bundle_name"], bool(request.get("recover"))
-                        ),
-                    }
-                else:
-                    raise ValueError(f"unknown pool mode {mode!r}")
-        except BaseException:
-            response = {"ok": False, "error": traceback.format_exc()}
-            if isinstance(request, dict) and request.get("id") is not None:
-                response["id"] = request["id"]
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-        if shutdown:
-            break
-        if reply is not None:
-            protocol.write(reply)
-        else:
-            protocol.write(json.dumps(response) + "\n")
+
+    def send(line: str) -> None:
+        protocol.write(line)
         protocol.flush()
+
+    jobs: dict[int, _Job] = {}
+    buffered = b""
+    closing = False
+    while jobs or not closing:
+        watched = [fd for fd, job in jobs.items() if not job.eof]
+        if not closing:
+            watched.append(0)
+        ready = select.select(watched, [], [], 0.01 if jobs else None)[0]
+        for fd in ready:
+            if fd != 0:
+                jobs[fd].read()
+                continue
+            chunk = os.read(0, 1 << 16)
+            closing = not chunk
+            *lines, buffered = (buffered + chunk).split(b"\n")
+            for line in filter(bytes.strip, lines):
+                request = None
+                try:
+                    request = json.loads(line)
+                    mode = request["mode"]
+                    if mode == "shutdown":
+                        closing = True
+                        break
+                    # Guards this parent while it imports for the request.
+                    guard = float(request.get("guard") or request.get("timeout") or 0.0)
+                    if guard > 0:
+                        signal.setitimer(signal.ITIMER_REAL, guard + 1.0)
+                    if mode == "bundle-refresh":
+                        # Runs in this process, not a fork: the bundle instance (Git repo, S3
+                        # hook, working copy) is the cache the next call reuses.
+                        result = bundle_refresh(
+                            request["bundle_name"], bool(request.get("recover"))
+                        )
+                        reply = {"ok": True, "id": request.get("id"), "result": result}
+                        send(json.dumps(reply) + "\n")
+                    else:
+                        job = _start_job(request)
+                        jobs[job.fd] = job
+                except BaseException:
+                    reply = {"ok": False, "error": traceback.format_exc()}
+                    if isinstance(request, dict) and request.get("id") is not None:
+                        reply["id"] = request["id"]
+                    send(json.dumps(reply) + "\n")
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+        for fd, job in list(jobs.items()):
+            line = job.poll()
+            if line is not None:
+                del jobs[fd]
+                send(line)
     return 0
 
 

@@ -2495,3 +2495,15 @@ dispatching the RC from the release branch (widens the accepted signing identity
 Consequences: the port to `main` is a manual PR after each release. The RC builds the branch with
 the workflow definitions of `main`, so a workflow change on `main` must keep working on an open
 release branch. Upgrade and rollback stay manual.
+
+## ADR-134: Um só pai Python quente para todo o parse
+
+Context: o ADR-036 tinha um pooler por slot. Com o pré-import dos módulos `airflow.*` que o arquivo
+importa (`parsing_pre_import_modules`), cada pooler guardava a própria cópia dos providers, e a
+memória crescia com `parsing_processes`. O 3.4.1 tem um só manager, que faz `fork()` de todos.
+Decision: um único `dagproc_child.py --pool` importa o Airflow uma vez. Cada pedido é um `fork()`
+dele; o manager mantém até `parsing_processes` pedidos em voo e casa as respostas pelo `id`. O
+timeout por arquivo continua no pai Python. Se o pai morre, os arquivos em voo são refeitos um de
+cada vez num pai novo, para que só o culpado receba o erro. Substitui o "pooler por slot" do ADR-036.
+Consequences: uma cópia dos módulos, compartilhada por copy-on-write. A reciclagem
+(`RUST_DAGPROC_POOL_RECYCLE`) passa a contar os pedidos do pai, não os de cada slot.
