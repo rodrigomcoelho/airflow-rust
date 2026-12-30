@@ -221,8 +221,12 @@ impl LocalExecutorSupervisor {
                 inner.ready.push_back(result);
             }
             let mut lost = std::mem::take(&mut inner.in_flight);
+            // A result still to be stored keeps its entry: it names the attempt.
+            let inner = &mut *inner;
             for result in &inner.ready {
-                lost.remove(&result.external_id);
+                if let Some((external_id, ti_id)) = lost.remove_entry(&result.external_id) {
+                    inner.in_flight.insert(external_id, ti_id);
+                }
             }
             inner.lost.extend(lost);
         }
@@ -336,7 +340,8 @@ impl LocalExecutorSupervisor {
                 inner.ready.front().cloned()
             };
             let Some(result) = next else { break };
-            apply_result(pool, job_id, &result).await?;
+            let ti_id = self.ti_id(&result.external_id);
+            apply_result(pool, job_id, &result, ti_id.as_deref()).await?;
             if result.outcome == Outcome::Rejected {
                 rejected += 1;
             } else {
@@ -382,6 +387,14 @@ impl LocalExecutorSupervisor {
         Ok((finished, rejected))
     }
 
+    fn ti_id(&self, external_id: &str) -> Option<String> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.in_flight.get(external_id).cloned()
+    }
+
     pub fn is_fatal(&self) -> bool {
         self.inner
             .lock()
@@ -408,7 +421,8 @@ impl LocalExecutorSupervisor {
         loop {
             match running.result_rx.try_recv() {
                 Ok(result) => {
-                    if let Err(err) = apply_result(pool, job_id, &result).await {
+                    let ti_id = self.ti_id(&result.external_id);
+                    if let Err(err) = apply_result(pool, job_id, &result, ti_id.as_deref()).await {
                         eprintln!("airflow-scheduler: local executor shutdown: {err}");
                     }
                 }
@@ -480,18 +494,20 @@ pub async fn apply_result(
     pool: &PgPool,
     job_id: i32,
     result: &Outbound,
+    ti_id: Option<&str>,
 ) -> Result<(), SchedulerError> {
+    // A task process that failed without storing a state (it died at startup with retries left)
+    // leaves the attempt running: the reference's executor event fails it at once, not after the
+    // heartbeat timeout.
+    let crashed =
+        result.outcome == Outcome::Ended && result.exit_code.is_some_and(|code| code != 0);
     match result.outcome {
-        Outcome::Ended | Outcome::Ignored => Ok(()),
-        Outcome::Failed => {
-            let id: Option<String> = sqlx::query_scalar(
-                "select id::text from task_instance where external_executor_id = $1 and working_set",
-            )
-            .bind(&result.external_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(SchedulerError::Database)?;
-            let Some(id) = id else {
+        Outcome::Ended if !crashed => Ok(()),
+        Outcome::Ignored => Ok(()),
+        Outcome::Ended | Outcome::Failed => {
+            // From the map of attempts in flight: `external_executor_id` has no index. The guard
+            // below checks that the row still belongs to this attempt.
+            let Some(id) = ti_id else {
                 return Ok(());
             };
             let message = result
@@ -506,7 +522,7 @@ pub async fn apply_result(
             };
             crate::port::handle_attempt_failure(
                 pool,
-                &id,
+                id,
                 &["queued", "running"],
                 &message,
                 None,
@@ -563,6 +579,7 @@ mod tests {
         {
             let mut inner = executor.inner.lock().unwrap();
             inner.ready.push_back(result("r", Outcome::Failed));
+            inner.in_flight.insert("r".into(), "ti-r".into());
             inner.lost.insert("a".into(), "ti-a".into());
             inner.lost.insert("b".into(), "ti-b".into());
         }
@@ -572,6 +589,16 @@ mod tests {
         executor.inner.lock().unwrap().ready.clear();
         assert!(executor.sync(&pool, 1).await.is_err());
         assert_eq!(executor.inner.lock().unwrap().lost.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_task_process_that_exits_with_an_error_is_checked_against_its_attempt() {
+        let pool = down_database();
+        let mut ended = result("a", Outcome::Ended);
+        ended.exit_code = Some(0);
+        assert!(apply_result(&pool, 1, &ended, Some("ti-a")).await.is_ok());
+        ended.exit_code = Some(1);
+        assert!(apply_result(&pool, 1, &ended, Some("ti-a")).await.is_err());
     }
 
     #[tokio::test]

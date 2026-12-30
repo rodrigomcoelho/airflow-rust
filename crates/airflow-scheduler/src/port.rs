@@ -8,6 +8,7 @@
 //!
 //! What still differs from 3.4.1 is listed in `docs/FUNCTIONAL_GAPS_SCHEDULER.md`.
 
+pub(crate) use airflow_dags::resolved_bundle_version;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
@@ -799,22 +800,6 @@ pub(crate) async fn create_queued_run(
     airflow_dags::deadlines::create_for_run(tx, run.dag_id, run_pk, run.dag_version_id).await?;
     println!("airflow-scheduler: created {} {}", run.dag_id, run.run_id);
     Ok(Some(run_pk))
-}
-
-/// `_create_orm_dagrun`: the Dag row's bundle version, unless the Dag disables versioning.
-pub(crate) fn resolved_bundle_version(
-    serialized: &Value,
-    dag_bundle_version: Option<&str>,
-) -> Option<String> {
-    if serialized
-        .get("disable_bundle_versioning")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        None
-    } else {
-        dag_bundle_version.map(str::to_string)
-    }
 }
 
 /// Where the slot after a created run comes from: a built-in timetable computes it here, the
