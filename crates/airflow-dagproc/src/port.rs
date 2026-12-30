@@ -498,6 +498,11 @@ struct ParsedFile {
     fileloc: String,
     relative: String,
     bundle_name: String,
+    /// Set by the manager before the write, never by the child.
+    #[serde(skip)]
+    bundle_version: Option<String>,
+    #[serde(skip)]
+    version_data: Option<Value>,
     #[serde(default)]
     source_code: Option<String>,
     #[serde(default)]
@@ -1383,6 +1388,8 @@ fn failed_file(
         fileloc: format!("{bundle_path}/{relative}"),
         relative: relative.to_string(),
         bundle_name: bundle_name.to_string(),
+        bundle_version: None,
+        version_data: None,
         source_code: None,
         parsed_definitions: Vec::new(),
         dags: Vec::new(),
@@ -1735,6 +1742,14 @@ impl DagProcessor {
         // child is never awaited here, so a hanging git server costs nothing to the parse loop.
         for name in self.bundles.collect() {
             self.invalidate_bundle(&name);
+            // `update_bundle_state`: a bundle without a version leaves the column alone.
+            if let (Some(version), _) = self.bundles.version(&name) {
+                sqlx::query("update dag_bundle set version = $2 where name = $1")
+                    .bind(&name)
+                    .bind(version)
+                    .execute(self.pool)
+                    .await?;
+            }
         }
         self.bundles.tick(&specs);
 
@@ -1795,7 +1810,8 @@ impl DagProcessor {
             }
         };
         if !callbacks.is_empty() {
-            let mut groups: HashMap<(String, String), Vec<Value>> = HashMap::new();
+            // One group per file and pinned version: each runs from its own checkout.
+            let mut groups: HashMap<(String, String, String), (Value, Vec<Value>)> = HashMap::new();
             for row in callbacks {
                 let Ok(data) = serde_json::from_str::<Value>(&row.req_data) else {
                     println!("airflow-dagproc: dropping an unreadable callback request");
@@ -1806,13 +1822,15 @@ impl DagProcessor {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
+                let version = data["bundle_version"].as_str().unwrap_or_default();
                 groups
-                    .entry((row.bundle_name, filepath))
-                    .or_default()
+                    .entry((row.bundle_name, filepath, version.to_string()))
+                    .or_insert_with(|| (data["version_data"].clone(), Vec::new()))
+                    .1
                     .push(json!({"req_class": row.req_class, "req_data": row.req_data}));
             }
             let mut manifest = Vec::new();
-            for ((bundle_name, filepath), requests) in groups {
+            for ((bundle_name, filepath, version), (version_data, requests)) in groups {
                 let Some(spec) = specs.iter().find(|spec| spec.name == bundle_name) else {
                     continue;
                 };
@@ -1826,6 +1844,9 @@ impl DagProcessor {
                     "file": format!("{bundle_path}/{filepath}"),
                     "bundle_path": bundle_path,
                     "bundle_name": bundle_name,
+                    "bundle_version": (!version.is_empty()).then_some(version),
+                    "version_data": version_data,
+                    "filepath": filepath,
                     "requests": requests,
                 }));
             }
@@ -2641,6 +2662,7 @@ impl DagProcessor {
         result: &mut ParsedFile,
         plugin_manifest: &mut Vec<Value>,
     ) -> Result<(), WriteFailure> {
+        (result.bundle_version, result.version_data) = self.bundles.version(&result.bundle_name);
         self.persist(result).await?;
         self.write_retries
             .succeeded(&(result.bundle_name.clone(), result.relative.clone()));
@@ -3086,7 +3108,7 @@ impl DagProcessor {
         };
         let facts = airflow_dagrow::Facts {
             bundle_name: result.bundle_name.clone(),
-            bundle_version: None,
+            bundle_version: result.bundle_version.clone(),
             fileloc: dag_fileloc.clone(),
             relative_fileloc: Some(dag_relative_loc),
             last_parse_duration: result.duration,
@@ -3111,7 +3133,8 @@ impl DagProcessor {
         let write = airflow_serialized::DagWrite {
             dag_id: &dag.dag_id,
             bundle_name: &result.bundle_name,
-            bundle_version: None,
+            bundle_version: result.bundle_version.as_deref(),
+            version_data: result.version_data.as_ref(),
             data: &dag.data,
             fileloc: &dag_fileloc,
             source_code: dag
@@ -3885,6 +3908,8 @@ done
             fileloc: format!("/b/{relative}"),
             relative: relative.to_string(),
             bundle_name: "b".to_string(),
+            bundle_version: None,
+            version_data: None,
             source_code: None,
             parsed_definitions: Vec::new(),
             dags,
@@ -4254,6 +4279,8 @@ done
             fileloc: "/dags/fixture.py".to_string(),
             relative: "fixture.py".to_string(),
             bundle_name: "dags-folder".to_string(),
+            bundle_version: None,
+            version_data: None,
             source_code: Some("print('fixture')\n".to_string()),
             parsed_definitions: Vec::new(),
             dags: dags
@@ -4548,6 +4575,43 @@ done
                 .await
                 .expect("flags");
         assert_eq!(flagged, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn the_bundle_version_and_manifest_are_recorded_and_follow_the_bundle() {
+        type Versions = (
+            Option<String>,
+            Option<String>,
+            Option<sqlx::types::Json<Value>>,
+        );
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        seed_bundles(&pool).await;
+        let mut file = fixture_file(1);
+        let mut processor = parse_processor_with_pool(db_config(), pool.clone());
+        // The first write inserts the version; the second only moves its bundle metadata.
+        for (version, manifest) in [("abc", Some(json!({"key": 1}))), ("def", None)] {
+            file.bundle_version = Some(version.to_string());
+            file.version_data = manifest.clone();
+            processor.persist(&file).await.expect("write");
+            let rows: Vec<Versions> = sqlx::query_as(
+                "select d.bundle_version, v.bundle_version, v.version_data \
+                       from dag d join dag_version v on v.dag_id = d.dag_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("versions");
+            assert_eq!(
+                rows.len(),
+                1,
+                "no new Dag version: the document did not change"
+            );
+            let (dag, dag_version, data) = &rows[0];
+            assert_eq!(dag.as_deref(), Some(version));
+            assert_eq!(dag_version.as_deref(), Some(version));
+            assert_eq!(data.as_ref().map(|data| data.0.clone()), manifest);
+        }
     }
 
     #[tokio::test]
