@@ -3254,6 +3254,15 @@ impl DagProcessor {
                     if reply.get("ok").and_then(Value::as_bool) == Some(false) {
                         println!("airflow-dagproc: {mode}: {}", reply_error(&reply));
                     }
+                    // Its callbacks are claimed already, so this line is all that is left of them.
+                    let failures = reply.get("failures").and_then(Value::as_u64).unwrap_or(0);
+                    if failures > 0 {
+                        let worker = self.workers.worker.as_ref();
+                        let tail = worker.map(Worker::stderr_suffix).unwrap_or_default();
+                        println!(
+                            "airflow-dagproc: {mode}: {failures} child(ren) exited non-zero{tail}"
+                        );
+                    }
                 }
                 Err(err) => {
                     println!("airflow-dagproc: {err}");
@@ -3770,10 +3779,13 @@ done
         assert!(leftovers.is_empty());
         assert!(fatal.is_none());
         assert_eq!(replies.len(), 4);
-        assert_eq!(
-            replies.iter().filter(|(_, reply)| reply.is_err()).count(),
-            1
-        );
+        // The file that kills the worker is blamed, not a neighbour that was in flight with it.
+        let failed: Vec<usize> = replies
+            .iter()
+            .filter(|(_, reply)| reply.is_err())
+            .map(|(index, _)| *index)
+            .collect();
+        assert_eq!(failed, [1]);
         pool.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }
