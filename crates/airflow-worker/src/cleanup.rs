@@ -22,7 +22,9 @@ fn interval(configured: Option<&str>) -> Option<Duration> {
 }
 
 /// Does nothing without `RUST_WORKER_PYTHON`: a host harness worker has no checkouts of its own.
-pub fn start() {
+/// In `local` mode this stands in for the scheduler, which runs as "server" and so reads the
+/// bundle's connection from the database too; the Celery worker's cleanup does not.
+pub fn start(local: bool) {
     let Ok(python) = std::env::var("RUST_WORKER_PYTHON") else {
         return;
     };
@@ -35,7 +37,11 @@ pub fn start() {
             std::thread::sleep(interval);
             // Its own group: a Ctrl-C to the worker must not leave half a checkout behind.
             // Stdout is redirected because in local mode it is not ours to write to.
-            let status = Command::new(&python)
+            let mut command = Command::new(&python);
+            if local {
+                command.env("_AIRFLOW_PROCESS_CONTEXT", "server");
+            }
+            let status = command
                 .args(["-c", CLEANUP])
                 .stdin(Stdio::null())
                 .stdout(std::io::stderr())

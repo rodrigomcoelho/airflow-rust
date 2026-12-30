@@ -516,7 +516,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if airflow_worker::local::is_local(&args) {
         // The scheduler of a LocalExecutor cleans the checkouts its tasks left behind.
-        airflow_worker::cleanup::start();
+        airflow_worker::cleanup::start(true);
         std::process::exit(airflow_worker::local::run_local(&args));
     }
     if let Err(err) = airflow_executor::RedisTls::install() {
@@ -556,7 +556,7 @@ fn main() {
             }
         }
     }
-    airflow_worker::cleanup::start();
+    airflow_worker::cleanup::start(false);
     let queues = match queues_from_args(&std::env::args().skip(1).collect::<Vec<_>>()) {
         Ok(queues) => queues,
         Err(err) => {
