@@ -481,9 +481,15 @@ pub async fn apply_result(
     job_id: i32,
     result: &Outbound,
 ) -> Result<(), SchedulerError> {
+    // A task process that failed without storing a state (it died at startup with retries left)
+    // leaves the attempt running: the reference's executor event fails it at once, not after the
+    // heartbeat timeout.
+    let crashed =
+        result.outcome == Outcome::Ended && result.exit_code.is_some_and(|code| code != 0);
     match result.outcome {
-        Outcome::Ended | Outcome::Ignored => Ok(()),
-        Outcome::Failed => {
+        Outcome::Ended if !crashed => Ok(()),
+        Outcome::Ignored => Ok(()),
+        Outcome::Ended | Outcome::Failed => {
             let id: Option<String> = sqlx::query_scalar(
                 "select id::text from task_instance where external_executor_id = $1 and working_set",
             )
@@ -572,6 +578,16 @@ mod tests {
         executor.inner.lock().unwrap().ready.clear();
         assert!(executor.sync(&pool, 1).await.is_err());
         assert_eq!(executor.inner.lock().unwrap().lost.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_task_process_that_exits_with_an_error_is_checked_against_its_attempt() {
+        let pool = down_database();
+        let mut ended = result("a", Outcome::Ended);
+        ended.exit_code = Some(0);
+        assert!(apply_result(&pool, 1, &ended).await.is_ok());
+        ended.exit_code = Some(1);
+        assert!(apply_result(&pool, 1, &ended).await.is_err());
     }
 
     #[tokio::test]
