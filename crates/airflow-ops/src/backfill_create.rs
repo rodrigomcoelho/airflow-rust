@@ -1406,7 +1406,7 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                     .execute(&mut *tx)
                     .await
                     .map_err(internal)?;
-                let created: Result<i32, sqlx::Error> = async {
+                let created: Result<i32, airflow_dags::CreateTaskInstancesError> = async {
                     let run_pk = insert_run(
                         &mut tx,
                         RunInsert {
@@ -1444,16 +1444,7 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                         None,
                         &new_carrier,
                     )
-                    .await
-                    .map_err(|err| match err {
-                        airflow_dags::CreateTaskInstancesError::Database(err) => err,
-                        airflow_dags::CreateTaskInstancesError::ExecutorConfig(err) => {
-                            sqlx::Error::Protocol(err.to_string())
-                        }
-                        airflow_dags::CreateTaskInstancesError::Hook(message) => {
-                            sqlx::Error::Protocol(message)
-                        }
-                    })?;
+                    .await?;
                     Ok(run_pk)
                 }
                 .await;
@@ -1474,7 +1465,9 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                         .await
                         .map_err(internal)?;
                     }
-                    Err(err) if is_unique_violation(&err) => {
+                    Err(airflow_dags::CreateTaskInstancesError::Database(err))
+                        if is_unique_violation(&err) =>
+                    {
                         sqlx::query("ROLLBACK TO SAVEPOINT backfill_run")
                             .execute(&mut *tx)
                             .await
@@ -1494,7 +1487,7 @@ async fn create_inner(body: &CreateBody, user_name: &str) -> Result<String, Back
                         .await
                         .map_err(internal)?;
                     }
-                    Err(err) => return Err(internal(err)),
+                    Err(err) => return Err(create_task_instances_error(err)),
                 }
             }
         }

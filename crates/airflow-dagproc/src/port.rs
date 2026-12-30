@@ -12,13 +12,13 @@
 //! work directory must be the same path on both sides (`RUST_DAGPROC_WORKDIR`,
 //! `RUST_DAGPROC_CHILD_WORK`).
 //!
-//! Each `[dag_processor] parsing_processes` slot owns one long-lived warm Python worker
-//! (`dagproc_child.py --pool`): Airflow is imported once per slot, every request is a
-//! line-delimited JSON message, and user DAGs still `fork()` per file. Parse files share one
-//! queue per round: a free slot takes the next file and returns its payload over the pipe, so a
-//! slow file only occupies its own slot and the manager can write a file while the rest parse.
-//! `RUST_DAGPROC_POOL_RECYCLE` sets how many requests a slot serves before it is replaced
-//! (default 1000, 0 disables).
+//! One long-lived warm Python parent (`dagproc_child.py --pool`) imports Airflow once; every
+//! request is a line-delimited JSON message answered by its own `fork()`, so all children share
+//! the parent's modules. Up to `[dag_processor] parsing_processes` requests are in flight and
+//! replies carry the request `id`: a slow file only occupies its own place in that window and the
+//! manager can write a file while the rest parse.
+//! `RUST_DAGPROC_POOL_RECYCLE` sets how many requests per `parsing_processes` the parent serves
+//! before it is replaced (default 1000, 0 disables).
 //!
 //! Discovery and change detection are native: every pass walks the bundle trees in Rust with a
 //! cached marker sniff, and only files whose stat (mtime/ctime/size/inode), content hash in the
@@ -763,10 +763,18 @@ struct PythonListing {
     fetched_at: Instant,
 }
 
+fn reply_error(reply: &Value) -> &str {
+    reply
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown error")
+}
+
 pub(crate) struct Worker {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
-    stdout: BufReader<tokio::process::ChildStdout>,
+    /// Reply lines, read as they arrive so the child never blocks on a full pipe.
+    replies: tokio::sync::mpsc::UnboundedReceiver<std::io::Result<String>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     served: u64,
     /// The child leads its own process group, so a killed call also kills the git it started.
@@ -790,35 +798,12 @@ impl Worker {
     /// One reply line as the child sent it, `ok: false` included: `Err` means the child itself
     /// could not answer.
     pub(crate) async fn receive_reply(&mut self) -> Result<Value, String> {
-        let mut line = String::new();
-        match self.stdout.read_line(&mut line).await {
-            Ok(0) => Err(format!("worker exited{}", self.stderr_suffix())),
-            Ok(_) => serde_json::from_str(line.trim())
+        match self.replies.recv().await {
+            None => Err(format!("worker exited{}", self.stderr_suffix())),
+            Some(Ok(line)) => serde_json::from_str(line.trim())
                 .map_err(|err| format!("invalid worker reply ({err}): {}", line.trim())),
-            Err(err) => Err(format!("read failed: {err}{}", self.stderr_suffix())),
+            Some(Err(err)) => Err(format!("read failed: {err}{}", self.stderr_suffix())),
         }
-    }
-
-    pub(crate) async fn receive(&mut self) -> Result<Value, String> {
-        let reply = self.receive_reply().await?;
-        if reply.get("ok").and_then(Value::as_bool) == Some(false) {
-            let error = reply
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown error");
-            return Err(error.to_string());
-        }
-        if let Some(failures) = reply
-            .get("failures")
-            .and_then(Value::as_u64)
-            .filter(|failures| *failures > 0)
-        {
-            return Err(format!(
-                "{failures} child(ren) exited non-zero{}",
-                self.stderr_suffix()
-            ));
-        }
-        Ok(reply)
     }
 
     fn stderr_suffix(&self) -> String {
@@ -949,10 +934,20 @@ async fn spawn_worker_in(
                     line.trim()
                 )));
             }
+            let (sender, replies) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                let mut lines = stdout.lines();
+                while let Some(line) = lines.next_line().await.transpose() {
+                    let failed = line.is_err();
+                    if sender.send(line).is_err() || failed {
+                        break;
+                    }
+                }
+            });
             Ok(Worker {
                 child: process,
                 stdin,
-                stdout,
+                replies,
                 stderr_tail,
                 served: 0,
                 process_group,
@@ -967,26 +962,26 @@ async fn spawn_worker_in(
 }
 
 struct WarmPool {
+    /// Requests in flight at once: `[dag_processor] parsing_processes`.
     size: usize,
     child: Vec<String>,
     timeout: std::time::Duration,
     timeout_secs: f64,
     recycle_requests: u64,
     round: u64,
-    slots: Vec<Option<Worker>>,
+    worker: Option<Worker>,
 }
 
 impl WarmPool {
     fn new(config: &Config) -> Self {
-        let size = config.parsing_processes.max(1);
         WarmPool {
-            size,
+            size: config.parsing_processes.max(1),
             child: config.child.clone(),
             timeout: std::time::Duration::from_secs_f64(config.child_timeout.max(1.0)),
             timeout_secs: config.child_timeout,
             recycle_requests: config.pool_recycle_requests,
             round: 0,
-            slots: (0..size).map(|_| None).collect(),
+            worker: None,
         }
     }
 
@@ -999,46 +994,42 @@ impl WarmPool {
         self.round
     }
 
-    async fn ensure(&mut self, slot: usize) -> Result<(), Error> {
-        if self.slots[slot].is_none() {
-            let ready_timeout = self.timeout.max(Duration::from_secs(60));
-            self.slots[slot] = Some(spawn_worker(&self.child, ready_timeout).await?);
-            println!("airflow-dagproc: warm worker slot {slot} started");
-        }
-        Ok(())
+    /// The warm worker, started if there is none.
+    async fn ensure(&mut self) -> Result<&mut Worker, Error> {
+        let worker = match self.worker.take() {
+            Some(worker) => worker,
+            None => {
+                let ready_timeout = self.timeout.max(Duration::from_secs(60));
+                let worker = spawn_worker(&self.child, ready_timeout).await?;
+                println!("airflow-dagproc: warm worker started");
+                worker
+            }
+        };
+        Ok(self.worker.insert(worker))
     }
 
-    async fn reset(&mut self, slot: usize) {
-        if let Some(worker) = self.slots[slot].take() {
+    async fn reset(&mut self) {
+        if let Some(worker) = self.worker.take() {
             kill_worker(worker).await;
         }
     }
 
-    async fn recycle(&mut self, slot: usize) {
-        if let Some(worker) = self.slots[slot].take() {
+    async fn after_requests(&mut self, served: u64) {
+        let Some(worker) = self.worker.as_mut() else {
+            return;
+        };
+        worker.served += served;
+        // The limit is per request in flight: one parent does the work of `size` of them.
+        if self.recycle_requests > 0
+            && worker.served >= self.recycle_requests * self.size as u64
+            && let Some(worker) = self.worker.take()
+        {
             stop_worker(worker).await;
-        }
-    }
-
-    async fn after_request(&mut self, slot: usize) {
-        if let Some(worker) = self.slots[slot].as_mut() {
-            worker.served += 1;
-        }
-        self.maybe_recycle(slot).await;
-    }
-
-    async fn maybe_recycle(&mut self, slot: usize) {
-        let due = self.slots[slot].as_ref().is_some_and(|worker| {
-            self.recycle_requests > 0 && worker.served >= self.recycle_requests
-        });
-        if due {
-            self.recycle(slot).await;
         }
     }
 
     async fn receive_until(
         &mut self,
-        slot: usize,
         label: &str,
         started: std::time::Instant,
         timeout: std::time::Duration,
@@ -1053,189 +1044,95 @@ impl WarmPool {
         if remaining.is_zero() {
             return Err(timeout_error());
         }
-        let reply = {
-            let worker = self.slots[slot]
-                .as_mut()
-                .ok_or_else(|| Error::Child(format!("{label}: warm worker missing")))?;
-            tokio::time::timeout(remaining, worker.receive()).await
-        };
-        match reply {
+        let worker = self
+            .worker
+            .as_mut()
+            .ok_or_else(|| Error::Child(format!("{label}: warm worker missing")))?;
+        match tokio::time::timeout(remaining, worker.receive_reply()).await {
             Err(_) => Err(timeout_error()),
             Ok(Err(message)) => Err(Error::Child(format!("{label}: {message}"))),
             Ok(Ok(reply)) => Ok(reply),
         }
     }
 
-    async fn call(&mut self, slot: usize, label: &str, mut request: Value) -> Result<Value, Error> {
+    async fn call(&mut self, label: &str, mut request: Value) -> Result<Value, Error> {
         if let Some(fields) = request.as_object_mut() {
             fields
                 .entry("timeout")
                 .or_insert_with(|| json!(self.timeout_secs));
         }
-        self.ensure(slot).await?;
+        let worker = self.ensure().await?;
         let started = std::time::Instant::now();
-        let sent = {
-            let worker = self.slots[slot].as_mut().expect("ensured worker");
-            worker.send(&request).await
-        };
-        if let Err(message) = sent {
-            self.reset(slot).await;
+        if let Err(message) = worker.send(&request).await {
+            self.reset().await;
             return Err(Error::Child(format!("{label}: {message}")));
         }
-        match self.receive_until(slot, label, started, self.timeout).await {
+        match self
+            .receive_until(label, started, self.timeout)
+            .await
+            .and_then(|reply| match reply.get("ok").and_then(Value::as_bool) {
+                Some(false) => Err(Error::Child(format!("{label}: {}", reply_error(&reply)))),
+                _ => Ok(reply),
+            }) {
             Ok(reply) => {
-                self.after_request(slot).await;
+                self.after_requests(1).await;
                 Ok(reply)
             }
             Err(err) => {
-                self.reset(slot).await;
+                self.reset().await;
                 Err(err)
             }
         }
     }
 
     async fn shutdown(&mut self) {
-        for slot in 0..self.slots.len() {
-            if let Some(worker) = self.slots[slot].take() {
-                stop_worker(worker).await;
-            }
+        if let Some(worker) = self.worker.take() {
+            stop_worker(worker).await;
         }
     }
 
-    /// Hand every warm worker to a task that pulls files from one shared queue. Each slot takes
-    /// the next file when it is free, so a slow file never idles the other slots, and a reply is
-    /// read as soon as its file is parsed instead of after the whole batch.
+    /// Lend the warm worker to a round that keeps `size` files of one shared queue in flight,
+    /// so a slow file never idles the others and a reply is written as soon as it is parsed.
     async fn start_round(
         &mut self,
         label: &str,
         jobs: Vec<(usize, Value)>,
         guard: Duration,
     ) -> Result<ParseRound, Error> {
-        let (reply_tx, reply_rx) = tokio::sync::mpsc::channel(self.size.max(1));
-        let mut requests = Vec::with_capacity(self.size);
-        let mut returns = Vec::with_capacity(self.size);
-        for slot in 0..self.size {
-            self.ensure(slot).await?;
-            let worker = self.slots[slot].take().expect("ensured worker");
-            let (request_tx, return_rx) =
-                spawn_slot(slot, worker, reply_tx.clone(), guard, label.to_string());
-            requests.push(Some(request_tx));
-            returns.push(Some(return_rx));
-        }
+        self.ensure().await?;
         let mut round = ParseRound {
             child: self.child.clone(),
             label: label.to_string(),
             guard,
-            reply_tx,
-            requests,
-            returns,
-            replies: reply_rx,
+            size: self.size,
+            worker: self.worker.take(),
             pending: jobs.into(),
-            inflight: 0,
+            inflight: HashMap::new(),
             retried: HashSet::new(),
             fatal: None,
-            in_flight_files: HashSet::new(),
-            slot_file: vec![None; self.size],
+            sent: 0,
         };
-        round.prime().await;
+        round.dispatch().await;
         Ok(round)
     }
 }
 
-type SlotRequest = tokio::sync::mpsc::Sender<(usize, Value)>;
-type SlotReturn = tokio::sync::oneshot::Receiver<(Worker, u64)>;
-
-/// Keep one warm worker busy: take a file, parse it, return the reply. On a worker-level
-/// failure the request is handed back so the manager can retry it on a fresh worker.
-fn spawn_slot(
-    slot: usize,
-    worker: Worker,
-    replies: tokio::sync::mpsc::Sender<SlotReply>,
-    guard: Duration,
-    label: String,
-) -> (SlotRequest, SlotReturn) {
-    let (request_tx, mut request_rx) = tokio::sync::mpsc::channel::<(usize, Value)>(1);
-    let (return_tx, return_rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        let mut worker = worker;
-        let mut served = 0u64;
-        while let Some((index, request)) = request_rx.recv().await {
-            let outcome = tokio::time::timeout(guard, async {
-                worker.send(&request).await?;
-                worker.receive().await
-            })
-            .await;
-            served += 1;
-            let (sent, failed) = match outcome {
-                Ok(Ok(value)) => (
-                    replies.send(SlotReply::Done { slot, index, value }).await,
-                    false,
-                ),
-                Ok(Err(message)) => (
-                    replies
-                        .send(SlotReply::Failed {
-                            slot,
-                            index,
-                            request,
-                            message,
-                        })
-                        .await,
-                    true,
-                ),
-                Err(_) => (
-                    replies
-                        .send(SlotReply::Failed {
-                            slot,
-                            index,
-                            request,
-                            message: format!("{label} killed after {:.0}s", guard.as_secs_f64()),
-                        })
-                        .await,
-                    true,
-                ),
-            };
-            if sent.is_err() || failed {
-                break;
-            }
-        }
-        let _ = return_tx.send((worker, served));
-    });
-    (request_tx, return_rx)
-}
-
-/// One reply from a slot task.
-enum SlotReply {
-    Done {
-        slot: usize,
-        index: usize,
-        value: Value,
-    },
-    Failed {
-        slot: usize,
-        index: usize,
-        request: Value,
-        message: String,
-    },
-}
-
-/// One parse round in flight. The task of each slot owns its warm worker for the duration; the
-/// manager reads replies, writes them, and keeps the shared queue fed.
+/// One parse round in flight: it owns the warm worker, and the manager reads replies, writes
+/// them, and keeps the shared queue fed.
 struct ParseRound {
     child: Vec<String>,
     label: String,
     guard: Duration,
-    reply_tx: tokio::sync::mpsc::Sender<SlotReply>,
-    requests: Vec<Option<SlotRequest>>,
-    returns: Vec<Option<SlotReturn>>,
-    replies: tokio::sync::mpsc::Receiver<SlotReply>,
+    size: usize,
+    worker: Option<Worker>,
     pending: VecDeque<(usize, Value)>,
-    inflight: usize,
+    /// Sent and not yet answered, by manifest index (the request `id`).
+    inflight: HashMap<usize, (Value, Instant)>,
     /// Files already retried once after a worker failure.
     retried: HashSet<usize>,
     /// A worker could not be started: stop handing out files and report the error.
     fatal: Option<Error>,
-    in_flight_files: HashSet<String>,
-    slot_file: Vec<Option<String>>,
+    sent: u64,
 }
 
 fn job_file(request: &Value) -> String {
@@ -1247,39 +1144,31 @@ fn job_file(request: &Value) -> String {
 }
 
 impl ParseRound {
-    /// Give every slot its first file.
-    async fn prime(&mut self) {
-        for slot in 0..self.requests.len() {
-            self.dispatch(slot).await;
-        }
-    }
-
-    /// Hand the next queued file to a free slot.
-    async fn dispatch(&mut self, slot: usize) {
-        if self.fatal.is_some() {
-            return;
-        }
-        let Some(job) = self.pending.pop_front() else {
-            return;
-        };
-        let file = job_file(&job.1);
-        let sent = match &self.requests[slot] {
-            Some(sender) => match sender.send(job).await {
-                Ok(()) => true,
-                Err(err) => {
-                    self.pending.push_front(err.0);
-                    false
-                }
-            },
-            None => {
-                self.pending.push_front(job);
-                false
+    /// Send queued files until the window is full.
+    async fn dispatch(&mut self) {
+        while self.fatal.is_none() && self.inflight.len() < self.size {
+            let Some(worker) = self.worker.as_mut() else {
+                return;
+            };
+            let Some((index, _)) = self.pending.front() else {
+                return;
+            };
+            // A file that was in flight when the worker failed runs alone, so a second failure
+            // is its own and no other file is blamed for it.
+            if !self.inflight.is_empty()
+                && (self.retried.contains(index)
+                    || self.inflight.keys().any(|i| self.retried.contains(i)))
+            {
+                return;
             }
-        };
-        if sent {
-            self.inflight += 1;
-            self.in_flight_files.insert(file.clone());
-            self.slot_file[slot] = Some(file);
+            let Some((index, mut request)) = self.pending.pop_front() else {
+                return;
+            };
+            request["id"] = json!(index);
+            // A failed write means the worker is gone: `next` sees it and retries the file.
+            let _ = worker.send(&request).await;
+            self.sent += 1;
+            self.inflight.insert(index, (request, Instant::now()));
         }
     }
 
@@ -1291,7 +1180,9 @@ impl ParseRound {
     /// Whether the file is being parsed right now.
     #[cfg(test)]
     fn in_flight(&self, file: &str) -> bool {
-        self.in_flight_files.contains(file)
+        self.inflight
+            .values()
+            .any(|(request, _)| job_file(request) == file)
     }
 
     /// Move a queued file to the front; false when it is not queued.
@@ -1309,97 +1200,87 @@ impl ParseRound {
         true
     }
 
-    /// The next parsed file: its manifest index and the worker reply. The slot is left free for
+    /// The next parsed file: its manifest index and the worker reply. Its place is left free for
     /// the caller, which may put a priority file in front before dispatching the next one.
-    async fn next(&mut self) -> Option<(usize, usize, Result<Value, String>)> {
+    async fn next(&mut self) -> Option<(usize, Result<Value, String>)> {
         loop {
-            if self.inflight == 0 {
-                return None;
-            }
-            let message = self.replies.recv().await?;
-            match message {
-                SlotReply::Done { slot, index, value } => {
-                    self.inflight -= 1;
-                    self.finished(slot);
-                    return Some((slot, index, Ok(value)));
-                }
-                SlotReply::Failed {
-                    slot,
-                    index,
-                    request,
-                    message,
-                } => {
-                    self.inflight -= 1;
-                    self.finished(slot);
-                    self.restart(slot).await;
-                    if self.retried.insert(index) {
-                        // The failure of our worker is not the failure of the user's file:
-                        // retry it once on the fresh worker.
-                        self.pending.push_front((index, request));
-                        self.dispatch(slot).await;
-                    } else {
-                        return Some((slot, index, Err(message)));
+            let oldest = self.inflight.values().map(|(_, sent)| *sent).min()?;
+            let worker = self.worker.as_mut()?;
+            let remaining = self.guard.saturating_sub(oldest.elapsed());
+            let reply = match tokio::time::timeout(remaining, worker.receive_reply()).await {
+                Ok(reply) => reply,
+                Err(_) => Err(format!(
+                    "{} killed after {:.0}s",
+                    self.label,
+                    self.guard.as_secs_f64()
+                )),
+            };
+            let failure = match reply {
+                Ok(value) => {
+                    let index = value
+                        .get("id")
+                        .and_then(Value::as_u64)
+                        .map(|id| id as usize);
+                    match index.and_then(|index| Some((index, self.inflight.remove(&index)?))) {
+                        Some((index, (request, _))) => {
+                            if value.get("ok").and_then(Value::as_bool) != Some(false) {
+                                return Some((index, Ok(value)));
+                            }
+                            // This request failed, the worker did not.
+                            if self.retried.insert(index) {
+                                self.pending.push_front((index, request));
+                                self.dispatch().await;
+                                continue;
+                            }
+                            return Some((index, Err(reply_error(&value).to_string())));
+                        }
+                        None => format!("worker reply for no request: {value}"),
                     }
                 }
+                Err(message) => message,
+            };
+            // The failure of our worker is not the failure of the user's files: each one that
+            // was in flight is retried once on a fresh worker.
+            println!("airflow-dagproc: warm worker failed: {failure}");
+            self.restart().await;
+            let mut lost = None;
+            let indexes: Vec<usize> = self.inflight.keys().copied().collect();
+            for index in indexes {
+                if self.retried.contains(&index) && lost.is_none() {
+                    self.inflight.remove(&index);
+                    lost = Some(index);
+                } else if let Some((request, _)) = self.inflight.remove(&index) {
+                    self.retried.insert(index);
+                    self.pending.push_front((index, request));
+                }
+            }
+            self.dispatch().await;
+            if let Some(index) = lost {
+                return Some((index, Err(failure)));
             }
         }
     }
 
-    fn finished(&mut self, slot: usize) {
-        if let Some(file) = self.slot_file[slot].take() {
-            self.in_flight_files.remove(&file);
-        }
-    }
-
-    /// Replace the worker of a slot whose request failed.
-    async fn restart(&mut self, slot: usize) {
-        if let Some(returned) = self.returns[slot].take()
-            && let Ok((worker, _)) = returned.await
-        {
+    /// Replace a worker that failed.
+    async fn restart(&mut self) {
+        if let Some(worker) = self.worker.take() {
             kill_worker(worker).await;
         }
         let ready_timeout = self.guard.max(Duration::from_secs(60));
         match spawn_worker(&self.child, ready_timeout).await {
-            Ok(worker) => {
-                let (request_tx, return_rx) = spawn_slot(
-                    slot,
-                    worker,
-                    self.reply_tx.clone(),
-                    self.guard,
-                    self.label.clone(),
-                );
-                self.requests[slot] = Some(request_tx);
-                self.returns[slot] = Some(return_rx);
-            }
+            Ok(worker) => self.worker = Some(worker),
             Err(err) => {
                 println!("airflow-dagproc: cannot start a new warm worker: {err}");
-                self.requests[slot] = None;
                 self.fatal = Some(err);
             }
         }
     }
 
-    /// Collect the workers back into the pool and return the files no slot could take plus a
-    /// fatal worker-start error, if any.
-    async fn finish(mut self, pool: &mut WarmPool) -> (Vec<(usize, Value)>, Option<Error>) {
-        for sender in &mut self.requests {
-            sender.take();
-        }
-        for (slot, returned) in self.returns.iter_mut().enumerate() {
-            let Some(returned) = returned.take() else {
-                continue;
-            };
-            match returned.await {
-                Ok((worker, served)) => {
-                    pool.slots[slot] = Some(worker);
-                    if let Some(worker) = pool.slots[slot].as_mut() {
-                        worker.served += served;
-                    }
-                    pool.maybe_recycle(slot).await;
-                }
-                Err(_) => pool.slots[slot] = None,
-            }
-        }
+    /// Give the worker back to the pool and return the files it did not take plus a fatal
+    /// worker-start error, if any.
+    async fn finish(self, pool: &mut WarmPool) -> (Vec<(usize, Value)>, Option<Error>) {
+        pool.worker = self.worker;
+        pool.after_requests(self.sent).await;
         (self.pending.into_iter().collect(), self.fatal)
     }
 }
@@ -1552,7 +1433,6 @@ async fn stop_worker(mut worker: Worker) {
 }
 
 struct ShardPlan {
-    slot: usize,
     offset: usize,
     host_out: PathBuf,
     guard: std::time::Duration,
@@ -1698,6 +1578,8 @@ pub struct DagProcessor {
     python_listings: HashMap<String, PythonListing>,
     listing_failures: HashMap<String, (String, Instant)>,
     live_files: HashMap<String, Vec<String>>,
+    /// Bundle walks kept while a load is parsed in slices: when taken and what was listed.
+    walks: HashMap<String, (Instant, Vec<DiscoveredFile>)>,
     scan_errors: HashMap<String, ScanFailure>,
     specs_failure: Option<ScanFailure>,
     specs: Option<Vec<BundleSpec>>,
@@ -1797,6 +1679,7 @@ impl DagProcessor {
             python_listings: HashMap::new(),
             listing_failures: HashMap::new(),
             live_files: HashMap::new(),
+            walks: HashMap::new(),
             scan_errors: HashMap::new(),
             specs_failure: None,
             specs: None,
@@ -1996,6 +1879,13 @@ impl DagProcessor {
         }
 
         let mut scanned: HashMap<String, Result<Vec<DiscoveredFile>, String>> = HashMap::new();
+        // Like 3.4.1, which does not list the bundle again for every file it takes from its
+        // queue; `min_file_process_interval` also bounds how late a changed file is seen.
+        let reuse = self
+            .config
+            .refresh_interval
+            .min(self.config.min_file_process_interval)
+            .max(POLL_INTERVAL);
         for spec in &specs {
             if self.bundles.in_flight(&spec.name) {
                 // The working copy is being rewritten: keep the previous list (known files
@@ -2003,7 +1893,18 @@ impl DagProcessor {
                 continue;
             }
             let outcome = match self.bundles.path_for(spec) {
-                Some(bundle_path) => self.scan_bundle(spec, &bundle_path).await,
+                Some(bundle_path) => match self.walks.get(&spec.name) {
+                    Some((at, files)) if at.elapsed().as_secs_f64() < reuse => Ok(files.clone()),
+                    _ => {
+                        let walked = Instant::now();
+                        let outcome = self.scan_bundle(spec, &bundle_path).await;
+                        if let Ok(files) = &outcome {
+                            self.walks
+                                .insert(spec.name.clone(), (walked, files.clone()));
+                        }
+                        outcome
+                    }
+                },
                 // A non-local bundle whose first fetch has not succeeded: keep the previous
                 // live list and parsed state, never stale its Dags.
                 None => Err(format!("bundle {} has no working copy yet", spec.name)),
@@ -2045,6 +1946,7 @@ impl DagProcessor {
                 .get(&spec.name)
                 .is_none_or(|previous| previous != &names);
             if inventory_changed {
+                store::clear_orphaned_import_errors(self.pool, &spec.name, &names).await?;
                 for dag_id in store::mark_stale(self.pool, &spec.name, &names).await? {
                     println!("airflow-dagproc: {dag_id} is stale");
                     actions += 1;
@@ -2117,6 +2019,31 @@ impl DagProcessor {
         } else {
             (Vec::new(), false)
         };
+        // A kept walk may be behind the disk: give the files about to be parsed their current
+        // stamp, and walk again when one is gone.
+        let mut batch = batch;
+        batch.retain(|(bundle, bundle_path, relative)| {
+            let Some((_, files)) = self.walks.get_mut(bundle) else {
+                return true;
+            };
+            let path = self.config.local_root(bundle_path).join(relative);
+            match std::fs::metadata(path) {
+                Ok(metadata) => {
+                    if let Some(file) = files.iter_mut().find(|file| &file.relative == relative) {
+                        file.stamp = FileStamp::from_metadata(&metadata);
+                    }
+                    true
+                }
+                Err(_) => {
+                    self.walks.remove(bundle);
+                    false
+                }
+            }
+        });
+        // The load is done: the next pass walks again.
+        if !pending {
+            self.walks.clear();
+        }
         if !batch.is_empty() {
             println!("airflow-dagproc: parsing {} file(s)", batch.len());
             let started = std::time::Instant::now();
@@ -2248,7 +2175,7 @@ impl DagProcessor {
                     }),
                 )
             };
-            let listed = self.workers.call(0, mode, request).await;
+            let listed = self.workers.call(mode, request).await;
             let units = listed.and_then(|reply| {
                 let value = reply.get("result").cloned().unwrap_or(Value::Null);
                 serde_json::from_value::<Vec<ListedUnit>>(value)
@@ -2285,6 +2212,7 @@ impl DagProcessor {
     /// parsed state stays, so only the files whose stat or hash really changed are parsed again
     /// instead of the whole bundle.
     fn invalidate_bundle(&mut self, name: &str) {
+        self.walks.remove(name);
         self.inventories.remove(name);
         self.inventory_roots.remove(name);
         self.python_listings.remove(name);
@@ -2512,7 +2440,7 @@ impl DagProcessor {
         // unmarked again, so the next round re-parses them instead of keeping an old next run.
         let mut settled: Vec<(String, String)> = Vec::new();
         let mut round = self.workers.start_round(mode, jobs, guard).await?;
-        while let Some((slot, index, reply)) = round.next().await {
+        while let Some((index, reply)) = round.next().await {
             let (bundle_name, bundle_path, relative) = entries[index].clone();
             let mut result = match reply {
                 Ok(value) => match child_file(value) {
@@ -2549,7 +2477,7 @@ impl DagProcessor {
                 )
                 .await;
             }
-            round.dispatch(slot).await;
+            round.dispatch().await;
         }
         let (leftovers, mut fatal) = round.finish(&mut self.workers).await;
         for (index, _) in leftovers {
@@ -2572,7 +2500,7 @@ impl DagProcessor {
                 .collect();
             let mut round = self.workers.start_round("fallback", jobs, guard).await?;
             let mut completed: HashSet<usize> = HashSet::new();
-            while let Some((slot, index, reply)) = round.next().await {
+            while let Some((index, reply)) = round.next().await {
                 if let Some(position) = fallback.iter().position(|(file, _, _)| *file == index) {
                     let (_, failed_ids, reason) = fallback[position].clone();
                     println!(
@@ -2600,7 +2528,7 @@ impl DagProcessor {
                         }
                     }
                 }
-                round.dispatch(slot).await;
+                round.dispatch().await;
             }
             let (leftovers, fallback_fatal) = round.finish(&mut self.workers).await;
             fatal = fallback_fatal;
@@ -2858,7 +2786,7 @@ impl DagProcessor {
     async fn bundles(&mut self) -> Result<Vec<airflow_bundle::BundleSpec>, Error> {
         let reply = self
             .workers
-            .call(0, "bundles", json!({"mode": "bundles"}))
+            .call("bundles", json!({"mode": "bundles"}))
             .await?;
         let result = reply.get("result").cloned().unwrap_or(Value::Null);
         let text = serde_json::to_string(&result).map_err(|err| Error::Json(err.to_string()))?;
@@ -2868,7 +2796,7 @@ impl DagProcessor {
     async fn discover(&mut self, root: &str) -> Result<Vec<String>, Error> {
         let reply = self
             .workers
-            .call(0, "discover", json!({"mode": "discover", "root": root}))
+            .call("discover", json!({"mode": "discover", "root": root}))
             .await?;
         serde_json::from_value(reply.get("result").cloned().unwrap_or(Value::Null))
             .map_err(|err| Error::Json(err.to_string()))
@@ -3310,12 +3238,12 @@ impl DagProcessor {
             // Per-file timeout runs in the worker; this is only the batch safety net.
             let guard_secs = self.config.child_timeout.max(1.0) * (end - offset) as f64 + 30.0;
             plans.push(ShardPlan {
-                slot,
                 offset,
                 host_out,
                 guard: std::time::Duration::from_secs_f64(guard_secs),
                 request: json!({
                     "mode": mode,
+                    "id": slot,
                     "manifest": child_manifest,
                     "out_dir": child_out,
                     "timeout": self.config.child_timeout,
@@ -3324,37 +3252,51 @@ impl DagProcessor {
             });
             offset = end;
         }
-        for plan in &plans {
-            self.workers.ensure(plan.slot).await?;
-        }
+        let worker = self.workers.ensure().await?;
         let started = std::time::Instant::now();
         // A child that user code killed or hung fails its own files only: the callbacks are
         // already claimed, so the round goes on and keeps what the other children wrote.
-        let mut sent = Vec::with_capacity(plans.len());
         for plan in &plans {
-            let worker = self.workers.slots[plan.slot]
-                .as_mut()
-                .expect("worker ensured");
-            match worker.send(&plan.request).await {
-                Ok(()) => sent.push(plan),
-                Err(message) => {
-                    println!("airflow-dagproc: {mode}: {message}");
-                    self.workers.reset(plan.slot).await;
+            if let Err(message) = worker.send(&plan.request).await {
+                println!("airflow-dagproc: {mode}: {message}");
+            }
+        }
+        // The shards run side by side. The worker ends a shard past its own guard, so this one
+        // only fires when the worker itself is stuck.
+        let guard = plans
+            .iter()
+            .map(|plan| plan.guard)
+            .max()
+            .unwrap_or_default()
+            + Duration::from_secs(5);
+        let mut answered = 0;
+        while answered < plans.len() {
+            match self.workers.receive_until(mode, started, guard).await {
+                Ok(reply) => {
+                    answered += 1;
+                    if reply.get("ok").and_then(Value::as_bool) == Some(false) {
+                        println!("airflow-dagproc: {mode}: {}", reply_error(&reply));
+                    }
+                    // Its callbacks are claimed already, so this line is all that is left of them.
+                    let failures = reply.get("failures").and_then(Value::as_u64).unwrap_or(0);
+                    if failures > 0 {
+                        let worker = self.workers.worker.as_ref();
+                        let tail = worker.map(Worker::stderr_suffix).unwrap_or_default();
+                        println!(
+                            "airflow-dagproc: {mode}: {failures} child(ren) exited non-zero{tail}"
+                        );
+                    }
+                }
+                Err(err) => {
+                    println!("airflow-dagproc: {err}");
+                    // A dead or stuck worker is replaced; the outputs already written are kept.
+                    self.workers.reset().await;
+                    break;
                 }
             }
         }
-        for plan in sent {
-            match self
-                .workers
-                .receive_until(plan.slot, mode, started, plan.guard)
-                .await
-            {
-                Ok(_) => self.workers.after_request(plan.slot).await,
-                Err(err) => {
-                    println!("airflow-dagproc: {err}");
-                    self.workers.reset(plan.slot).await;
-                }
-            }
+        if answered > 0 {
+            self.workers.after_requests(answered as u64).await;
         }
         let mut outputs: Vec<(usize, PathBuf)> = Vec::new();
         for plan in &plans {
@@ -3555,7 +3497,7 @@ done
             .unwrap_or(0)
     }
 
-    /// One reply per request: the file path echoed back. `slow` sleeps, `crash*` exits the worker
+    /// One reply per request: the file path echoed back. `slow` sleeps, `crash` exits the worker
     /// once (the retry succeeds), `always-crash` exits on every try.
     const STREAM_WORKER: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
@@ -3564,16 +3506,20 @@ while IFS= read -r line; do
   case "$line" in
     *'"mode":"shutdown"'*) exit 0 ;;
   esac
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   file=$(printf '%s\n' "$line" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')
   relative=${file##*/}
-  case "$relative" in
-    slow.py) sleep 0.5 ;;
-    always-crash.py) exit 7 ;;
-    crash.py|crash2.py)
-      marker="$dir/crashed.$relative"
-      if [ ! -e "$marker" ]; then : > "$marker"; exit 7; fi ;;
-  esac
-  printf '{"ok":true,"result":{"fileloc":"%s","relative":"%s","bundle_name":"b"}}\n' "$file" "$relative"
+  # One subshell per request, like the fork children: `kill $$` is the parent dying.
+  (
+    case "$relative" in
+      slow.py) sleep 0.5 ;;
+      always-crash.py) kill -9 $$; exit ;;
+      crash.py)
+        marker="$dir/crashed.$relative"
+        if [ ! -e "$marker" ]; then : > "$marker"; kill -9 $$; exit; fi ;;
+    esac
+    printf '{"id":%s,"ok":true,"result":{"fileloc":"%s","relative":"%s","bundle_name":"b"}}\n' "$id" "$file" "$relative"
+  ) &
 done
 "#;
 
@@ -3679,6 +3625,7 @@ done
             python_listings: HashMap::new(),
             listing_failures: HashMap::new(),
             live_files: HashMap::new(),
+            walks: HashMap::new(),
             scan_errors: HashMap::new(),
             specs_failure: None,
             specs: None,
@@ -3773,8 +3720,8 @@ done
             .await
             .expect("round");
         let mut replies = Vec::new();
-        while let Some((slot, index, reply)) = round.next().await {
-            round.dispatch(slot).await;
+        while let Some((index, reply)) = round.next().await {
+            round.dispatch().await;
             replies.push((index, reply));
         }
         let (leftovers, fatal) = round.finish(&mut pool).await;
@@ -3792,18 +3739,11 @@ done
     }
 
     #[tokio::test]
-    async fn both_slots_crash_and_the_rest_is_still_parsed() {
+    async fn a_crashed_worker_is_replaced_and_the_rest_is_still_parsed() {
         let root = scratch("parse-crash");
         let config = stream_config(&root, 2);
         let mut pool = WarmPool::new(&config);
-        let names = [
-            "fast.py",
-            "crash.py",
-            "crash2.py",
-            "fast.py",
-            "fast.py",
-            "fast.py",
-        ];
+        let names = ["fast.py", "crash.py", "fast.py", "fast.py", "fast.py"];
         let jobs: Vec<(usize, Value)> = names
             .iter()
             .enumerate()
@@ -3814,20 +3754,20 @@ done
             .await
             .expect("round");
         let mut replies = Vec::new();
-        while let Some((slot, index, reply)) = round.next().await {
-            round.dispatch(slot).await;
+        while let Some((index, reply)) = round.next().await {
+            round.dispatch().await;
             replies.push((index, reply));
         }
         let (leftovers, fatal) = round.finish(&mut pool).await;
         assert!(leftovers.is_empty());
         assert!(fatal.is_none());
-        assert_eq!(replies.len(), 6);
-        // Both workers died once and the retried files were parsed by their replacements.
+        assert_eq!(replies.len(), 5);
+        // The worker died once and the files then in flight were parsed by its replacement.
         assert!(
             replies.iter().all(|(_, reply)| reply.is_ok()),
             "{replies:?}"
         );
-        assert_eq!(pool.slots.iter().filter(|slot| slot.is_some()).count(), 2);
+        assert!(pool.worker.is_some());
         pool.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3854,18 +3794,21 @@ done
             .await
             .expect("round");
         let mut replies = Vec::new();
-        while let Some((slot, index, reply)) = round.next().await {
-            round.dispatch(slot).await;
+        while let Some((index, reply)) = round.next().await {
+            round.dispatch().await;
             replies.push((index, reply));
         }
         let (leftovers, fatal) = round.finish(&mut pool).await;
         assert!(leftovers.is_empty());
         assert!(fatal.is_none());
         assert_eq!(replies.len(), 4);
-        assert_eq!(
-            replies.iter().filter(|(_, reply)| reply.is_err()).count(),
-            1
-        );
+        // The file that kills the worker is blamed, not a neighbour that was in flight with it.
+        let failed: Vec<usize> = replies
+            .iter()
+            .filter(|(_, reply)| reply.is_err())
+            .map(|(index, _)| *index)
+            .collect();
+        assert_eq!(failed, [1]);
         pool.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3897,9 +3840,10 @@ done
         );
         let mut pool = WarmPool::new(&config);
         let err = pool
-            .ensure(0)
+            .ensure()
             .await
-            .expect_err("a worker that exits at once cannot start");
+            .err()
+            .expect("a worker that exits at once cannot start");
         assert!(err.to_string().contains("before it was ready"), "{err}");
         let err = pool
             .start_round(
@@ -3939,8 +3883,8 @@ done
         // because it may have changed after it was read.
         assert!(!round.promote("/b/a.py"));
         assert!(round.in_flight("/b/a.py"));
-        while let Some((slot, _, _)) = round.next().await {
-            round.dispatch(slot).await;
+        while round.next().await.is_some() {
+            round.dispatch().await;
         }
         round.finish(&mut pool).await;
         pool.shutdown().await;
@@ -4223,11 +4167,11 @@ done
         let config = pool_config(&root, 5.0);
         let mut pool = WarmPool::new(&config);
         let first = pool
-            .call(0, "ping", json!({"mode": "ping"}))
+            .call("ping", json!({"mode": "ping"}))
             .await
             .expect("first request");
         let second = pool
-            .call(0, "ping", json!({"mode": "ping"}))
+            .call("ping", json!({"mode": "ping"}))
             .await
             .expect("second request");
         assert_eq!(first["pid"], second["pid"]);
@@ -4243,24 +4187,24 @@ done
         let root = scratch("pool-restart");
         let config = pool_config(&root, 0.2);
         let mut pool = WarmPool::new(&config);
-        let crashed = pool.call(0, "crash", json!({"mode": "crash"})).await;
+        let crashed = pool.call("crash", json!({"mode": "crash"})).await;
         assert!(matches!(crashed, Err(Error::Child(_))), "{crashed:?}");
         let ok = pool
-            .call(0, "ping", json!({"mode": "ping"}))
+            .call("ping", json!({"mode": "ping"}))
             .await
             .expect("restarted after crash");
         assert!(ok["pid"].is_number());
         assert_eq!(spawns(&root), 2);
 
         let started = std::time::Instant::now();
-        let timed_out = pool.call(0, "hang", json!({"mode": "hang"})).await;
+        let timed_out = pool.call("hang", json!({"mode": "hang"})).await;
         assert!(
             matches!(&timed_out, Err(Error::Child(message)) if message.contains("killed after")),
             "{timed_out:?}"
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
         let ok = pool
-            .call(0, "ping", json!({"mode": "ping"}))
+            .call("ping", json!({"mode": "ping"}))
             .await
             .expect("restarted after timeout");
         assert!(ok["pid"].is_number());
@@ -4276,17 +4220,17 @@ done
         config.pool_recycle_requests = 2;
         let mut pool = WarmPool::new(&config);
         let first = pool
-            .call(0, "ping", json!({"mode": "ping"}))
+            .call("ping", json!({"mode": "ping"}))
             .await
             .expect("first request");
         let second = pool
-            .call(0, "ping", json!({"mode": "ping"}))
+            .call("ping", json!({"mode": "ping"}))
             .await
             .expect("second request");
         assert_eq!(first["pid"], second["pid"]);
         assert_eq!(spawns(&root), 1);
         let third = pool
-            .call(0, "ping", json!({"mode": "ping"}))
+            .call("ping", json!({"mode": "ping"}))
             .await
             .expect("third request");
         assert_ne!(second["pid"], third["pid"]);
@@ -4536,6 +4480,20 @@ done
             .expect("healthy write");
         assert_eq!(counts.savepoints, 0, "a healthy file adds no savepoint");
         assert_eq!(counts.dag_writes, 3, "every Dag is written exactly once");
+        // The same file again is no duplicate; the same Dag ids from another file all are, in order.
+        let again = store::duplicate_warnings(&pool, &file.bundle_name, &parsed)
+            .await
+            .expect("same file");
+        assert_eq!(again, Vec::new());
+        let moved: Vec<(String, String)> = parsed
+            .iter()
+            .map(|(dag_id, _)| (dag_id.clone(), "other.py".to_string()))
+            .collect();
+        let warned = store::duplicate_warnings(&pool, &file.bundle_name, &moved)
+            .await
+            .expect("another file");
+        let ids = |rows: &[(String, String)]| rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&warned), ids(&moved));
     }
 
     #[tokio::test]
@@ -4654,6 +4612,36 @@ done
             assert_eq!(dag_version.as_deref(), Some(version));
             assert_eq!(data.as_ref().map(|data| data.0.clone()), manifest);
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server in AIRFLOW_DAGPROC_DSN"]
+    async fn the_import_error_of_a_deleted_file_goes_away() {
+        let scratch = scratch_database().await;
+        let pool = scratch.pool().clone();
+        sqlx::query(
+            "insert into import_error (timestamp, filename, stacktrace, bundle_name) \
+             values (now(), 'kept.py', 'x', 'b1'), (now(), 'gone.py', 'x', 'b1'), \
+                    (now(), 'gone.py', 'x', 'b2')",
+        )
+        .execute(&pool)
+        .await
+        .expect("import errors");
+        store::clear_orphaned_import_errors(&pool, "b1", &["kept.py".to_string()])
+            .await
+            .expect("clear");
+        let left: Vec<(String, String)> =
+            sqlx::query_as("select bundle_name, filename from import_error order by 1, 2")
+                .fetch_all(&pool)
+                .await
+                .expect("left");
+        assert_eq!(
+            left,
+            [
+                ("b1".to_string(), "kept.py".to_string()),
+                ("b2".to_string(), "gone.py".to_string())
+            ]
+        );
     }
 
     #[tokio::test]
@@ -4920,7 +4908,8 @@ while IFS= read -r line; do
   esac
   file=$(printf '%s\n' "$line" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')
   echo "$file" >> "$log"
-  printf '{"ok":true,"result":'
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  printf '{"id":%s,"ok":true,"result":' "$id"
   cat "$file.json"
   printf '}\n'
 done
@@ -5562,7 +5551,7 @@ done
         let root = self::scratch("priority-next-run");
         std::fs::write(root.join("fixture.py"), "from airflow.sdk import DAG\n").expect("dag file");
         let dags = fixture_named(&["asset_produces_1"]);
-        let payload = json!({"ok": true, "result": {
+        let payload = json!({"id": 0, "ok": true, "result": {
             "fileloc": root.join("fixture.py"),
             "relative": "fixture.py",
             "bundle_name": "dags-folder",
@@ -5731,7 +5720,8 @@ while IFS= read -r line; do
       continue ;;
   esac
   file=$(printf '%s\n' "$line" | sed -n 's/.*"file":"\([^"]*\)".*/\1/p')
-  printf '{"ok":true,"result":{"fileloc":"%s","relative":"%s","bundle_name":"b"}}\n' "$file" "${file##*/}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  printf '{"id":%s,"ok":true,"result":{"fileloc":"%s","relative":"%s","bundle_name":"b"}}\n' "$id" "$file" "${file##*/}"
 done
 "#,
         )
@@ -5778,6 +5768,42 @@ done
             chunk + 1,
             "the waiting file goes first"
         );
+
+        // The walk is kept between slices. A file added meanwhile is seen at the next walk, and
+        // a listed file that is gone forces that walk at once.
+        processor.config.refresh_interval = 60.0;
+        for index in 0..chunk + 1 {
+            std::fs::write(
+                root.join(format!("{index}.py")),
+                "from airflow.sdk import DAG  ##\n",
+            )
+            .expect("change");
+        }
+        processor.walks.clear();
+        let third = processor.pass().await.expect("third pass");
+        assert!(third.periodic_pending, "one changed file is left");
+        std::fs::write(root.join("new.py"), "from airflow.sdk import DAG\n").expect("new file");
+        let left: Vec<String> = (0..chunk + 1)
+            .map(|index| format!("{index}.py"))
+            .filter(|name| {
+                let key = ("b".to_string(), name.clone());
+                let state = &processor.parsed[&key];
+                state.snapshot.as_ref().map(|snapshot| snapshot.stamp)
+                    != Some(FileStamp::from_metadata(
+                        &std::fs::metadata(root.join(name)).expect("stat"),
+                    ))
+            })
+            .collect();
+        assert_eq!(left.len(), 1);
+        std::fs::remove_file(root.join(&left[0])).expect("delete");
+        processor.pass().await.expect("fourth pass");
+        assert!(
+            !processor.live_files["b"].contains(&"new.py".to_string()),
+            "the walk was kept"
+        );
+        processor.pass().await.expect("fifth pass");
+        assert!(processor.live_files["b"].contains(&"new.py".to_string()));
+        assert!(!processor.live_files["b"].contains(&left[0]));
         processor.workers.shutdown().await;
     }
 }

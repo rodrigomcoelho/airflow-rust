@@ -150,9 +150,10 @@ jobs:
     if: needs.plan.outputs.skip != 'true'
     strategy:
       # One failing step or group must not stop the others; the runners are shared with the
-      # pull request CI, so at most half of the nightly groups run at once.
+      # pull request CI, so at most half of the nightly groups run at once. A manual full run
+      # is the release gate and takes all of them.
       fail-fast: false
-      max-parallel: 6
+      max-parallel: ${{ inputs.all && 12 || 6 }}
       matrix:
         entry: ${{ fromJSON(needs.plan.outputs.groups) }}
     runs-on: ubuntu-latest

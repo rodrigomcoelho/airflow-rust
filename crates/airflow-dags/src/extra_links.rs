@@ -12,17 +12,16 @@
 //! visible plugin links (or for operator XCom links when a custom `core.xcom_backend` is set).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Row};
-use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::api_error::ApiError;
+use crate::one_shot_child;
 use crate::task_coordinates::{ResolvedScope, resolve_scope};
 use crate::task_scope::{Error as ScopeError, Scope};
 
@@ -263,7 +262,10 @@ fn version_row(row: &sqlx::postgres::PgRow) -> Result<VersionData, sqlx::Error> 
         .try_get::<String, _>("id")
         .ok()
         .and_then(|value| Uuid::parse_str(&value).ok());
-    Ok((id, row.try_get("data")?))
+    Ok((
+        id,
+        airflow_db::serialized_row_data(row)?.unwrap_or_default(),
+    ))
 }
 
 async fn load_version_data(
@@ -271,7 +273,7 @@ async fn load_version_data(
     version_id: &str,
 ) -> Result<Option<VersionData>, sqlx::Error> {
     let row = sqlx::query(
-        "select s.dag_version_id::text as id, s.data from dag_version v \
+        "select s.dag_version_id::text as id, s.data, s.data_compressed from dag_version v \
          join serialized_dag s on s.dag_version_id = v.id where v.id = $1::uuid limit 1",
     )
     .bind(version_id)
@@ -285,7 +287,7 @@ async fn load_latest_dag_data(
     dag_id: &str,
 ) -> Result<Option<VersionData>, sqlx::Error> {
     let row = sqlx::query(
-        "select s.dag_version_id::text as id, s.data from dag_version v \
+        "select s.dag_version_id::text as id, s.data, s.data_compressed from dag_version v \
          join serialized_dag s on s.dag_version_id = v.id where v.dag_id = $1 \
          order by v.version_number desc limit 1",
     )
@@ -504,24 +506,8 @@ async fn plugin_registry() -> Result<Arc<Registry>, ApiError> {
 async fn run_child(request: &Value) -> Result<Value, ApiError> {
     let command = std::env::var("RUST_API_CHILD")
         .map_err(|_| ApiError::NotPorted("RUST_API_CHILD is not configured".to_string()))?;
-    let mut child = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&command)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| ApiError::Internal(format!("extra links child: {err}")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(request.to_string().as_bytes())
-            .await
-            .map_err(|err| ApiError::Internal(format!("extra links child: {err}")))?;
-    }
-    let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
+    let output = one_shot_child::output(&command, request, Duration::from_secs(120))
         .await
-        .map_err(|_| ApiError::Internal("extra links child timed out".to_string()))?
         .map_err(|err| ApiError::Internal(format!("extra links child: {err}")))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let line = stdout

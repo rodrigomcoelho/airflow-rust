@@ -476,7 +476,7 @@ async fn route_24(State(original): State<Original>, req: Request) -> Response {
         Err(response) => return response,
     };
     let (parts, body) = req.into_parts();
-    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+    let bytes = match axum::body::to_bytes(body, crate::original::MAX_PROXY_BODY).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return (
@@ -1010,7 +1010,7 @@ async fn route_92(State(original): State<Original>, req: Request) -> Response {
         Err(response) => return response,
     };
     let (parts, body) = req.into_parts();
-    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+    let bytes = match axum::body::to_bytes(body, crate::original::MAX_PROXY_BODY).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return (
@@ -1048,7 +1048,7 @@ async fn route_93(State(original): State<Original>, req: Request) -> Response {
         Err(response) => return response,
     };
     let (parts, body) = req.into_parts();
-    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+    let bytes = match axum::body::to_bytes(body, crate::original::MAX_PROXY_BODY).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return (
@@ -1084,7 +1084,7 @@ async fn route_99(State(original): State<Original>, req: Request) -> Response {
         Err(response) => return response,
     };
     let (parts, body) = req.into_parts();
-    let bytes = match axum::body::to_bytes(body, 1 << 20).await {
+    let bytes = match axum::body::to_bytes(body, crate::original::MAX_PROXY_BODY).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return (

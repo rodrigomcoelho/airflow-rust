@@ -360,7 +360,13 @@ pub async fn unsupported_bulk_task_instances(req: Request) -> Result<Request, Bo
     };
     let mut dag_ids: std::collections::BTreeSet<String> =
         params.get("dag_id").cloned().into_iter().collect();
+    // A run range is not ported: the whole request goes to the reference, before any write.
+    let mut run_range = false;
     for action in airflow_dags::bulk::parse_bulk_task_instances(&bytes).unwrap_or_default() {
+        run_range |= action
+            .entities
+            .iter()
+            .any(|entity| entity.include_future || entity.include_past);
         dag_ids.extend(
             action
                 .entities
@@ -369,6 +375,9 @@ pub async fn unsupported_bulk_task_instances(req: Request) -> Result<Request, Bo
         );
     }
     let req = Request::from_parts(parts, axum::body::Body::from(bytes));
+    if run_range {
+        return Err(Box::new(req));
+    }
     for dag_id in dag_ids {
         if airflow_dags::dag_has_unsupported_executor_config(&dag_id).await {
             return Err(Box::new(req));

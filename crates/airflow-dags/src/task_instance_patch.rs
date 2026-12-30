@@ -355,9 +355,9 @@ fn is_teardown(task: Option<&Value>) -> bool {
 
 /// The latest version of the Dag, the one `get_latest_version_of_dag` answers with.
 pub(crate) async fn latest_dag(pool: &PgPool, dag_id: &str) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar(
+    let row = sqlx::query(
         r#"
-        select s.data->'dag'
+        select s.data->'dag' as dag, s.data_compressed
         from dag_version v
         join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -367,7 +367,8 @@ pub(crate) async fn latest_dag(pool: &PgPool, dag_id: &str) -> Result<Option<Val
     )
     .bind(dag_id)
     .fetch_optional(pool)
-    .await
+    .await?;
+    row.as_ref().map(airflow_db::serialized_row_dag).transpose()
 }
 
 /// `_patch_task_instance_note`: `""` drops the note, a value inserts or overwrites it in place.
@@ -462,12 +463,6 @@ async fn set_states(
     Ok(())
 }
 
-fn new_carrier() -> Value {
-    let trace_id = uuid::Uuid::new_v4().simple().to_string();
-    let span_id = &uuid::Uuid::new_v4().simple().to_string()[..16];
-    json!({ "traceparent": format!("00-{trace_id}-{span_id}-01") })
-}
-
 /// Archive `old` and insert the successor `prepare_db_for_next_try` returns
 /// (`cleared` failed attempts are archived and replaced, `models/taskinstance.py:1773-1812`).
 async fn next_attempt(
@@ -554,6 +549,7 @@ async fn touch_run(
     tx: &mut Transaction<'_, Postgres>,
     dag_id: &str,
     run_id: &str,
+    carrier: &Value,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     let state: Option<String> = sqlx::query_scalar(
@@ -580,7 +576,7 @@ async fn touch_run(
     .bind(dag_id)
     .bind(run_id)
     .bind(now)
-    .bind(json!({ "__var": new_carrier(), "__type": "dict" }))
+    .bind(crate::task_carrier::encode_carrier(carrier))
     .bind(finished)
     .execute(&mut **tx)
     .await?;
@@ -628,15 +624,18 @@ async fn clear_failed_downstream(
         return Ok(());
     }
 
-    let run_version: Option<String> = sqlx::query_scalar(
-        "select created_dag_version_id::text from dag_run where dag_id = $1 and run_id = $2",
+    let (run_version, conf): (Option<String>, Option<Value>) = sqlx::query_as(
+        "select created_dag_version_id::text, conf from dag_run where dag_id = $1 and run_id = $2",
     )
     .bind(dag_id)
     .bind(run_id)
     .fetch_one(&mut **tx)
     .await?;
     let now = Utc::now();
-    let carrier = new_carrier();
+    // `clear_task_instances`: a new run trace, sampled only as the run's conf says, and each
+    // successor's carrier derived from it.
+    let run_carrier = crate::task_carrier::new_dagrun_trace_carrier(&conf.unwrap_or_default());
+    let carrier = crate::task_carrier::new_task_run_carrier(Some(&run_carrier));
     for row in &rows {
         let old_id: String = row.try_get("id")?;
         let failed_task_id: String = row.try_get("task_id")?;
@@ -647,7 +646,7 @@ async fn clear_failed_downstream(
         };
         next_attempt(tx, &old_id, &settings, run_version.as_deref(), &carrier).await?;
     }
-    touch_run(tx, dag_id, run_id, now).await
+    touch_run(tx, dag_id, run_id, &run_carrier, now).await
 }
 
 fn internal(err: impl std::fmt::Display) -> ApiError {
@@ -876,6 +875,28 @@ pub(crate) async fn write(
         affected: response_ids,
         state: hooks,
     })
+}
+
+/// Whether [`patch`] or [`patch_task_group`] would refuse this request with 501: a run range, a
+/// region coordinate or a loop. An invalid body is answered natively.
+pub async fn patch_needs_proxy(
+    dag_id: &str,
+    run_id: &str,
+    bytes: &[u8],
+    region_query: bool,
+) -> Result<bool, ApiError> {
+    let Ok(body) = parse_patch(bytes) else {
+        return Ok(false);
+    };
+    if region_query
+        || body.include_future
+        || body.include_past
+        || body.region_id.is_some()
+        || body.region_index.is_some()
+    {
+        return Ok(true);
+    }
+    crate::clear_api::run_has_loop(dag_id, run_id).await
 }
 
 /// `PATCH /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}` against the shared pool.

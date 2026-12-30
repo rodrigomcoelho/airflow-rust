@@ -1,8 +1,8 @@
 //! `airflow-scheduler`: the native scheduler process.
 //!
 //! Flags: `--num-runs N` stops after N passes; `-i`/`--only-idle` counts only idle passes toward
-//! `num_runs` and `--no-only-idle` overrides `[scheduler] only_idle`. SIGTERM and SIGINT stop the
-//! loop and wait for the LocalExecutor's running tasks.
+//! `num_runs` and `--no-only-idle` overrides `[scheduler] only_idle`. SIGTERM and SIGINT let the
+//! pass in hand finish, stop the loop and wait for the LocalExecutor's running tasks.
 
 use std::process::exit;
 
@@ -72,14 +72,10 @@ async fn main() {
             exit(1);
         }
     };
-    tokio::select! {
-        result = run_loop(&scheduler, resolved.num_runs, resolved.only_idle) => {
-            if let Err(err) = result {
-                report(err);
-                exit(1);
-            }
-        }
-        () = stop_signal(&mut terminate, &mut interrupt) => {}
+    let stop = async || stop_signal(&mut terminate, &mut interrupt).await;
+    if let Err(err) = run_loop(&scheduler, resolved.num_runs, resolved.only_idle, stop).await {
+        report(err);
+        exit(1);
     }
     let finished = tokio::select! {
         result = scheduler.complete() => result,

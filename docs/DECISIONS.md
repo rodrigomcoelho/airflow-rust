@@ -2445,3 +2445,66 @@ e o scheduler espera a resposta, como a referência espera o listener. Alternati
 detectar no Rust: plugins podem vir de entry points e de providers, que só o Python enumera.
 Consequências: as diferenças da ADR-128; um filho que morre é registrado em log e o hook se perde;
 `harness/scheduler/run-listeners.sh` compara.
+
+## ADR-131: O worker tira a mensagem da fila e a registra em `unacked` num passo atômico
+
+Status: accepted (2026-12-29)
+Context: o kombu (e o worker até aqui) faz `BRPOP` e só depois grava a mensagem em `unacked`. Se a
+resposta se perde entre os dois passos (conexão derrubada ou timeout de socket), a mensagem não está
+na fila nem em `unacked`: a task se perde.
+Decision: um script Lua move a mensagem para `unacked`/`unacked_index`, no formato do kombu, e só
+então a remove da lista. Com as filas vazias, o slot espera até 1 s com
+`BRPOPLPUSH fila "fila\x06\x16rust-hold"`: a espera retira a mensagem, por isso divide o consumo com
+o `BRPOP` de workers Python na mesma fila, e o script lê as listas `rust-hold` antes das filas. Ao
+parar, o worker devolve às filas o que restar nelas. As conexões do broker passam a ter timeout de
+socket (30 s). Substitui o `BRPOP` citado no ADR-046; o resto do ADR-046 vale.
+Consequences: uma resposta perdida no script atrasa a mensagem até o `visibility_timeout` (24 h por
+padrão), e na espera ela fica em `rust-hold` até o próximo slot Rust (até 1 s); em nenhum caso se
+perde. Limite: workers Python não leem `rust-hold`, então uma mensagem deixada ali por um worker
+morto à força espera algum worker Rust daquela fila. Antes de tirar o último worker Rust de uma
+fila (rollback para workers Python), confira `LLEN` e devolva o que restar, até a resposta vir vazia
+(com `global_keyprefix`, as duas chaves levam o prefixo):
+`redis-cli -n <db> RPOPLPUSH $'<fila>\x06\x16rust-hold' <fila>`. A espera acorda para uma fila, só na prioridade
+0, e passa à fila seguinte quando expira; o resto é visto em até 1 s. O Redis precisa permitir `EVAL` e `BRPOPLPUSH`; em `maxmemory` com
+`noeviction`, a mensagem continua na fila e o slot registra o erro até haver memória.
+
+## ADR-132: Unported clear and state patch requests go to the reference
+
+Context: ADR-032 answers 501 for mapped, loop, `task_instance_ids`, `task_group_id` and
+`run_on_latest_version` clears, and the state patch did the same for `include_future`/`include_past`
+and loops, although the Python api-server is running behind the front door.
+Decision: the api-server checks, before any write, whether the native code would refuse the request
+and sends it to the reference. This covers `clearTaskInstances`, the task instance and task group
+PATCH routes, the bulk task instance PATCH (run ranges) and, from the Rust UI, the clears and the
+single patch through their REST routes. The native functions keep the 501 for callers with no
+reference. Replaces the 501 part of ADR-032 for these routes. No native port.
+
+## ADR-133: Releases are cut from a release/X.Y.x branch, and the soak runs in CI
+
+Context: the released tree must be the tested tree (`tree(vX.Y.Z) == tree(rc)`), so `main` was
+frozen from the release candidate until the promotion, including a soak of hours on a maintainer's
+machine.
+Decision: at the freeze a `release/X.Y.x` branch is cut from `main`; release-please keeps a release
+PR on it, and the RC, parity run and merge happen there. A fix lands on `main` first and is
+cherry-picked. The RC workflow is still dispatched from `main` (input `branch`), so the signing
+identity that the promotion accepts does not change. After the promotion the release commit is
+ported to `main` with `last-release-sha` in the release-please config. The soak is a workflow
+(`soak.yml`) with the criteria in `RELEASING.md`.
+Alternatives rejected: merging the release branch back with a merge commit (the repository squashes);
+dispatching the RC from the release branch (widens the accepted signing identity).
+Consequences: the port to `main` is a manual PR after each release. The RC builds the branch with
+the workflow definitions of `main`, so a workflow change on `main` must keep working on an open
+release branch. Upgrade and rollback stay manual.
+
+## ADR-134: Um só pai Python quente para todo o parse
+
+Context: o ADR-036 tinha um pooler por slot. Com o pré-import dos módulos `airflow.*` que o arquivo
+importa (`parsing_pre_import_modules`), cada pooler guardava a própria cópia dos providers, e a
+memória crescia com `parsing_processes`. O 3.4.1 tem um só manager, que faz `fork()` de todos.
+Decision: um único `dagproc_child.py --pool` importa o Airflow uma vez. Cada pedido é um `fork()`
+dele; o manager mantém até `parsing_processes` pedidos em voo e casa as respostas pelo `id`. O
+timeout por arquivo continua no pai Python. Se o pai morre, os arquivos em voo são refeitos um de
+cada vez num pai novo, para que só o culpado receba o erro. Substitui o "pooler por slot" do ADR-036.
+Consequences: uma cópia dos módulos, compartilhada por copy-on-write. A reciclagem
+(`RUST_DAGPROC_POOL_RECYCLE`) vale por pedido em voo: o pai é trocado após o limite vezes
+`parsing_processes`.

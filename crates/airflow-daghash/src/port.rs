@@ -98,7 +98,8 @@ fn python_string(text: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\u{08}' => out.push_str("\\b"),
             '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 || (c as u32) >= 0x80 => unicode_escape(&mut out, c),
+            // `ensure_ascii` escapes everything outside ` `..`~`, DEL included.
+            c if (c as u32) < 0x20 || (c as u32) >= 0x7f => unicode_escape(&mut out, c),
             c => out.push(c),
         }
     }
@@ -122,6 +123,11 @@ fn unicode_escape(out: &mut String, c: char) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn del_is_escaped_like_ensure_ascii() {
+        assert_eq!(python_string("~\u{7f}"), "\"~\\u007f\"");
+    }
 
     #[test]
     fn removing_keys_keeps_the_sorted_order() {

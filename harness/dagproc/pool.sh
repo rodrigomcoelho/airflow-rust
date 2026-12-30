@@ -66,3 +66,38 @@ assert not survivor.get("error") and not survivor.get("import_errors"), survivor
 assert [dag["dag_id"] for dag in survivor["dags"]] == ["pool_side_effect_a"], survivor
 print("pool: 1 worker served 2 parses; module state isolated; timed-out file killed and batch continued")
 PY
+
+# Several requests in flight, the way the manager sends them: each reply carries its id, a hung
+# or crashing file costs only itself, and the fast file is answered first.
+request() {
+  printf '{"mode": "parse", "id": %s, "file": "/probe/%s", "bundle_path": "/probe", "bundle_name": "dags-folder", "timeout": %s}\n' "$1" "$2" "$3"
+}
+{
+  request 0 hanging_import.py 5
+  request 1 crashing_import.py 50
+  request 2 pool_side_effect_a.py 50
+  printf '{"mode": "shutdown"}\n'
+} > "$WORK/stream.jsonl"
+
+$COMPOSE run --rm -T -i --no-deps \
+  -v "$(pwd)/scripts:/scripts:ro" \
+  -v "$(pwd)/harness/dagproc/fixtures:/probe:ro" \
+  --entrypoint python3.13 airflow-dag-processor /scripts/dagproc_child.py --pool \
+  < "$WORK/stream.jsonl" > "$WORK/stream-replies.jsonl"
+
+.venv/bin/python - "$WORK" <<'PY'
+import json
+import pathlib
+import sys
+
+lines = (pathlib.Path(sys.argv[1]) / "stream-replies.jsonl").read_text().splitlines()
+replies = [json.loads(line) for line in lines if line.strip()][1:]
+assert all(reply["ok"] for reply in replies), replies
+order = [reply["id"] for reply in replies]
+assert sorted(order) == [0, 1, 2] and order[-1] == 0, order
+by_id = {reply["id"]: reply["result"] for reply in replies}
+assert "DagBag import timeout" in by_id[0]["import_errors"]["hanging_import.py"], by_id[0]
+assert "exited with status" in by_id[1]["error"], by_id[1]
+assert [dag["dag_id"] for dag in by_id[2]["dags"]] == ["pool_side_effect_a"], by_id[2]
+print("pool: 3 requests side by side; hung and crashed files cost only themselves")
+PY

@@ -276,7 +276,7 @@ async fn latest_serialized_dag(
     dag_id: &str,
 ) -> Result<Option<serde_json::Value>, ApiError> {
     let row = sqlx::query(
-        "select sd.data->'dag' as dag from serialized_dag sd \
+        "select sd.data->'dag' as dag, sd.data_compressed from serialized_dag sd \
          join dag_version v on v.id = sd.dag_version_id \
          where sd.dag_id = $1 \
          order by v.version_number desc, sd.created_at desc limit 1",
@@ -286,7 +286,9 @@ async fn latest_serialized_dag(
     .await
     .map_err(ApiError::from)?;
     match row {
-        Some(row) => Ok(Some(row.try_get("dag").map_err(ApiError::from)?)),
+        Some(row) => Ok(Some(
+            airflow_db::serialized_row_dag(&row).map_err(ApiError::from)?,
+        )),
         None => Err(not_found(dag_id)),
     }
 }
@@ -322,15 +324,18 @@ async fn historical_runs(
         .fetch_all(pool)
         .await
         .map_err(ApiError::from)?;
-    let dag_runs: Vec<CalendarRun> = rows
+    // A run with neither date (or no state) fails the reference's response model: a 500.
+    let dag_runs = rows
         .iter()
-        .map(|row| CalendarRun {
-            date: timestamp(row.get("datetime")),
-            state: row.get("state"),
-            count: row.get("count"),
-            is_backfill: row.get("is_backfill"),
+        .map(|row| {
+            Ok(CalendarRun {
+                date: timestamp(row.try_get("datetime")?),
+                state: row.try_get("state")?,
+                count: row.get("count"),
+                is_backfill: row.get("is_backfill"),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
     // `_get_last_data_interval` reads the last aggregated row; the query orders by the bucket.
     let last_interval = rows.last().and_then(|row| {
         let start: Option<DateTime<Utc>> = row.get("data_interval_start");

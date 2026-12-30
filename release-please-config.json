@@ -1,4 +1,5 @@
 {
+  "last-release-sha": "79b98cda4686f99f984bdd299a9d23957525df06",
   "bootstrap-sha": "fd3e09e883c0bd66e0dc7463e0f6f1872c90a815",
   "include-component-in-tag": false,
   "pull-request-title-pattern": "chore: release ${version}",

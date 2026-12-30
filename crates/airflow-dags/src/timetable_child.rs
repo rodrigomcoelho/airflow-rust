@@ -1,14 +1,14 @@
 //! A plugin timetable is user Python code: its methods run in
 //! `scripts/backfill_timetable_child.py`, started with `RUST_API_BACKFILL_CHILD`.
 
-use std::process::Stdio;
 use std::time::Duration;
 
 use airflow_db::line_child::{self, LineChild};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
+
+use crate::one_shot_child;
 
 type Interval = (DateTime<Utc>, DateTime<Utc>);
 
@@ -21,24 +21,8 @@ pub fn command() -> Option<String> {
 /// Send one request to a new child and read its answer: the last non-empty stdout line.
 pub async fn run(command: &str, request: &Value) -> Result<Value, String> {
     let failed = |err: &dyn std::fmt::Display| format!("backfill timetable child: {err}");
-    let mut child = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| failed(&err))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(request.to_string().as_bytes())
-            .await
-            .map_err(|err| failed(&err))?;
-    }
-    let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
+    let output = one_shot_child::output(command, request, Duration::from_secs(120))
         .await
-        .map_err(|_| "backfill timetable child timed out".to_string())?
         .map_err(|err| failed(&err))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let line = stdout
