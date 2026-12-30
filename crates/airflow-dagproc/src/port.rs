@@ -17,8 +17,8 @@
 //! the parent's modules. Up to `[dag_processor] parsing_processes` requests are in flight and
 //! replies carry the request `id`: a slow file only occupies its own place in that window and the
 //! manager can write a file while the rest parse.
-//! `RUST_DAGPROC_POOL_RECYCLE` sets how many requests the parent serves before it is replaced
-//! (default 1000, 0 disables).
+//! `RUST_DAGPROC_POOL_RECYCLE` sets how many requests per `parsing_processes` the parent serves
+//! before it is replaced (default 1000, 0 disables).
 //!
 //! Discovery and change detection are native: every pass walks the bundle trees in Rust with a
 //! cached marker sniff, and only files whose stat (mtime/ctime/size/inode), content hash in the
@@ -1014,8 +1014,9 @@ impl WarmPool {
             return;
         };
         worker.served += served;
+        // The limit is per request in flight: one parent does the work of `size` of them.
         if self.recycle_requests > 0
-            && worker.served >= self.recycle_requests
+            && worker.served >= self.recycle_requests * self.size as u64
             && let Some(worker) = self.worker.take()
         {
             stop_worker(worker).await;

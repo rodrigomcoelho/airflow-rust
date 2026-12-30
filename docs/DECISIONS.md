@@ -2506,4 +2506,5 @@ dele; o manager mantém até `parsing_processes` pedidos em voo e casa as respos
 timeout por arquivo continua no pai Python. Se o pai morre, os arquivos em voo são refeitos um de
 cada vez num pai novo, para que só o culpado receba o erro. Substitui o "pooler por slot" do ADR-036.
 Consequences: uma cópia dos módulos, compartilhada por copy-on-write. A reciclagem
-(`RUST_DAGPROC_POOL_RECYCLE`) passa a contar os pedidos do pai, não os de cada slot.
+(`RUST_DAGPROC_POOL_RECYCLE`) vale por pedido em voo: o pai é trocado após o limite vezes
+`parsing_processes`.
