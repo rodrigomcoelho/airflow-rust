@@ -413,8 +413,23 @@ fn valid_team_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-type TeamCache =
-    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Option<String>)>>;
+type TeamEntries = std::collections::HashMap<String, (std::time::Instant, Option<String>)>;
+
+type TeamCache = std::sync::Mutex<TeamEntries>;
+
+/// The keys come from requests, existing Dag or not, so the cache has a ceiling.
+const TEAM_CACHE_LIMIT: usize = 10_000;
+
+/// Make room for one more entry: drop the expired ones, or everything when all are fresh.
+fn trim_team_cache(cache: &mut TeamEntries, ttl: std::time::Duration, limit: usize) {
+    if cache.len() < limit {
+        return;
+    }
+    cache.retain(|_, (at, _)| at.elapsed() < ttl);
+    if cache.len() >= limit {
+        cache.clear();
+    }
+}
 
 fn team_cache() -> &'static TeamCache {
     static CACHE: std::sync::OnceLock<TeamCache> = std::sync::OnceLock::new();
@@ -446,6 +461,7 @@ fn store_dag_team(dag_id: &str, team: Option<String>) -> Option<String> {
     if let Ok(mut cache) = team_cache().lock() {
         let expired = cache.get(dag_id).is_none_or(|(at, _)| at.elapsed() >= ttl);
         if expired {
+            trim_team_cache(&mut cache, ttl, TEAM_CACHE_LIMIT);
             cache.insert(
                 dag_id.to_string(),
                 (std::time::Instant::now(), team.clone()),
@@ -1091,6 +1107,20 @@ mod tests {
         let entity = &extra["actions"][0]["entities"][0];
         assert_eq!(entity["password"], Value::String(MASK.into()));
         assert_eq!(entity["extra"], serde_json::json!({"nested": MASK}));
+    }
+
+    #[test]
+    fn dag_team_cache_has_a_ceiling() {
+        let ttl = std::time::Duration::from_secs(30);
+        let now = std::time::Instant::now();
+        let mut cache: TeamEntries = ["a", "b"]
+            .into_iter()
+            .map(|id| (id.to_string(), (now, None)))
+            .collect();
+        trim_team_cache(&mut cache, ttl, 3);
+        assert_eq!(cache.len(), 2);
+        trim_team_cache(&mut cache, ttl, 2);
+        assert!(cache.is_empty());
     }
 
     #[test]

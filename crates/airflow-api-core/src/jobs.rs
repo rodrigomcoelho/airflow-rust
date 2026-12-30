@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
@@ -45,10 +45,10 @@ pub struct JobListParams {
     pub job_type: Option<String>,
     pub hostname: Option<String>,
     pub executor_class: Option<String>,
-    pub start_date_gte: Option<String>,
-    pub start_date_lte: Option<String>,
-    pub end_date_gte: Option<String>,
-    pub end_date_lte: Option<String>,
+    pub start_date_gte: Option<DateTime<Utc>>,
+    pub start_date_lte: Option<DateTime<Utc>>,
+    pub end_date_gte: Option<DateTime<Utc>>,
+    pub end_date_lte: Option<DateTime<Utc>>,
     pub teams: Vec<String>,
 }
 
@@ -85,10 +85,14 @@ impl JobListParams {
                 "job_type" => parsed.job_type = Some(value.to_string()),
                 "hostname" => parsed.hostname = Some(value.to_string()),
                 "executor_class" => parsed.executor_class = Some(value.to_string()),
-                "start_date_gte" => parsed.start_date_gte = Some(value.to_string()),
-                "start_date_lte" => parsed.start_date_lte = Some(value.to_string()),
-                "end_date_gte" => parsed.end_date_gte = Some(value.to_string()),
-                "end_date_lte" => parsed.end_date_lte = Some(value.to_string()),
+                "start_date_gte" => {
+                    parsed.start_date_gte = Some(parse_date("start_date_gte", value)?)
+                }
+                "start_date_lte" => {
+                    parsed.start_date_lte = Some(parse_date("start_date_lte", value)?)
+                }
+                "end_date_gte" => parsed.end_date_gte = Some(parse_date("end_date_gte", value)?),
+                "end_date_lte" => parsed.end_date_lte = Some(parse_date("end_date_lte", value)?),
                 "teams" => parsed.teams.push(value.to_string()),
                 other => return Err(ApiError::Unsupported(other.to_string())),
             }
@@ -114,6 +118,33 @@ fn config_int(section: &str, key: &str, default: i64) -> i64 {
     airflow_config::get(section, key)
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(default)
+}
+
+/// The columns are `timestamptz`: a text bind has no `>=` against them. A value without a zone
+/// is read as UTC.
+fn parse_date(field: &str, input: &str) -> Result<DateTime<Utc>, ApiError> {
+    if let Ok(value) = DateTime::parse_from_rfc3339(input) {
+        return Ok(value.with_timezone(&Utc));
+    }
+    [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+    ]
+    .iter()
+    .find_map(|format| NaiveDateTime::parse_from_str(input, format).ok())
+    .or_else(|| {
+        NaiveDate::parse_from_str(input, "%Y-%m-%d")
+            .ok()
+            .and_then(|date| date.and_hms_opt(0, 0, 0))
+    })
+    .map(|value| value.and_utc())
+    .ok_or_else(|| ApiError::Invalid {
+        field: field.to_string(),
+        input: input.to_string(),
+        message: "Input should be a valid datetime or date".to_string(),
+        kind: "datetime_from_date_parsing",
+    })
 }
 
 fn parse_non_negative(field: &str, input: &str) -> Result<i64, ApiError> {
@@ -243,16 +274,15 @@ fn push_filters(
         ("j.job_type", &params.job_type),
         ("j.hostname", &params.hostname),
         ("j.executor_class", &params.executor_class),
-        ("j.start_date", &params.start_date_gte),
     ] {
         if let Some(value) = value {
-            let operator = if column == "j.start_date" { ">=" } else { "=" };
             builder
-                .push(format!(" and {column} {operator} "))
+                .push(format!(" and {column} = "))
                 .push_bind(value.clone());
         }
     }
     for (column, value, operator) in [
+        ("j.start_date", &params.start_date_gte, ">="),
         ("j.start_date", &params.start_date_lte, "<="),
         ("j.end_date", &params.end_date_gte, ">="),
         ("j.end_date", &params.end_date_lte, "<="),
@@ -260,7 +290,7 @@ fn push_filters(
         if let Some(value) = value {
             builder
                 .push(format!(" and {column} {operator} "))
-                .push_bind(value.clone());
+                .push_bind(*value);
         }
     }
 }
@@ -316,10 +346,26 @@ mod tests {
         assert_eq!(params.hostname.as_deref(), Some("host"));
         assert_eq!(params.executor_class.as_deref(), Some("LocalExecutor"));
         assert_eq!(
-            params.start_date_gte.as_deref(),
-            Some("2026-01-01T00:00:00Z")
+            params.start_date_gte,
+            Some("2026-01-01T00:00:00Z".parse().unwrap())
         );
-        assert_eq!(params.end_date_lte.as_deref(), Some("2026-02-01T00:00:00Z"));
+        assert_eq!(
+            params.end_date_lte,
+            Some("2026-02-01T00:00:00Z".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn date_filters_read_a_day_as_utc_midnight_and_refuse_garbage() {
+        let params = JobListParams::parse("start_date_lte=2026-01-02").unwrap();
+        assert_eq!(
+            params.start_date_lte,
+            Some("2026-01-02T00:00:00Z".parse().unwrap())
+        );
+        assert!(matches!(
+            JobListParams::parse("end_date_gte=soon"),
+            Err(ApiError::Invalid { .. })
+        ));
     }
 
     #[test]

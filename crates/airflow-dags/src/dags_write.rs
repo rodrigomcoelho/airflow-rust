@@ -932,13 +932,15 @@ async fn insert_task_instances(
 
 /// Whether the latest Dag version has a task whose `executor_config` encoding the native trigger
 /// cannot pickle; the API front door proxies that trigger before any write.
+///
+/// A failed lookup answers `true`, so the write goes to the reference server, not on a guess.
 pub async fn dag_has_unsupported_executor_config(dag_id: &str) -> bool {
     let Some(pool) = airflow_db::pool().await else {
-        return false;
+        return true;
     };
-    let data = sqlx::query_scalar::<_, Value>(
+    let row = sqlx::query(
         r#"
-        select s.data
+        select s.data, s.data_compressed
         from dag_version v
         join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -948,10 +950,19 @@ pub async fn dag_has_unsupported_executor_config(dag_id: &str) -> bool {
     )
     .bind(dag_id)
     .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    data.is_some_and(|data| crate::task_settings::unsupported_executor_config(&data).is_some())
+    .await;
+    let data = row.and_then(|row| match row {
+        Some(row) => airflow_db::serialized_row_data(&row),
+        None => Ok(None),
+    });
+    match data {
+        Ok(data) => data
+            .is_some_and(|data| crate::task_settings::unsupported_executor_config(&data).is_some()),
+        Err(err) => {
+            eprintln!("airflow: reading the serialized Dag of {dag_id}: {err}");
+            true
+        }
+    }
 }
 
 fn internal(err: impl std::fmt::Display) -> ApiError {
@@ -1078,7 +1089,7 @@ pub async fn create_run(
 
     let latest = sqlx::query(
         r#"
-        select v.id::text as id, v.bundle_version, s.data as data
+        select v.id::text as id, v.bundle_version, s.data as data, s.data_compressed
         from dag_version v
         left join serialized_dag s on s.dag_version_id = v.id
         where v.dag_id = $1
@@ -1096,7 +1107,9 @@ pub async fn create_run(
         )));
     };
     let mut dag_version_id: String = latest.get("id");
-    let mut data: Value = latest.try_get("data").unwrap_or(Value::Null);
+    let mut data = airflow_db::serialized_row_data(&latest)
+        .map_err(internal)?
+        .unwrap_or_default();
     let mut serialized = data.get("dag").cloned().unwrap_or(Value::Null);
 
     if let Some(version) = &body.bundle_version {
@@ -1111,7 +1124,7 @@ pub async fn create_run(
         }
         let pinned = sqlx::query(
             r#"
-            select v.id::text as id, s.data as data
+            select v.id::text as id, s.data as data, s.data_compressed
             from dag_version v
             left join serialized_dag s on s.dag_version_id = v.id
             where v.dag_id = $1 and v.bundle_version = $2
@@ -1130,7 +1143,9 @@ pub async fn create_run(
             )));
         };
         dag_version_id = pinned.get("id");
-        data = pinned.try_get("data").unwrap_or(Value::Null);
+        data = airflow_db::serialized_row_data(&pinned)
+            .map_err(internal)?
+            .unwrap_or_default();
         serialized = data.get("dag").cloned().unwrap_or(Value::Null);
     }
 

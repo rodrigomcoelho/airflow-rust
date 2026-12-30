@@ -264,8 +264,8 @@ async fn scheduling_graph(
     readable_dags: Option<&HashSet<String>>,
 ) -> Result<DependencyGraph, ApiError> {
     let rows = sqlx::query(
-        "select distinct on (sd.dag_id) sd.dag_id, sd.data #> '{dag,dag_dependencies}' as deps \
-         from serialized_dag sd join dag d on d.dag_id = sd.dag_id \
+        "select distinct on (sd.dag_id) sd.dag_id, sd.data #> '{dag,dag_dependencies}' as deps, \
+         sd.data_compressed from serialized_dag sd join dag d on d.dag_id = sd.dag_id \
          where not coalesce(d.is_stale, false) \
          order by sd.dag_id, sd.created_at desc",
     )
@@ -281,7 +281,13 @@ async fn scheduling_graph(
         if !is_readable(readable_dags, &dag_id) {
             continue;
         }
-        let deps: Option<Value> = row.try_get("deps").map_err(internal)?;
+        let deps: Option<Value> =
+            match airflow_db::serialized_row_compressed(&row).map_err(internal)? {
+                Some(mut document) => document
+                    .pointer_mut("/dag/dag_dependencies")
+                    .map(Value::take),
+                None => row.try_get("deps").map_err(internal)?,
+            };
         let deps = deps
             .as_ref()
             .and_then(Value::as_array)
@@ -995,8 +1001,8 @@ async fn dag_entry_points(
     }
     let dag_ids: Vec<String> = dag_ids.iter().cloned().collect();
     let rows = sqlx::query(
-        "select distinct on (sd.dag_id) sd.dag_id, sd.data -> 'dag' as dag, d.asset_expression \
-         from serialized_dag sd join dag d on d.dag_id = sd.dag_id \
+        "select distinct on (sd.dag_id) sd.dag_id, sd.data -> 'dag' as dag, sd.data_compressed, \
+         d.asset_expression from serialized_dag sd join dag d on d.dag_id = sd.dag_id \
          where sd.dag_id = any($1) \
          order by sd.dag_id, sd.created_at desc",
     )
@@ -1007,9 +1013,9 @@ async fn dag_entry_points(
     let mut entry_points = BTreeMap::new();
     for row in rows {
         let dag_id: String = row.try_get("dag_id").map_err(internal)?;
-        let dag: Option<Value> = row.try_get("dag").map_err(internal)?;
+        let dag = airflow_db::serialized_row_dag(&row).map_err(internal)?;
         let expression: Option<Value> = row.try_get("asset_expression").map_err(internal)?;
-        let Some(task_id) = dag.as_ref().and_then(entry_task_id) else {
+        let Some(task_id) = entry_task_id(&dag) else {
             continue;
         };
         entry_points.insert(

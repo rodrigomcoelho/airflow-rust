@@ -1,5 +1,100 @@
 # Changelog
 
+## [0.3.2](https://github.com/rodrigomcoelho/airflow-rust/compare/v0.3.1...v0.3.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* answer 500 instead of panicking for a calendar dag run without a date ([#456](https://github.com/rodrigomcoelho/airflow-rust/issues/456)) ([fed84a9](https://github.com/rodrigomcoelho/airflow-rust/commit/fed84a9d2b7888be088fc0514b328c284f3e57f3))
+* **api:** accept request bodies over 1 MiB on the native write routes ([#475](https://github.com/rodrigomcoelho/airflow-rust/issues/475)) ([0889192](https://github.com/rodrigomcoelho/airflow-rust/commit/08891920cc8583f608cbc638616b2fde277c862a))
+* **api:** keep the Dag team cache of the action log within a fixed size ([#471](https://github.com/rodrigomcoelho/airflow-rust/issues/471)) ([e452cca](https://github.com/rodrigomcoelho/airflow-rust/commit/e452cca3a4003b15a6e8d5d68cb2558e2376379f))
+* **cli:** create a user and its role in one transaction ([#468](https://github.com/rodrigomcoelho/airflow-rust/issues/468)) ([898bd53](https://github.com/rodrigomcoelho/airflow-rust/commit/898bd537a5a9c685a50df208d571f6ff7fd0540c))
+* **dags:** bound the one-shot Python children in number and in time ([#469](https://github.com/rodrigomcoelho/airflow-rust/issues/469)) ([b993e61](https://github.com/rodrigomcoelho/airflow-rust/commit/b993e6147fddad739daa5f5b81e580b36969166d))
+* **db:** read the health check thresholds from the configuration ([#449](https://github.com/rodrigomcoelho/airflow-rust/issues/449)) ([1bdb14c](https://github.com/rodrigomcoelho/airflow-rust/commit/1bdb14c6e33683075ba5255ed9253360b4481868))
+* delete the import errors of files that are gone ([#477](https://github.com/rodrigomcoelho/airflow-rust/issues/477)) ([9a538d0](https://github.com/rodrigomcoelho/airflow-rust/commit/9a538d07105a931899866ec7d1149a7861fcf232))
+* escape DEL in the Dag hash like Python's ensure_ascii ([#463](https://github.com/rodrigomcoelho/airflow-rust/issues/463)) ([3e485bf](https://github.com/rodrigomcoelho/airflow-rust/commit/3e485bf834e36fae86a54c475985c1a5e3b8bf3b))
+* **execution:** read the runs that consumed asset events in one query ([#445](https://github.com/rodrigomcoelho/airflow-rust/issues/445)) ([5d1ba64](https://github.com/rodrigomcoelho/airflow-rust/commit/5d1ba64f92af8e4dff11713a737f8132aa02b495))
+* **execution:** refuse an unreadable asset-events limit or ascending with 422 ([#444](https://github.com/rodrigomcoelho/airflow-rust/issues/444)) ([16ba8c4](https://github.com/rodrigomcoelho/airflow-rust/commit/16ba8c44f107aafd872d2dc05080c97ec89f3a18))
+* **execution:** refuse XCom reads of a task in a top-level loop region ([#446](https://github.com/rodrigomcoelho/airflow-rust/issues/446)) ([3129924](https://github.com/rodrigomcoelho/airflow-rust/commit/3129924d0e15bb711c07c501b9372838d30eb633))
+* fail instead of returning an empty extra when it cannot be decrypted ([#472](https://github.com/rodrigomcoelho/airflow-rust/issues/472)) ([96cf782](https://github.com/rodrigomcoelho/airflow-rust/commit/96cf782f0133b9913fe9e65f19ac8cf7aa277c41))
+* **image:** build the React plugin host the UI imports ([#453](https://github.com/rodrigomcoelho/airflow-rust/issues/453)) ([15a38fa](https://github.com/rodrigomcoelho/airflow-rust/commit/15a38fa8754a07b34dc55b24fccc0d2255995b01))
+* keep the triggerer running through a transient database error ([#470](https://github.com/rodrigomcoelho/airflow-rust/issues/470)) ([934b18a](https://github.com/rodrigomcoelho/airflow-rust/commit/934b18a68efadafe63ea6e9f5dd45f6738fb5b61))
+* parse the date filters of the Jobs page ([#467](https://github.com/rodrigomcoelho/airflow-rust/issues/467)) ([3cb45ac](https://github.com/rodrigomcoelho/airflow-rust/commit/3cb45acedd5ab8a212d65e4c65c21081ca10eeae))
+* proxy a backfill with an unported executor_config instead of answering 500 ([#464](https://github.com/rodrigomcoelho/airflow-rust/issues/464)) ([a11582e](https://github.com/rodrigomcoelho/airflow-rust/commit/a11582e2a233dead5c9eb70d93779686fd80bb3b))
+* read compressed serialized Dags in clear, run lookup and UI views ([#454](https://github.com/rodrigomcoelho/airflow-rust/issues/454)) ([2dfbddd](https://github.com/rodrigomcoelho/airflow-rust/commit/2dfbddda23e474d7bec1efbb504079074794a1cb))
+* read compressed serialized Dags when triggering and reading tasks ([#447](https://github.com/rodrigomcoelho/airflow-rust/issues/447)) ([e2502d7](https://github.com/rodrigomcoelho/airflow-rust/commit/e2502d7a95305f55a82263a1f125bf1ea9e3713e))
+* read the page limits of connections and variables from the configuration ([#473](https://github.com/rodrigomcoelho/airflow-rust/issues/473)) ([72ecb41](https://github.com/rodrigomcoelho/airflow-rust/commit/72ecb416ec09a9143baf656530ab866e80d3f29b))
+* release the transaction before reading a clear dry run ([#466](https://github.com/rodrigomcoelho/airflow-rust/issues/466)) ([08d727c](https://github.com/rodrigomcoelho/airflow-rust/commit/08d727cc7001bedd23ac877cde0bcd1acfd686f7))
+* **scheduler:** apply fail_fast to the failures the scheduler finds ([#479](https://github.com/rodrigomcoelho/airflow-rust/issues/479)) ([9d73d6b](https://github.com/rodrigomcoelho/airflow-rust/commit/9d73d6b8c8eb4c5b36c3fde0de0170e7ad748b1e))
+* **scheduler:** count finished tasks as events, so the loop does not sleep on them ([#457](https://github.com/rodrigomcoelho/airflow-rust/issues/457)) ([c4edf85](https://github.com/rodrigomcoelho/airflow-rust/commit/c4edf85e17519f67af0f719df16fc35e0e0c74af))
+* **scheduler:** finish the pass in hand before stopping ([#443](https://github.com/rodrigomcoelho/airflow-rust/issues/443)) ([4bd1b1c](https://github.com/rodrigomcoelho/airflow-rust/commit/4bd1b1c6a230e0c1cd4d0585253f5dbcb6a54703))
+* **scheduler:** publish a batch over one broker connection ([#448](https://github.com/rodrigomcoelho/airflow-rust/issues/448)) ([85a096b](https://github.com/rodrigomcoelho/airflow-rust/commit/85a096be08e08c60125e6a3e23c431b34bd1bff1))
+* **scheduler:** retry transient database errors and tolerate a failed heartbeat ([#440](https://github.com/rodrigomcoelho/airflow-rust/issues/440)) ([cd5fba3](https://github.com/rodrigomcoelho/airflow-rust/commit/cd5fba311776130e5ee49b929931d85d6a82582a))
+* **scheduler:** size the Dag cache from [scheduler] dag_cache_size ([#439](https://github.com/rodrigomcoelho/airflow-rust/issues/439)) ([acc71f8](https://github.com/rodrigomcoelho/airflow-rust/commit/acc71f85d8c5679b9cbf1ae423f50d13b0069284))
+* send unported clear and state patch requests to the reference ([#459](https://github.com/rodrigomcoelho/airflow-rust/issues/459)) ([4443066](https://github.com/rodrigomcoelho/airflow-rust/commit/44430660f8ebbc8ad3d38b29e591f7203caac496))
+* stop forcing trace sampling when a state change clears downstream tasks ([#480](https://github.com/rodrigomcoelho/airflow-rust/issues/480)) ([6605f97](https://github.com/rodrigomcoelho/airflow-rust/commit/6605f97c6f7d89fcb8a962ff5773e69abbbfb644))
+* **worker:** bound broker connections and mask the broker password ([#441](https://github.com/rodrigomcoelho/airflow-rust/issues/441)) ([8b3529b](https://github.com/rodrigomcoelho/airflow-rust/commit/8b3529be15ac0263f29ae7b03fc1738e91c127b9))
+* **worker:** honour [celery] worker_concurrency and celery worker -c ([#478](https://github.com/rodrigomcoelho/airflow-rust/issues/478)) ([3fdb06f](https://github.com/rodrigomcoelho/airflow-rust/commit/3fdb06fbec54c1364302e6f66f360f7239c67ce7))
+* **worker:** reuse the Execution API client across tasks ([#442](https://github.com/rodrigomcoelho/airflow-rust/issues/442)) ([dcf14de](https://github.com/rodrigomcoelho/airflow-rust/commit/dcf14de4912e8faf4935010e64891d057e997f51))
+
+
+### Performance Improvements
+
+* **api:** count dashboard states without an order 3.4.1 does not have ([#458](https://github.com/rodrigomcoelho/airflow-rust/issues/458)) ([2d849eb](https://github.com/rodrigomcoelho/airflow-rust/commit/2d849eb552f87bbb0ea98990a6bca1dd977d4b6e))
+* **api:** read each Dag version once per task instance list ([#476](https://github.com/rodrigomcoelho/airflow-rust/issues/476)) ([18f73f7](https://github.com/rodrigomcoelho/airflow-rust/commit/18f73f7b35c49da083c6c3c4a69b67832997ebef))
+* **dagproc:** do not walk the bundle again for every slice of a load ([#437](https://github.com/rodrigomcoelho/airflow-rust/issues/437)) ([cc3ac7b](https://github.com/rodrigomcoelho/airflow-rust/commit/cc3ac7b3b435317cb3cd630fcab8378f060d4bd5))
+* **dagproc:** look for duplicate dag ids with one query per file ([#474](https://github.com/rodrigomcoelho/airflow-rust/issues/474)) ([3008669](https://github.com/rodrigomcoelho/airflow-rust/commit/300866946527b6525faa091ec893b17deb7eac93))
+
+
+### Documentation
+
+* add the upgrade notes for 0.3.2 ([#484](https://github.com/rodrigomcoelho/airflow-rust/issues/484)) ([79b98cd](https://github.com/rodrigomcoelho/airflow-rust/commit/79b98cda4686f99f984bdd299a9d23957525df06))
+* remove the unused glossary and two superseded research notes ([#455](https://github.com/rodrigomcoelho/airflow-rust/issues/455)) ([adce451](https://github.com/rodrigomcoelho/airflow-rust/commit/adce451642753f310d87c0dff70bad60518800ea))
+
+
+### CI/CD
+
+* balance the parity groups by step duration ([#482](https://github.com/rodrigomcoelho/airflow-rust/issues/482)) ([c7b76c1](https://github.com/rodrigomcoelho/airflow-rust/commit/c7b76c1f0b8e0e0394f7b0fcb483c4ac4ae0b9b6))
+* check upgrade and rollback of a release candidate ([#481](https://github.com/rodrigomcoelho/airflow-rust/issues/481)) ([f5530f6](https://github.com/rodrigomcoelho/airflow-rust/commit/f5530f6c8518df64f941087d56c44586cc66e024))
+* cut releases from a release branch and soak the candidate in CI ([#460](https://github.com/rodrigomcoelho/airflow-rust/issues/460)) ([c181bea](https://github.com/rodrigomcoelho/airflow-rust/commit/c181beac6060fc56a5571ce1cbd9eb6e96f0a98b))
+
+## [0.3.1](https://github.com/rodrigomcoelho/airflow-rust/compare/v0.3.0...v0.3.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **api:** check the current state when clearing and deleting runs ([#409](https://github.com/rodrigomcoelho/airflow-rust/issues/409)) ([5451a1e](https://github.com/rodrigomcoelho/airflow-rust/commit/5451a1e0f5677d806ec6125a7c6ced8ae4e10e9b))
+* **api:** keep the Python api-server child on loopback ([#414](https://github.com/rodrigomcoelho/airflow-rust/issues/414)) ([bdd2865](https://github.com/rodrigomcoelho/airflow-rust/commit/bdd2865aa8e9a5a0880ed1aac0ccba3252f3dfe8))
+* **api:** run each bulk request in one transaction ([#417](https://github.com/rodrigomcoelho/airflow-rust/issues/417)) ([2866145](https://github.com/rodrigomcoelho/airflow-rust/commit/286614517b651c9234999385e92b78ab56190742))
+* **api:** stream proxied answers and bound how long the child may stay silent ([#415](https://github.com/rodrigomcoelho/airflow-rust/issues/415)) ([46f16fa](https://github.com/rodrigomcoelho/airflow-rust/commit/46f16fa16f70ebcb1d9c6af94984914cc1351d0e))
+* **api:** supervise the Python api-server child ([#416](https://github.com/rodrigomcoelho/airflow-rust/issues/416)) ([f3622e1](https://github.com/rodrigomcoelho/airflow-rust/commit/f3622e105c08763d7d07a69793f7d7534d336e88))
+* **api:** validate conf against the Dag params when creating a run ([#425](https://github.com/rodrigomcoelho/airflow-rust/issues/425)) ([eba771c](https://github.com/rodrigomcoelho/airflow-rust/commit/eba771cf32d8b572bc98b1ed55b452b666be16f6))
+* **compose:** drain running tasks before up replaces the api-server ([#407](https://github.com/rodrigomcoelho/airflow-rust/issues/407)) ([c407905](https://github.com/rodrigomcoelho/airflow-rust/commit/c4079056eafb3005616625d8ea86ffda17ab6c4c))
+* **dagproc:** remove the workdirs of ended dag processors ([#426](https://github.com/rodrigomcoelho/airflow-rust/issues/426)) ([510793a](https://github.com/rodrigomcoelho/airflow-rust/commit/510793ab319427636144d6d9aaed3f1e80238740))
+* **scheduler:** call the Dag run listener hooks ([#406](https://github.com/rodrigomcoelho/airflow-rust/issues/406)) ([36710a0](https://github.com/rodrigomcoelho/airflow-rust/commit/36710a0bf02f47753303bbd5a329c68a058556a5))
+* **scheduler:** create scheduled runs for plugin timetables ([#405](https://github.com/rodrigomcoelho/airflow-rust/issues/405)) ([7c45cc1](https://github.com/rodrigomcoelho/airflow-rust/commit/7c45cc16c7507d9f8eced536d067c9725eb22266))
+* **scheduler:** log heartbeat timeouts and leave a dead scheduler job without an end date ([#413](https://github.com/rodrigomcoelho/airflow-rust/issues/413)) ([ff66da5](https://github.com/rodrigomcoelho/airflow-rust/commit/ff66da5584ec99239fa633812f246502da8b7816))
+* **scheduler:** start queued runs one scheduler at a time and log state changes atomically ([#410](https://github.com/rodrigomcoelho/airflow-rust/issues/410)) ([0dbafaa](https://github.com/rodrigomcoelho/airflow-rust/commit/0dbafaac5af0cf793f4f90c0cccc841046b806d1))
+* **triggerer:** bound the runner queue and stop waiting on logs between events ([#419](https://github.com/rodrigomcoelho/airflow-rust/issues/419)) ([abd0e38](https://github.com/rodrigomcoelho/airflow-rust/commit/abd0e3898c337284d19aaa3458ffcb48ad0bc420))
+* **ui:** answer 409 when a variable import meets a concurrent insert ([#431](https://github.com/rodrigomcoelho/airflow-rust/issues/431)) ([524b85e](https://github.com/rodrigomcoelho/airflow-rust/commit/524b85e2e099dc1a150dfb1dc2617d99e55ebaf3))
+* **worker:** finish state reports on cold shutdown and survive a slot panic ([#404](https://github.com/rodrigomcoelho/airflow-rust/issues/404)) ([37e53b7](https://github.com/rodrigomcoelho/airflow-rust/commit/37e53b7b0367b1488fb00a521abdaaf82ed03bb1))
+* **worker:** keep zygote rotation from orphaning a fork request in flight ([#430](https://github.com/rodrigomcoelho/airflow-rust/issues/430)) ([60e31e5](https://github.com/rodrigomcoelho/airflow-rust/commit/60e31e5efcb99fb08cb10de9ea1c2ea4338fbf84))
+
+
+### Performance Improvements
+
+* **dagproc:** write the dag row once when it has no asset condition ([#420](https://github.com/rodrigomcoelho/airflow-rust/issues/420)) ([e53f219](https://github.com/rodrigomcoelho/airflow-rust/commit/e53f219f14cfe844730afe8ad1a96ac88d8edb3e))
+* **triggerer:** do not reload running triggers every second ([#418](https://github.com/rodrigomcoelho/airflow-rust/issues/418)) ([f109ac5](https://github.com/rodrigomcoelho/airflow-rust/commit/f109ac5ceefe53f6c7c4827c2bef5a97cb8d1771))
+
+
+### Documentation
+
+* fix stale steps in the READMEs, upgrade guide and component notes ([#452](https://github.com/rodrigomcoelho/airflow-rust/issues/452)) ([8e24e34](https://github.com/rodrigomcoelho/airflow-rust/commit/8e24e34d64f86ee7a2cad903d731d9760fb3c620))
+* fix the upgrade guide order and name the cosign version needed ([#424](https://github.com/rodrigomcoelho/airflow-rust/issues/424)) ([a409cac](https://github.com/rodrigomcoelho/airflow-rust/commit/a409cac5d4eb4df37ecc633044b5744cfe257d0e))
+* name 0.3.0 as the latest release in the READMEs ([#436](https://github.com/rodrigomcoelho/airflow-rust/issues/436)) ([efc8fc2](https://github.com/rodrigomcoelho/airflow-rust/commit/efc8fc2a75bd72049387f3b60246a395e1c6617f))
+* refresh the port map and the gap inventories against main ([#451](https://github.com/rodrigomcoelho/airflow-rust/issues/451)) ([d3e2192](https://github.com/rodrigomcoelho/airflow-rust/commit/d3e2192fffbe7525b424bb3588618d30bc3a1bd1))
+* release patches sooner, with a shorter soak ([#435](https://github.com/rodrigomcoelho/airflow-rust/issues/435)) ([51efd56](https://github.com/rodrigomcoelho/airflow-rust/commit/51efd56495fbb94df628ba810f579896f9926b6b))
+
 ## [0.3.0](https://github.com/rodrigomcoelho/airflow-rust/compare/v0.2.0...v0.3.0) (2026-12-28)
 
 

@@ -539,6 +539,7 @@ step "worker/bridge" sh harness/worker/bridge.sh
 step "worker/secrets" sh harness/worker/secrets.sh
 step "worker/hardening" sh harness/worker/hardening.sh
 step "worker/queues" sh harness/worker/queues.sh
+step "worker/mixed_queue" bash harness/worker/mixed_queue.sh
 step "worker/late_ack" sh harness/worker/late_ack.sh
 step "worker/results" sh harness/worker/results.sh
 step "worker/executor_events" sh harness/worker/executor_events.sh
@@ -571,17 +572,27 @@ if [ "$WITH_REPLAY" = "1" ]; then
 fi
 
 if [ "$LIST_GROUPS" = "1" ]; then
-  # One line per group: the steps it runs, in declaration order. Round-robin, so the groups
-  # stay balanced in count whatever the step list is.
+  # One line per group: the steps it runs, in declaration order. Longest step first into the
+  # lightest group, by the seconds of harness/step-seconds.txt; a step not listed there counts
+  # as 120 s.
   grouped=()
-  for group in $(seq 0 $((NIGHTLY_GROUPS - 1))); do
-    line=""
-    for index in "${!names[@]}"; do
-      [ $((index % NIGHTLY_GROUPS)) -eq "$group" ] || continue
-      line+="${line:+ }${names[$index]}"
-    done
+  while IFS= read -r line; do
     grouped+=("$line")
-  done
+  done < <(
+    printf '%s\n' ${names[@]+"${names[@]}"} |
+      awk 'FILENAME != "-" { seconds[$1] = $2; next }
+        NF { print (($1 in seconds) ? seconds[$1] : 120), FNR, $1 }' harness/step-seconds.txt - |
+      sort -k1,1nr -k2,2n |
+      awk -v n="$NIGHTLY_GROUPS" '{
+        best = 0
+        for (g = 1; g < n; g++) if (load[g] + 0 < load[best] + 0) best = g
+        load[best] += $1
+        print best, $2, $3
+      }' |
+      sort -k1,1n -k2,2n |
+      awk -v n="$NIGHTLY_GROUPS" '{ line[$1] = line[$1] (line[$1] == "" ? "" : " ") $3 }
+        END { for (g = 0; g < n; g++) print line[g] }'
+  )
   # Every step exactly once: together the groups are the whole list, none twice.
   for line in "${grouped[@]}"; do
     printf '%s\n' "$line" | tr ' ' '\n' | grep -v '^$'

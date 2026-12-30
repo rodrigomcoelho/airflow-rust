@@ -7,5 +7,5 @@ reference
 harness
 logs
 plugins
-node_modules
+**/node_modules
 **/target

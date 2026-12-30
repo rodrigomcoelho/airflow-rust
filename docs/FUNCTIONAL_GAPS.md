@@ -19,7 +19,9 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 
 | ID | Missing compared with 3.4.1 | Severity |
 |---|---|---|
-| UI-01 | The image does not build the React plugin host (`crates/airflow-ui/plugin-host`), so React plugins (`react_apps`, React `ui_actions`) do not load in the Rust UI; `AIRFLOW__RUST_UI__MODE=react` serves the original UI | missing |
+| UI-01 | A React plugin is mounted in its own `MemoryRouter`: its `Link` and `useNavigate` do not move the real page, and `useParams` does not see the page's route parameters | wrong |
+| UI-02 | The plugin host ships Chakra UI 3.37.0 and React Router 7.18.5; 3.4.1 declares `~3.38.0` and `^7.18.7` | cosmetic |
+| UI-03 | No test mounts a plugin in the host: CI only imports the module in a browser | missing |
 
 ## Execution API (`crates/airflow-execution`)
 
@@ -27,7 +29,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 |---|---|---|
 | EX-13 | Only HS512 `jwt_secret`: `jwt_private_key_path`, `trusted_jwks_url`, `jwt_algorithm` and `jwt_kid` are not supported (a warning names the first two at start) | missing |
 | EX-15 | The API version header is negotiated, but only some version-dependent behaviour is applied; older Task SDKs mostly get head-shape answers | wrong |
-| EX-20 | Clear answers 501 for `run_on_latest_version` / `rerun_with_latest_version` and for mapped and loop selections | missing |
+| EX-20 | Execution API clear answers 501 for `run_on_latest_version` / `rerun_with_latest_version` and for mapped and loop selections (the REST API and UI send those to the Python api-server) | missing |
 | EX-25 | `previous-successful-dagrun` ignores archived attempts, so an archived attempt gets all-null | cosmetic |
 | EX-27 | A custom `PartitionMapper` class, or a `strftime`/`strptime` directive the port lacks, records the asset event but does not queue that consumer | missing |
 | EX-28 | `deferred` without `classpath` answers 400, the reference 422 | cosmetic |
@@ -41,8 +43,8 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | WK-04 | No Celery task or worker events: Flower and event monitors see no worker | missing |
 | WK-05 | Remote control answers `ping` and applies `revoke` (without `terminate`); no `shutdown`, `active_queues` or add/cancel consumer | missing |
 | WK-06 | Only `ExecuteTask` workloads are decoded (no `ExecuteCallback`) | missing |
-| WK-08 | `airflow celery worker` accepts only `-q` and `-n`; any other flag exits 2 | missing |
-| WK-09 | Concurrency comes only from `RUST_WORKER_CONCURRENCY` (default 16); `[celery] worker_concurrency`, `worker_autoscale`, pool and umask options are not read | ignored |
+| WK-08 | `airflow celery worker` accepts only `-q`, `-n` and `-c`; any other flag exits 2 | missing |
+| WK-09 | `[celery] worker_autoscale`, pool and umask options are not read | ignored |
 | WK-10 | Result backend: only `db+postgresql`; others are named at start and disabled. `flower_*`, `extra_celery_config`, `celery_app_name` and `[celery_result_backend_transport_options]` are not read | missing |
 | WK-12 | One Celery or one `LocalExecutor` only: multiple or per-team executors are refused, `executor_config` is ignored, and an unknown task executor is not rejected at parse time | missing |
 | WK-13 | No KubernetesExecutor (nor the hybrid Celery/Local Kubernetes ones) | missing |
@@ -74,9 +76,9 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 | DP-02 | Task callbacks of an S3-style pinned run carry no `version_data` | missing |
 | DP-03 | The job row does not record bundle or team names | cosmetic |
 | DP-04 | A file parse timeout creates an import error and stales its Dags; 3.4.1 keeps them | wrong |
-| DP-05 | No `parsing_pre_import_modules` and no `file_parsing_sort_mode` | ignored |
+| DP-05 | No `file_parsing_sort_mode` | ignored |
 | DP-06 | No parse statistics table, `dag_processing.*` metrics or per-file log files | missing |
-| DP-07 | Import errors of deleted files stay until the bundle is deactivated; no import error listeners | wrong |
+| DP-07 | No import error listeners | missing |
 | DP-08 | The multi-team checks on plugin classes and timetables are not ported | missing |
 | DP-13 | `--num-runs` counts loop passes, not parses per file | wrong |
 
@@ -125,7 +127,7 @@ The shared pool reads `[database] sql_alchemy_pool_enabled`, `sql_alchemy_pool_s
 | CFG-03 | `[kubernetes_executor]`, `kubernetes_queue` | no Kubernetes executor |
 | CFG-08 | `[logging] celery_logging_level`, `json_logs`, `task_logs_to_stdout`, `task_log_prefix_template`, `log_formatter_class` | ignored |
 | CFG-09 | `[triggerer] shared_stream_*` | ignored |
-| CFG-11 | `[dag_processor] file_parsing_sort_mode`, `print_stats_interval`, `parsing_pre_import_modules`, `dag_version_inflation_check_level` | ignored |
+| CFG-11 | `[dag_processor] file_parsing_sort_mode`, `print_stats_interval`, `dag_version_inflation_check_level` | ignored |
 | CFG-13 | `[logging] dag_processor_log_target`, `dag_processor_log_format`, `dag_processor_child_process_log_directory` | logs go to stdout/stderr only |
 | CFG-15 | `[api] workers`, `worker_timeout`, `worker_refresh_*` (one Rust process) | ignored |
 | CFG-16 | `airflow.cfg`: error texts differ from the reference's tracebacks | cosmetic |

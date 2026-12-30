@@ -21,20 +21,34 @@ fn redact(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };
-    let (authority, tail) = match rest.split_once('/') {
-        Some((authority, tail)) => (authority, Some(tail)),
-        None => (rest, None),
+    // Query passwords are masked first: theirs may hold an `@` that ends no credentials.
+    let rest = match rest.split_once('?') {
+        Some((base, query)) => {
+            let query: Vec<String> = query
+                .split('&')
+                .map(|pair| match pair.split_once('=') {
+                    Some((key, _)) if key.to_ascii_lowercase().contains("password") => {
+                        format!("{key}=***")
+                    }
+                    _ => pair.to_string(),
+                })
+                .collect();
+            format!("{base}?{}", query.join("&"))
+        }
+        None => rest.to_string(),
     };
-    let Some((userinfo, host)) = authority.rsplit_once('@') else {
-        return url.to_string();
+    // The last `@` ends the credentials: a password may itself hold `@`, `/` or `?`.
+    let (userinfo, rest) = match rest.rsplit_once('@') {
+        Some((userinfo, rest)) => (Some(userinfo), rest),
+        None => (None, rest.as_str()),
     };
-    let user = userinfo.split_once(':').map_or("", |(user, _)| user);
-    let mut redacted = format!("{scheme}://{user}:***@{host}");
-    if let Some(tail) = tail {
-        redacted.push('/');
-        redacted.push_str(tail);
+    match userinfo {
+        Some(userinfo) => {
+            let user = userinfo.split_once(':').map_or("", |(user, _)| user);
+            format!("{scheme}://{user}:***@{rest}")
+        }
+        None => format!("{scheme}://{rest}"),
     }
-    redacted
 }
 
 /// Where the broker URL came from, for an error a user must act on: the service override, the
@@ -56,7 +70,10 @@ fn broker_source(override_var: &str) -> String {
 }
 
 fn connection(url: &str) -> Result<redis::Connection, redis::RedisError> {
-    airflow_executor::RedisTls::broker_client(url)?.get_connection()
+    broker::connect(
+        &airflow_executor::RedisTls::broker_client(url)?,
+        broker::SOCKET_TIMEOUT,
+    )
 }
 
 /// `[celery_broker_transport_options] visibility_timeout`, Airflow's 24 h default.
@@ -97,6 +114,15 @@ fn hold(in_flight: &InFlight, slot: usize, delivery: Option<broker::Delivery>) {
         .unwrap_or_else(PoisonError::into_inner) = delivery;
 }
 
+/// Python workers never read the hold lists, so a stopping worker empties them.
+fn release_held(url: &str, queues: &[String]) {
+    if let Err(err) =
+        connection(url).and_then(|mut connection| broker::release_held(&mut connection, queues))
+    {
+        eprintln!("airflow-worker: cannot release held messages: {err}");
+    }
+}
+
 /// Kombu restores its unacked messages when the worker closes: put back what the slots still hold,
 /// instead of leaving it for the visibility timeout. Timeouts keep a dead broker from blocking exit.
 fn restore_in_flight(url: &str, in_flight: &InFlight) {
@@ -109,10 +135,8 @@ fn restore_in_flight(url: &str, in_flight: &InFlight) {
     }
     let timeout = Duration::from_secs(5);
     let restored = airflow_executor::RedisTls::broker_client(url)
-        .and_then(|client| client.get_connection_with_timeout(timeout))
+        .and_then(|client| broker::connect(&client, timeout))
         .and_then(|mut connection| {
-            connection.set_read_timeout(Some(timeout))?;
-            connection.set_write_timeout(Some(timeout))?;
             for delivery in &held {
                 broker::restore_by_tag(&mut connection, &delivery.tag, false, None)?;
             }
@@ -144,7 +168,7 @@ fn contain_panic(
 }
 
 /// One consumer slot: `worker_prefetch_multiplier=1` means one in-flight task per slot, so the
-/// slot blocks in `BRPOP` between tasks (ADR-046) and keeps one warm bridge across that lifetime.
+/// slot blocks in [`broker::pop`] between tasks (ADR-046, ADR-131) and keeps one warm bridge.
 /// Every popped message is tracked in kombu's unacked hash until it is acked, so a crash or a
 /// failed start restores instead of losing it.
 #[allow(clippy::too_many_arguments)]
@@ -167,6 +191,8 @@ fn consume(
     // Kombu's Redis transport is round-robin: the queue just served goes to the end of the order,
     // so a busy queue cannot starve the others. Each slot keeps its own order.
     let mut order = queues.to_vec();
+    // Idle slots then wait on different queues.
+    order.rotate_left(slot % queues.len().max(1));
     let mut bridge = Bridge::new(slot, config.clone());
     let mut pops: u64 = 0;
     // A broker restart must not kill the slot (and, with every slot dead, the process): reconnect
@@ -200,7 +226,11 @@ fn consume(
             }
             let delivery = match broker::pop(&mut connection, &order) {
                 Ok(Some(delivery)) => delivery,
-                Ok(None) => continue,
+                // The blocking wait covers one queue: wait on the next one.
+                Ok(None) => {
+                    order.rotate_left(1);
+                    continue;
+                }
                 Err(err) => {
                     eprintln!("airflow-worker: slot {slot} lost the broker: {err}");
                     break;
@@ -268,6 +298,16 @@ fn consume(
         }
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// `RUST_WORKER_CONCURRENCY` (also set by `celery worker -c`), else `[celery] worker_concurrency`,
+/// else Celery's Airflow default of 16. A value that is not a positive number is skipped.
+fn resolve_concurrency(override_var: Option<&str>, configured: Option<&str>) -> usize {
+    [override_var, configured]
+        .into_iter()
+        .flatten()
+        .find_map(|value| value.trim().parse().ok().filter(|value| *value > 0))
+        .unwrap_or(16)
 }
 
 /// Kombu's Redis transport serves queues round-robin: the queue just popped goes to the end of
@@ -530,11 +570,10 @@ fn main() {
         queues.as_deref(),
         configured_default.as_deref(),
     );
-    let concurrency: usize = std::env::var("RUST_WORKER_CONCURRENCY")
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(16);
+    let concurrency = resolve_concurrency(
+        std::env::var("RUST_WORKER_CONCURRENCY").ok().as_deref(),
+        airflow_config::get("celery", "worker_concurrency").as_deref(),
+    );
     let signal_pipe = match airflow_worker::sys::install_shutdown_signal_pipe() {
         Ok(pipe) => Some(pipe),
         Err(err) => {
@@ -644,6 +683,7 @@ fn main() {
     for slot in slots {
         let _ = slot.join();
     }
+    release_held(&url, &queues);
     if cold_started.load(Ordering::Acquire) {
         // The signal thread owns the exit status of a cold shutdown (128+signal): the killed
         // slots return early, and main must not race it with an EX_OK exit.
@@ -659,6 +699,13 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concurrency_reads_the_override_then_the_configuration() {
+        assert_eq!(super::resolve_concurrency(Some("4"), Some("8")), 4);
+        assert_eq!(super::resolve_concurrency(None, Some("8")), 8);
+        assert_eq!(super::resolve_concurrency(Some("0"), Some("x")), 16);
+    }
+
     use super::{connection, redact, rotate_to_end, settle};
 
     #[test]
@@ -708,6 +755,18 @@ mod tests {
             "redis://localhost:6379/0"
         );
         assert_eq!(redact("unix:///tmp/redis.sock"), "unix:///tmp/redis.sock");
+        assert_eq!(
+            redact("redis://:ab/cd@host:6379/0"),
+            "redis://:***@host:6379/0"
+        );
+        assert_eq!(
+            redact("redis://host/0?password=secret&db=1"),
+            "redis://host/0?password=***&db=1"
+        );
+        assert_eq!(
+            redact("redis://host/0?password=p@ss"),
+            "redis://host/0?password=***"
+        );
     }
 
     /// A broker that is down is a logged error, not a panic that kills the slot thread.

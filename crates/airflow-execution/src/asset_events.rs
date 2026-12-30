@@ -5,6 +5,8 @@
 //! `DagRunAssetReference`), and `models/asset.py:912-922` (the `dagrun_asset_event` and
 //! `asset_alias_asset_event` associations).
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
@@ -69,36 +71,42 @@ fn event_json(row: &sqlx::postgres::PgRow, created: Value) -> Result<Value, sqlx
     }))
 }
 
-/// `created_dagruns`: the runs that consumed this event (`models/asset.py:912-916`).
-async fn created_dagruns(pool: &PgPool, event_id: i32) -> Result<Value, ExecutionError> {
+/// `created_dagruns`: the runs that consumed each event (`models/asset.py:912-916`), read in one
+/// query for the whole answer.
+async fn created_dagruns(
+    pool: &PgPool,
+    event_ids: &[i32],
+) -> Result<HashMap<i32, Vec<Value>>, ExecutionError> {
     let rows = sqlx::query(
         r#"
-        select d.dag_id, d.run_id, d.logical_date, d.start_date, d.end_date, d.state,
-               d.data_interval_start, d.data_interval_end, d.partition_key
+        select dae.event_id, d.dag_id, d.run_id, d.logical_date, d.start_date, d.end_date,
+               d.state, d.data_interval_start, d.data_interval_end, d.partition_key
           from dagrun_asset_event dae
           join dag_run d on d.id = dae.dag_run_id
-         where dae.event_id = $1
+         where dae.event_id = any($1)
          order by d.id
         "#,
     )
-    .bind(event_id)
+    .bind(event_ids)
     .fetch_all(pool)
     .await?;
-    let mut runs = Vec::with_capacity(rows.len());
+    let mut runs: HashMap<i32, Vec<Value>> = HashMap::new();
     for row in &rows {
-        runs.push(json!({
-            "run_id": row.try_get::<String, _>("run_id")?,
-            "dag_id": row.try_get::<String, _>("dag_id")?,
-            "logical_date": isoformat_utc(row.try_get("logical_date")?),
-            "start_date": isoformat_utc(row.try_get("start_date")?),
-            "end_date": isoformat_utc(row.try_get("end_date")?),
-            "state": row.try_get::<Option<String>, _>("state")?,
-            "data_interval_start": isoformat_utc(row.try_get("data_interval_start")?),
-            "data_interval_end": isoformat_utc(row.try_get("data_interval_end")?),
-            "partition_key": row.try_get::<Option<String>, _>("partition_key")?,
-        }));
+        runs.entry(row.try_get("event_id")?)
+            .or_default()
+            .push(json!({
+                "run_id": row.try_get::<String, _>("run_id")?,
+                "dag_id": row.try_get::<String, _>("dag_id")?,
+                "logical_date": isoformat_utc(row.try_get("logical_date")?),
+                "start_date": isoformat_utc(row.try_get("start_date")?),
+                "end_date": isoformat_utc(row.try_get("end_date")?),
+                "state": row.try_get::<Option<String>, _>("state")?,
+                "data_interval_start": isoformat_utc(row.try_get("data_interval_start")?),
+                "data_interval_end": isoformat_utc(row.try_get("data_interval_end")?),
+                "partition_key": row.try_get::<Option<String>, _>("partition_key")?,
+            }));
     }
-    Ok(Value::Array(runs))
+    Ok(runs)
 }
 
 enum Bind {
@@ -156,10 +164,15 @@ async fn run(
         }
         None => statement.fetch_all(pool).await?,
     };
+    let ids = rows
+        .iter()
+        .map(|row| row.try_get("id"))
+        .collect::<Result<Vec<i32>, _>>()?;
+    let mut runs = created_dagruns(pool, &ids).await?;
     let mut events = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let id: i32 = row.try_get("id")?;
-        events.push(event_json(row, created_dagruns(pool, id).await?)?);
+    for (row, id) in rows.iter().zip(ids) {
+        let created = runs.remove(&id).unwrap_or_default();
+        events.push(event_json(row, Value::Array(created))?);
     }
     Ok(json!({ "asset_events": events }))
 }
