@@ -15,7 +15,7 @@ stay in Python**, on the CPython of the 3.4.1 image. The goal is that Python run
 ## Status
 
 This section and [Performance](#performance-preliminary) describe the `main` branch. The
-[Quick start](#quick-start) installs the latest release, `0.3.0` (2026-12-29); changes merged after
+[Quick start](#quick-start) installs the latest release, `0.3.2`; changes merged after <!-- x-release-please-version -->
 it are not in that image.
 
 Behaviour is compared with Apache Airflow 3.4.1 by the scripts in [`harness/`](harness/), which run
@@ -252,7 +252,7 @@ Apache Airflow version is compatibility metadata, not the project version: `airf
 
 | rust-airflow | Apache Airflow |
 | --- | --- |
-| `0.1.x` to `0.3.x` (latest: `0.3.0`) | `3.4.1` |
+| `0.1.x` to `0.3.x` (latest: `0.3.2`) | `3.4.1` | <!-- x-release-please-version -->
 
 Release images are published for linux/amd64 and linux/arm64 under
 `ghcr.io/rodrigomcoelho/airflow-rust`:

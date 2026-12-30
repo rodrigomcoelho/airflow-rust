@@ -15,7 +15,7 @@ continuam em Python**, no CPython da imagem 3.4.1. A meta é que o Python rode s
 ## Status
 
 Esta seção e a de [Desempenho](#desempenho-preliminar) descrevem o branch `main`. O
-[Início rápido](#início-rápido) instala a última release, `0.3.0` (2026-12-29); o que foi mesclado depois
+[Início rápido](#início-rápido) instala a última release, `0.3.2`; o que foi mesclado depois <!-- x-release-please-version -->
 dela não está nessa imagem.
 
 O comportamento é comparado com o Apache Airflow 3.4.1 pelos scripts em [`harness/`](harness/), que
@@ -251,7 +251,7 @@ e `GET /api/v2/version` continuam reportando `3.4.1` por paridade, e o mesmo val
 
 | rust-airflow | Apache Airflow |
 | --- | --- |
-| `0.1.x` a `0.3.x` (última: `0.3.0`) | `3.4.1` |
+| `0.1.x` a `0.3.x` (última: `0.3.2`) | `3.4.1` | <!-- x-release-please-version -->
 
 As imagens de release são publicadas para linux/amd64 e linux/arm64 em
 `ghcr.io/rodrigomcoelho/airflow-rust`:
