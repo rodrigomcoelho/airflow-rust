@@ -338,7 +338,21 @@ for prefix in "trigger " "Trigger fired event"; do
   log_lines "$logging_file" "$prefix" | sed -E 's|/[^/ ]+__[^/]+/|/<run>/|; s|\(ID [0-9]+\)|(ID <id>)|'
 done
 printf 'print-in-file: %s\n' "$(grep -c logging-trigger-print "$logging_file" || true)"
-printf 'flood-lines: %s\n' "$(wc -l < "$flood_file" | tr -d ' ')"
+# 3.4.1 closes a trigger's file when the trigger finishes, and lines still in the log socket go to
+# the triggerer's own output instead: count those too. The native triggerer must have all in the file.
+flood_lines() {
+  {
+    cat "$flood_file"
+    if [ "$MODE" != "--rust" ]; then
+      $COMPOSE logs airflow-triggerer 2>/dev/null | grep -F "run_id=$run_id " | grep -F 'task_id=flood '
+    fi
+  } | grep -c 'flood-line ' || true
+}
+for _ in $(seq 1 30); do
+  [ "$(flood_lines)" -ge 5000 ] && break
+  sleep 1
+done
+printf 'flood-lines: %s\n' "$(flood_lines)"
 printf 'flood-dropped: %s\n' "$(grep -c 'were dropped' "$flood_file" || true)" 
 
 # Two triggerers at once: each trigger runs in exactly one of them.
