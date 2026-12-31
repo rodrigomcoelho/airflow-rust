@@ -21,6 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use airflow_bundle::BundleSpec;
@@ -100,6 +101,10 @@ pub struct BundleRefreshes {
     idle_timeout: Duration,
     last_check: Option<Instant>,
     next_id: u64,
+    /// `[dag_processor] stale_bundle_cleanup_interval`; `None` turns the cleanup off.
+    pub cleanup_interval: Option<Duration>,
+    last_cleanup: Option<Instant>,
+    cleanup: Option<JoinHandle<()>>,
 }
 
 impl BundleRefreshes {
@@ -124,7 +129,44 @@ impl BundleRefreshes {
             idle_timeout: IDLE_TIMEOUT,
             last_check: None,
             next_id: 1,
+            cleanup_interval: None,
+            last_cleanup: None,
+            cleanup: None,
         }
+    }
+
+    /// `_cleanup_stale_bundle_versions`: Airflow's own cleanup, which skips a checkout whose
+    /// `BundleVersionLock` somebody holds. Without a versioned bundle it has nothing to do, so
+    /// no interpreter is started.
+    fn clean_stale_versions(&mut self, specs: &[BundleSpec]) {
+        let Some(interval) = self.cleanup_interval else {
+            return;
+        };
+        if !specs.iter().any(|spec| spec.supports_versioning)
+            || self.last_cleanup.is_some_and(|at| at.elapsed() < interval)
+            || self.cleanup.as_ref().is_some_and(|run| !run.is_finished())
+        {
+            return;
+        }
+        let Some((program, arguments)) = self.child.split_first() else {
+            return;
+        };
+        let mut command = tokio::process::Command::new(program);
+        // Its own group and no kill on drop: a stop must not leave half a checkout behind.
+        command
+            .args(arguments)
+            .arg("--cleanup-bundles")
+            .stdin(Stdio::null())
+            .stdout(std::io::stderr())
+            .process_group(0);
+        self.last_cleanup = Some(Instant::now());
+        self.cleanup = Some(tokio::spawn(async move {
+            match command.status().await {
+                Ok(status) if status.success() => {}
+                Ok(status) => eprintln!("airflow-dagproc: stale bundle cleanup: {status}"),
+                Err(err) => eprintln!("airflow-dagproc: stale bundle cleanup: {err}"),
+            }
+        }));
     }
 
     /// The working copy of a bundle, or `None` when a non-local bundle has not been fetched yet.
@@ -164,6 +206,7 @@ impl BundleRefreshes {
     /// Queue every bundle that is due, at most one call per bundle. Returns immediately: the
     /// child runs in the runner task.
     pub fn tick(&mut self, specs: &[BundleSpec]) {
+        self.clean_stale_versions(specs);
         let now = Instant::now();
         if self
             .last_check
@@ -507,6 +550,27 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_versioned_bundle_starts_the_cleanup_once_per_interval() {
+        let dir = temp_dir("cleanup");
+        let marker = dir.join("runs");
+        let child = fake_child(&dir, &format!("echo \"$1\" >> {}\n", marker.display()));
+        let mut refreshes = refreshes(child);
+        refreshes.cleanup_interval = Some(Duration::from_secs(300));
+        refreshes.clean_stale_versions(&[spec("local", true)]);
+        assert!(refreshes.cleanup.is_none());
+        refreshes.clean_stale_versions(&[spec("git", false)]);
+        refreshes
+            .cleanup
+            .take()
+            .expect("started")
+            .await
+            .expect("run");
+        refreshes.clean_stale_versions(&[spec("git", false)]);
+        assert!(refreshes.cleanup.is_none(), "not due yet");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "--cleanup-bundles\n");
     }
 
     #[test]

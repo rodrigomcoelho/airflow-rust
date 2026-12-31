@@ -73,7 +73,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 
 | ID | Missing compared with 3.4.1 | Severity |
 |---|---|---|
-| DP-02 | Stale versioned bundle checkouts are not cleaned (dag processor and worker disk grows with each version); task callbacks of an S3-style pinned run carry no `version_data` | missing |
+| DP-02 | Task callbacks of an S3-style pinned run carry no `version_data` | missing |
 | DP-03 | The job row does not record bundle or team names | cosmetic |
 | DP-04 | A file parse timeout creates an import error and stales its Dags; 3.4.1 keeps them | wrong |
 | DP-05 | No `file_parsing_sort_mode` | ignored |
@@ -127,7 +127,7 @@ The shared pool reads `[database] sql_alchemy_pool_enabled`, `sql_alchemy_pool_s
 | CFG-03 | `[kubernetes_executor]`, `kubernetes_queue` | no Kubernetes executor |
 | CFG-08 | `[logging] celery_logging_level`, `json_logs`, `task_logs_to_stdout`, `task_log_prefix_template`, `log_formatter_class` | ignored |
 | CFG-09 | `[triggerer] shared_stream_*` | ignored |
-| CFG-11 | `[dag_processor] file_parsing_sort_mode`, `print_stats_interval`, `stale_bundle_cleanup_*`, `dag_version_inflation_check_level` | ignored |
+| CFG-11 | `[dag_processor] file_parsing_sort_mode`, `print_stats_interval`, `dag_version_inflation_check_level` | ignored |
 | CFG-13 | `[logging] dag_processor_log_target`, `dag_processor_log_format`, `dag_processor_child_process_log_directory` | logs go to stdout/stderr only |
 | CFG-15 | `[api] workers`, `worker_timeout`, `worker_refresh_*` (one Rust process) | ignored |
 | CFG-16 | `airflow.cfg`: error texts differ from the reference's tracebacks | cosmetic |

@@ -173,6 +173,13 @@ cli_config_interpolation_ab() {
     # Both sides failing every read would compare equal too.
     grep -qx '### interp ten0 exit=0' /tmp/suite-cli-config-interpolation-rust.txt
 }
+git_bundle_ab() {
+  # `info` lines quote logs, which differ.
+  sh harness/bundle/run.sh original > /tmp/suite-git-bundle-original.txt &&
+    sh harness/bundle/run.sh --rust > /tmp/suite-git-bundle-rust.txt &&
+    diff <(grep -v '^info' /tmp/suite-git-bundle-original.txt) \
+      <(grep -v '^info' /tmp/suite-git-bundle-rust.txt)
+}
 engine_args_ab() {
   sh harness/db/engine-args.sh original > /tmp/suite-engine-args-original.txt &&
     sh harness/db/engine-args.sh --rust > /tmp/suite-engine-args-rust.txt &&
@@ -391,6 +398,7 @@ step "dagproc/pool" sh harness/dagproc/pool.sh
 step "dagproc/next-run" sh harness/dagproc/next-run.sh
 step "dagproc/bundles" sh harness/dagproc/bundles.sh
 step "dagproc/bundle-daemon" sh harness/dagproc/bundle-daemon.sh
+step "dagproc/git-bundle" git_bundle_ab
 step "dagproc/discovery" sh harness/dagproc/discovery.sh
 step "dagproc/discovery-gap" sh harness/dagproc/discovery_gap.sh
 step "dagproc/write" sh harness/dagproc/write.sh
