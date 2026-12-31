@@ -92,13 +92,22 @@ psql_q "insert into import_error (id, \"timestamp\", filename, source_reference,
                  '2026-01-15 11:00:00+00', 'unregistered_bundle_file.py', null,
                  '$BUNDLE', 'bundle import error';" >/dev/null
 
+# A view URL, signed as the dag processor signs it and rendered with each row's version.
+sign() {
+  $COMPOSE exec -T airflow-dag-processor python -c "import sys; from airflow.dag_processing.bundles.manager import _sign_bundle_url; print(_sign_bundle_url(sys.argv[1], sys.argv[2]))" "$1" "$BUNDLE" < /dev/null | tail -1 | tr -d '\r'
+}
+SIGNED="$(sign 'https://example.com/tree/{version}/{subdir}')"
+psql_q "update dag_bundle set signed_url_template='$SIGNED', template_params='{\"subdir\": \"dags\"}', version='v1'
+          where name='$BUNDLE';
+        update dag_version set bundle_version='v0' where dag_id='$DAG';" >/dev/null
+
 call() {
   local label="$1" path="$2" token="${3:-$REST}"
   printf '### %s\n' "$label"
   curl -sS -o /tmp/dag-bundles-body.json -w 'status=%{http_code}\n' \
     -H "Authorization: Bearer $token" "$BASE$path"
   .venv/bin/python -m json.tool /tmp/dag-bundles-body.json 2>/dev/null |
-    sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/<ts>/g; s/"last_parse_duration": [^,}]*/"last_parse_duration": <dur>/g' ||
+    sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/<ts>/g; s/"last_parse_duration": [^,}]*/"last_parse_duration": <dur>/g; s/"id": "[0-9a-f-]{36}"/"id": "<id>"/g' ||
     cat /tmp/dag-bundles-body.json
   echo
 }
@@ -123,15 +132,26 @@ call() {
   call list-one-dag "/api/v2/dagBundles" "$ONE"
   call detail-one-dag "/api/v2/dagBundles/$BUNDLE" "$ONE"
   call files-one-dag "/api/v2/dagBundles/$BUNDLE/files" "$ONE"
+  call versions "/api/v2/dags/$DAG/dagVersions"
   call count "/ui/dagBundles/count"
   call count-op "/ui/dagBundles/count" "$OP"
   call count-viewer "/ui/dagBundles/count" "$VIEWER"
   call count-one-dag "/ui/dagBundles/count" "$ONE"
   printf '### no-token\n'
   curl -sS -o /dev/null -w 'status=%{http_code}\n' "$BASE/api/v2/dagBundles/$BUNDLE"
+  # A template with a format spec, a conversion and an index.
+  SIGNED="$(sign 'https://example.com/fmt/{version:.1}/{subdir!s:>6}/{version[1]}')"
+  psql_q "update dag_bundle set signed_url_template='$SIGNED' where name='$BUNDLE'" >/dev/null
+  call list-format "/api/v2/dagBundles?limit=2"
+  call detail-format "/api/v2/dagBundles/$BUNDLE"
+  call versions-format "/api/v2/dags/$DAG/dagVersions"
 } > /tmp/dag-bundles-out.txt
+for url in https://example.com/tree/v1/dags https://example.com/tree/v0/dags \
+    'https://example.com/fmt/v/  dags/1' 'https://example.com/fmt/v/  dags/0'; do
+  grep -qF "$url" /tmp/dag-bundles-out.txt || { echo "no bundle_url $url" >&2; exit 1; }
+done
 if [ "$MODE" = "--rust" ]; then
-  if grep -Eq '^GET (/api/v2/dagBundles|/ui/dagBundles/count)' "$FALLBACK_LOG"; then
+  if grep -Eq '^GET (/api/v2/dagBundles|/ui/dagBundles/count|/api/v2/dags/[^ ]+/dagVersions)' "$FALLBACK_LOG"; then
     echo "dag bundles reads fell back to the original:" >&2
     cat "$FALLBACK_LOG" >&2
     exit 1

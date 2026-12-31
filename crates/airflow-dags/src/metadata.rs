@@ -245,7 +245,7 @@ fn reference_command(command: &str) -> Option<String> {
         .then(|| command.replace("metadata_child.py", "metadata_reference_child.py"))
 }
 
-async fn run_child(request: &Value) -> Result<Value, String> {
+pub(crate) async fn run_child(request: &Value) -> Result<Value, String> {
     let command = child_command()?;
     let mut child = tokio::process::Command::new("sh")
         .arg("-c")

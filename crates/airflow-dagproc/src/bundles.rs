@@ -468,6 +468,7 @@ mod tests {
             custom_importers: false,
             refresh_interval: Some(300.0),
             supports_versioning: !local,
+            url_template: None,
         }
     }
 

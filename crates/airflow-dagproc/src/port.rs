@@ -3669,6 +3669,7 @@ done
             custom_importers: true,
             refresh_interval: None,
             supports_versioning: false,
+            url_template: None,
         };
         let files = processor
             .scan_python_bundle(&spec, "/container/root", &host_root)
@@ -5375,6 +5376,7 @@ done
                 custom_importers: false,
                 refresh_interval: Some(0.0),
                 supports_versioning: false,
+                url_template: None,
             }])
             .await
             .expect("cleanup");

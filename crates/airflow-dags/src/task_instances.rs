@@ -1612,7 +1612,12 @@ pub(crate) async fn version_by_id(
     .bind(id)
     .fetch_optional(pool)
     .await?;
-    row.as_ref().map(crate::dag_versions::from_row).transpose()
+    let mut version = row
+        .as_ref()
+        .map(crate::dag_versions::from_row)
+        .transpose()?;
+    crate::bundle_links::fill(pool, version.as_mut_slice()).await?;
+    Ok(version)
 }
 
 /// `map_index` addresses one expansion row; without it the query takes whichever row the task has.
