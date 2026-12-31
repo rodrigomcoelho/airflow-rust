@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.3.4](https://github.com/rodrigomcoelho/airflow-rust/compare/v0.3.3...v0.3.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* record the bundle version so runs execute the code they were created with ([#461](https://github.com/rodrigomcoelho/airflow-rust/issues/461)) ([0be3fdc](https://github.com/rodrigomcoelho/airflow-rust/commit/0be3fdc127f098e4b00c6a6a30bd236c8cabb533))
+* remove stale bundle version checkouts like Airflow 3.4.1 ([#462](https://github.com/rodrigomcoelho/airflow-rust/issues/462)) ([ac3af05](https://github.com/rodrigomcoelho/airflow-rust/commit/ac3af054a5b4b1b13c716685bee50fe1f9306d87))
+
+
+### Performance Improvements
+
+* **dagproc:** parse every file under one shared warm parent ([#488](https://github.com/rodrigomcoelho/airflow-rust/issues/488)) ([0a409f2](https://github.com/rodrigomcoelho/airflow-rust/commit/0a409f2bb2ae052dbf3437330f6a598e6b735ec4))
+
+
+### Documentation
+
+* add the upgrade notes for 0.3.3 ([#491](https://github.com/rodrigomcoelho/airflow-rust/issues/491)) ([b1a8668](https://github.com/rodrigomcoelho/airflow-rust/commit/b1a8668f5b953947359d196736a8938ff11106af))
+* name the latest release in the READMEs and let the release update it ([#490](https://github.com/rodrigomcoelho/airflow-rust/issues/490)) ([4aa3f8f](https://github.com/rodrigomcoelho/airflow-rust/commit/4aa3f8fd982e457e72e4f894dbb60ae19f7aef5d))
+
+
+### CI/CD
+
+* build the git bundle step's image from the registry cache, without the UI ([#502](https://github.com/rodrigomcoelho/airflow-rust/issues/502)) ([d017045](https://github.com/rodrigomcoelho/airflow-rust/commit/d017045cdcb7c24be5244350c31e3cde69e880a5))
+
+
+### Dependencies
+
+* port the 0.3.2 release files to main ([#489](https://github.com/rodrigomcoelho/airflow-rust/issues/489)) ([8df1d06](https://github.com/rodrigomcoelho/airflow-rust/commit/8df1d06dcc16edb68fcc63f99f9fc735e88c5fd7))
+* port the 0.3.3 release files to main ([#505](https://github.com/rodrigomcoelho/airflow-rust/issues/505)) ([9c4728d](https://github.com/rodrigomcoelho/airflow-rust/commit/9c4728d23ab74c983f8006ef64ddd8e2a4bab290))
+
 ## [0.3.3](https://github.com/rodrigomcoelho/airflow-rust/compare/v0.3.2...v0.3.3) (2026-12-31)
 
 

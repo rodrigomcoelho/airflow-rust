@@ -15,7 +15,7 @@ continuam em Python**, no CPython da imagem 3.4.1. A meta é que o Python rode s
 ## Status
 
 Esta seção e a de [Desempenho](#desempenho-preliminar) descrevem o branch `main`. O
-[Início rápido](#início-rápido) instala a última release, `0.3.3`; o que foi mesclado depois <!-- x-release-please-version -->
+[Início rápido](#início-rápido) instala a última release, `0.3.4`; o que foi mesclado depois <!-- x-release-please-version -->
 dela não está nessa imagem.
 
 O comportamento é comparado com o Apache Airflow 3.4.1 pelos scripts em [`harness/`](harness/), que
@@ -120,7 +120,7 @@ lançado (veja [Compilar a partir do código-fonte](#compilar-a-partir-do-códig
 ### Baixar o arquivo do compose
 
 ```bash
-curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.3/docker-compose.yaml' # x-release-please-version
+curl -Lfo docker-compose.yaml 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.4/docker-compose.yaml' # x-release-please-version
 ```
 
 O arquivo é salvo como `docker-compose.yaml` para os comandos `docker compose` abaixo o
@@ -140,7 +140,7 @@ printf '%s\n' AIRFLOW__CORE__LOAD_EXAMPLES=false _AIRFLOW_WWW_USER_USERNAME=airf
 Esses comandos funcionam sem alteração em bash, zsh e fish. Baixe o DAG de exemplo:
 
 ```bash
-curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.3/dags/canary.py' # x-release-please-version
+curl -Lfo dags/canary.py 'https://raw.githubusercontent.com/rodrigomcoelho/airflow-rust/v0.3.4/dags/canary.py' # x-release-please-version
 ```
 
 O `AIRFLOW_UID` é o dono dos diretórios montados; no macOS use `50000` se aparecerem avisos de
@@ -251,7 +251,7 @@ e `GET /api/v2/version` continuam reportando `3.4.1` por paridade, e o mesmo val
 
 | rust-airflow | Apache Airflow |
 | --- | --- |
-| `0.1.x` a `0.3.x` (última: `0.3.3`) | `3.4.1` | <!-- x-release-please-version -->
+| `0.1.x` a `0.3.x` (última: `0.3.4`) | `3.4.1` | <!-- x-release-please-version -->
 
 As imagens de release são publicadas para linux/amd64 e linux/arm64 em
 `ghcr.io/rodrigomcoelho/airflow-rust`:
