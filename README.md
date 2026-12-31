@@ -14,7 +14,7 @@ stay in Python**, on the CPython of the 3.4.1 image. The goal is that Python run
 
 ## Status
 
-This section and [Performance](#performance-preliminary) describe the `main` branch. The
+This section describes the `main` branch; [Performance](#performance-preliminary) names what it measured. The
 [Quick start](#quick-start) installs the latest release, `0.3.3`; changes merged after <!-- x-release-please-version -->
 it are not in that image.
 
@@ -59,27 +59,35 @@ deployments or another auth manager). Details, not all updated to the latest com
 
 ### Against Apache Airflow 3.4.1
 
-Rust stack at commit `e836fc0f` (2026-12-26) against the original, on an arm64 Mac (Docker VM with
-4 vCPU and 8 GiB), same Dags and configuration, one stack at a time,
+Release `0.3.3` (the published image) against the original, measured on 2026-12-31 on an arm64 Mac
+(Docker VM with 4 vCPU and 8 GiB), same Dags and configuration, one stack at a time,
 `dag_file_processor_timeout` raised to 1800 s on both. Harness: [`harness/bench`](harness/bench/README.md).
 
 | Metric | 143 Dags: Airflow | 143 Dags: Rust | 1199 Dags: Airflow | 1199 Dags: Rust |
 |---|---:|---:|---:|---:|
-| Steady memory, all services (MiB) | ~1775 | ~869 | ~1701 | ~761 |
-| Cold parse (s) | 27.7 | 9.4 | 73.7 | 20.6 |
-| Dag file edit seen, p50 (s) | 0.76 | 0.92 | not measured | not measured |
-| Dag file added / removed (s) | 1.51 / 2.01 | 0.55 / 1.04 | not measured | not measured |
-| Throughput (tasks/s, 240 tasks) | 12.1 | 10.6 | 7.9 | 9.8 |
-| Dag processor memory (MiB) | 226 | 269 | 254 | 285 |
+| Steady memory, all services (MiB) | ~1797 | ~767 | ~1856 | ~785 |
+| Cold parse (s) | 26.9 | 8.6 | 70.0 | 22.8 |
+| Dag file edit seen, p50 (s) | 0.54 | 1.55 | 2.33 | 0.53 |
+| Dag file edit seen, p95 (s) | 2.49 | 3.11 | 11.03 | 2.31 |
+| Dag file added / removed (s) | 0.71 / 2.07 | 0.91 / 0.89 | 2.14 / 1.98 | 0.38 / 1.09 |
+| Throughput (tasks/s, 240 tasks) | 13.6 | 24.9 | 9.4 | 23.5 |
+| Dag processor memory (MiB) | 229 | 147 | 256 | 169 |
 
-Read with care: 143 Dags is the median of 3 runs, 1199 Dags is a single run, other programs were
-running on the host, and throughput varied a lot between runs. In the 1199 Dags run the Rust worker
-measured 3 MiB against 118 MiB with 143 Dags, so that Rust memory total is probably too low. The UI
-and the API under load were not measured. **The Rust stack was worse at picking up an edited file,
-at Dag processor memory and at throughput with 143 Dags.**
+Each value is the median of 3 runs; a run has 10 edits and one added and removed file. **The Rust
+stack was slower to pick up an edited file and an added file with 143 Dags** (cause not
+investigated), and its Postgres used more memory (included in the totals).
 
-The benchmark is older than several changes now on `main` (the worker pre-import below among them)
-and was not repeated after them.
+The dag processor was also run alone for a 10 minute window, on another set of Dag files, part of
+them importing provider operators (one run per cell):
+
+| Dag processor alone | 100 files: Airflow | 100 files: Rust | 1000 files: Airflow | 1000 files: Rust |
+|---|---:|---:|---:|---:|
+| First full parse (s) | 13.0 | 8.8 | 38.3 | 29.8 |
+| CPU (% of one core) | 20 | 11 | 175 | 77 |
+| Memory, mean working set (MiB) | 420 | 354 | 456 | 276 |
+
+Other desktop programs were running on the host. The UI, the API under load and x86 were not
+measured.
 
 ### Worker pre-import (Rust before and after)
 

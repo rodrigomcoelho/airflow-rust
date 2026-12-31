@@ -14,7 +14,7 @@ continuam em Python**, no CPython da imagem 3.4.1. A meta é que o Python rode s
 
 ## Status
 
-Esta seção e a de [Desempenho](#desempenho-preliminar) descrevem o branch `main`. O
+Esta seção descreve o branch `main`; a de [Desempenho](#desempenho-preliminar) diz o que mediu. O
 [Início rápido](#início-rápido) instala a última release, `0.3.3`; o que foi mesclado depois <!-- x-release-please-version -->
 dela não está nessa imagem.
 
@@ -59,27 +59,34 @@ multi-team ou outro auth manager). Os detalhes, nem todos atualizados até o úl
 
 ### Contra o Apache Airflow 3.4.1
 
-Stack Rust no commit `e836fc0f` (2026-12-26) contra o original, em um Mac arm64 (VM do Docker com
-4 vCPU e 8 GiB), mesmas DAGs e configuração, um stack por vez,
+Release `0.3.3` (a imagem publicada) contra o original, medida em 2026-12-31 em um Mac arm64
+(VM do Docker com 4 vCPU e 8 GiB), mesmas DAGs e configuração, um stack por vez,
 `dag_file_processor_timeout` elevado para 1800 s nos dois. Harness: [`harness/bench`](harness/bench/README.md).
 
 | Métrica | 143 DAGs: Airflow | 143 DAGs: Rust | 1199 DAGs: Airflow | 1199 DAGs: Rust |
 |---|---:|---:|---:|---:|
-| Memória estável, todos os serviços (MiB) | ~1775 | ~869 | ~1701 | ~761 |
-| Parse a frio (s) | 27,7 | 9,4 | 73,7 | 20,6 |
-| Edição de arquivo de DAG percebida, p50 (s) | 0,76 | 0,92 | não medido | não medido |
-| Arquivo de DAG adicionado / removido (s) | 1,51 / 2,01 | 0,55 / 1,04 | não medido | não medido |
-| Vazão (tasks/s, 240 tasks) | 12,1 | 10,6 | 7,9 | 9,8 |
-| Memória do dag processor (MiB) | 226 | 269 | 254 | 285 |
+| Memória estável, todos os serviços (MiB) | ~1797 | ~767 | ~1856 | ~785 |
+| Parse a frio (s) | 26,9 | 8,6 | 70,0 | 22,8 |
+| Edição de arquivo de DAG percebida, p50 (s) | 0,54 | 1,55 | 2,33 | 0,53 |
+| Edição de arquivo de DAG percebida, p95 (s) | 2,49 | 3,11 | 11,03 | 2,31 |
+| Arquivo de DAG adicionado / removido (s) | 0,71 / 2,07 | 0,91 / 0,89 | 2,14 / 1,98 | 0,38 / 1,09 |
+| Vazão (tasks/s, 240 tasks) | 13,6 | 24,9 | 9,4 | 23,5 |
+| Memória do dag processor (MiB) | 229 | 147 | 256 | 169 |
 
-Leia com cuidado: 143 DAGs é a mediana de 3 execuções, 1199 DAGs é uma única execução, havia outros
-programas rodando na máquina e a vazão variou muito entre execuções. Na execução com 1199 DAGs o
-worker Rust mediu 3 MiB, contra 118 MiB com 143 DAGs, então esse total de memória do Rust
-provavelmente está baixo demais. A UI e a API sob carga não foram medidas. **O stack Rust foi pior
-para perceber um arquivo editado, na memória do dag processor e na vazão com 143 DAGs.**
+Cada valor é a mediana de 3 execuções; uma execução tem 10 edições e um arquivo adicionado e
+removido. **O stack Rust foi mais lento para perceber um arquivo editado e um arquivo adicionado com
+143 DAGs** (causa não investigada), e o Postgres dele usou mais memória (incluída nos totais).
 
-O benchmark é anterior a várias mudanças que já estão no `main` (entre elas o pré-import do worker
-abaixo) e não foi repetido depois delas.
+O dag processor também foi executado sozinho por uma janela de 10 minutos, em outro conjunto de
+arquivos de DAG, parte deles importando operators de providers (uma execução por célula):
+
+| Dag processor sozinho | 100 arquivos: Airflow | 100 arquivos: Rust | 1000 arquivos: Airflow | 1000 arquivos: Rust |
+|---|---:|---:|---:|---:|
+| Primeiro parse completo (s) | 13,0 | 8,8 | 38,3 | 29,8 |
+| CPU (% de um núcleo) | 20 | 11 | 175 | 77 |
+| Memória, working set médio (MiB) | 420 | 354 | 456 | 276 |
+
+Havia outros programas rodando na máquina. A UI, a API sob carga e x86 não foram medidos.
 
 ### Pré-import no worker (Rust antes e depois)
 
