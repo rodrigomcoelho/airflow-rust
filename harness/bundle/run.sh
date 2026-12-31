@@ -7,7 +7,7 @@
 #
 # Own compose project on host port 8080: a running airflow-original stack is stopped and restored.
 # Prints one line per fact, the same on both stacks. --rust builds the image unless
-# AIRFLOW_IMAGE_NAME is set.
+# AIRFLOW_IMAGE_NAME or BT_IMAGE (an image already built) is set.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
