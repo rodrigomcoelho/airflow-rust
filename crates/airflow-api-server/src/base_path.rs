@@ -129,10 +129,10 @@ mod tests {
         assert!(native.contains("3.4.1"), "{native}");
         assert_eq!(get(&app, "/api/v2/version").await.1, native);
 
-        let (_, proxied) = get(&app, "/airflow/auth/login/?next=%2Fairflow%2Fdags").await;
+        let (_, proxied) = get(&app, "/airflow/pluginsv2/x?next=%2Fairflow%2Fdags").await;
         assert_eq!(
             proxied,
-            "original /airflow/auth/login/?next=%2Fairflow%2Fdags"
+            "original /airflow/pluginsv2/x?next=%2Fairflow%2Fdags"
         );
     }
 }

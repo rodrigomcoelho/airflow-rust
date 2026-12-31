@@ -507,7 +507,7 @@ fn base_headers(
     }
 }
 
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+pub(super) fn accepts_gzip(headers: &HeaderMap) -> bool {
     headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|value| value.to_str().ok())
@@ -538,7 +538,7 @@ fn content_type_excluded(content_type: &str) -> bool {
         )
 }
 
-fn gzip_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn gzip_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     encoder.write_all(bytes).ok()?;
     encoder.finish().ok()
@@ -2060,7 +2060,7 @@ fn decompress_asset(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn http_date(timestamp: i64) -> String {
+pub(super) fn http_date(timestamp: i64) -> String {
     chrono::DateTime::from_timestamp(timestamp, 0)
         .unwrap_or_else(chrono::Utc::now)
         .format("%a, %d %b %Y %H:%M:%S GMT")
@@ -2084,7 +2084,7 @@ fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
         })
 }
 
-fn parse_http_date(value: &str) -> Option<i64> {
+pub(super) fn parse_http_date(value: &str) -> Option<i64> {
     chrono::NaiveDateTime::parse_from_str(value.trim(), "%a, %d %b %Y %H:%M:%S GMT")
         .ok()
         .map(|time| time.and_utc().timestamp())

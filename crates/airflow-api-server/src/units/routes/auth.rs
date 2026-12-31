@@ -76,10 +76,16 @@ pub(super) fn router() -> Router<Original> {
 }
 
 async fn route_fab_login(State(original): State<Original>, req: Request) -> Response {
+    if simple_auth_native() {
+        return simple_auth::handle_page(original, req).await;
+    }
     fab_login::handle_login(original, req).await
 }
 
 async fn route_fab_login_no_slash(State(original): State<Original>, req: Request) -> Response {
+    if simple_auth_native() {
+        return simple_auth::handle_page(original, req).await;
+    }
     fab_login::handle_login_no_slash(original, req).await
 }
 
@@ -92,10 +98,16 @@ async fn route_fab_logout_slash(State(original): State<Original>, req: Request) 
 }
 
 async fn route_fab_static(State(original): State<Original>, req: Request) -> Response {
+    if simple_auth_native() {
+        return simple_auth::handle_static(original, req).await;
+    }
     fab_login::handle_static(original, req).await
 }
 
 async fn route_fab_index(State(original): State<Original>, req: Request) -> Response {
+    if simple_auth_native() {
+        return simple_auth::handle_page(original, req).await;
+    }
     fab_login::handle_index(original, req).await
 }
 
@@ -117,7 +129,7 @@ async fn route_fab_api(State(original): State<Original>, req: Request) -> Respon
     fab_api::handle(original, req).await
 }
 
-/// The three routes below are `SimpleAuthManager`'s; another manager's belong to the original.
+/// Whether this is a `SimpleAuthManager` route; another manager's belongs to the original.
 fn simple_auth_native() -> bool {
     ::airflow_auth::simple::enabled() && !sent_to_original("AIRFLOW_FAB")
 }
