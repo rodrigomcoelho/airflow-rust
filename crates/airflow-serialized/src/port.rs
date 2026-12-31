@@ -95,6 +95,8 @@ pub struct DagWrite<'a> {
     pub dag_id: &'a str,
     pub bundle_name: &'a str,
     pub bundle_version: Option<&'a str>,
+    /// `BundleVersion.data`, for example an S3 manifest.
+    pub version_data: Option<&'a Value>,
     pub data: &'a Value,
     pub fileloc: &'a str,
     pub source_code: &'a str,
@@ -342,6 +344,7 @@ pub async fn write_dag(
         dag_id,
         bundle_name,
         bundle_version,
+        version_data,
         data: original_data,
         fileloc,
         source_code,
@@ -354,7 +357,7 @@ pub async fn write_dag(
         select s.id::text as serialized_id, s.dag_hash, s.last_updated,
                s.dag_version_id::text as version_id, s.data->'dag'->'deadline' as deadlines,
                s.data_compressed as data_compressed,
-               v.version_number, v.bundle_name, v.bundle_version
+               v.version_number, v.bundle_name, v.bundle_version, v.version_data
           from serialized_dag s
           join dag_version v on v.id = s.dag_version_id
          where s.dag_id = $1
@@ -431,6 +434,13 @@ pub async fn write_dag(
         let stored_hash: String = row.try_get("dag_hash")?;
         let stored_bundle: Option<String> = row.try_get("bundle_name")?;
         let stored_version: Option<String> = row.try_get("bundle_version")?;
+        // A SQL NULL and a JSON null both mean no manifest.
+        let stored_data = row
+            .try_get::<Option<sqlx::types::Json<Value>>, _>("version_data")?
+            .map(|value| value.0)
+            .filter(|value| !value.is_null());
+        let metadata_moved =
+            stored_version.as_deref() != bundle_version || stored_data.as_ref() != version_data;
         if stored_hash == hash && stored_bundle.as_deref() == Some(bundle_name) {
             let updates = plan.as_ref().map(DeadlinePlan::name_updates).unwrap_or(&[]);
             let serialized_id: String = row.get("serialized_id");
@@ -447,7 +457,7 @@ pub async fn write_dag(
                 .await?;
                 rewrote = done.rows_affected() > 0;
             }
-            if stored_version.as_deref() == bundle_version && updates.is_empty() {
+            if !metadata_moved && updates.is_empty() {
                 return Ok(if rewrote {
                     Outcome::Updated
                 } else {
@@ -457,13 +467,14 @@ pub async fn write_dag(
             if !updates.is_empty() {
                 apply_name_updates(tx, updates).await?;
             }
-            if stored_version.as_deref() != bundle_version {
+            if metadata_moved {
                 // Only the bundle metadata moved: keep the version, refresh it and the code row.
                 sqlx::query(
-                    "update dag_version set bundle_version = $2, last_updated = now() where id = $1::uuid",
+                    "update dag_version set bundle_version = $2, version_data = $3, last_updated = now() where id = $1::uuid",
                 )
                 .bind(row.get::<String, _>("version_id"))
                 .bind(bundle_version)
+                .bind(version_data.map(sqlx::types::Json))
                 .execute(&mut **tx)
                 .await?;
                 update_code(tx, dag_id, fileloc, source_code, language).await?;
@@ -509,11 +520,12 @@ pub async fn write_dag(
                 }
             }
             sqlx::query(
-                "update dag_version set bundle_name = $2, bundle_version = $3, last_updated = now() where id = $1::uuid",
+                "update dag_version set bundle_name = $2, bundle_version = $3, version_data = $4, last_updated = now() where id = $1::uuid",
             )
             .bind(&version_id)
             .bind(bundle_name)
             .bind(bundle_version)
+            .bind(version_data.map(sqlx::types::Json))
             .execute(&mut **tx)
             .await?;
             update_code(tx, dag_id, fileloc, source_code, language).await?;
@@ -588,7 +600,7 @@ pub async fn write_dag(
         r#"
         insert into dag_version (id, version_number, dag_id, bundle_name, bundle_version,
                                  version_data, created_at, last_updated)
-        values ($1::uuid, $2, $3, $4, $5, null, now(), now())
+        values ($1::uuid, $2, $3, $4, $5, $6, now(), now())
         "#,
     )
     .bind(&version_id)
@@ -596,6 +608,7 @@ pub async fn write_dag(
     .bind(dag_id)
     .bind(bundle_name)
     .bind(bundle_version)
+    .bind(version_data.map(sqlx::types::Json))
     .execute(&mut **tx)
     .await?;
     let serialized_id = uuid::Uuid::now_v7().to_string();

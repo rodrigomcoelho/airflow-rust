@@ -73,7 +73,7 @@ Severity: `wrong` (different result), `ignored` (setting or behaviour silently w
 
 | ID | Missing compared with 3.4.1 | Severity |
 |---|---|---|
-| DP-02 | Bundle versions are not recorded on Dag versions, and stale bundle versions are not cleaned | missing |
+| DP-02 | Stale versioned bundle checkouts are not cleaned (dag processor and worker disk grows with each version); task callbacks of an S3-style pinned run carry no `version_data` | missing |
 | DP-03 | The job row does not record bundle or team names | cosmetic |
 | DP-04 | A file parse timeout creates an import error and stales its Dags; 3.4.1 keeps them | wrong |
 | DP-05 | No `file_parsing_sort_mode` | ignored |
