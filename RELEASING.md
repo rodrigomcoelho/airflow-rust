@@ -26,7 +26,7 @@ A release is cut from a `release/X.Y.x` branch, so `main` stays open while the c
 validated (ADR-133). In the diagram, "push" and "release PR" mean that branch.
 
 ```
-push to main or release/X.Y.x
+push to release/X.Y.x (image.yml also runs on main)
   │
   ├─ image.yml ──────────────► build and test only (no image tags published)
   │    └─ quickstart.yml ────► compose from the commit under test, image built in the run
@@ -73,7 +73,7 @@ unreleased code, build from a checkout with `compose.build.yaml`.
 
 ## 2. The release PR
 
-`release-please` runs on every push to `main` and `release/**` with Conventional Commits and keeps one
+`release-please` runs on every push to `release/X.Y.x` with Conventional Commits and keeps one
 open release PR per branch, titled `chore: release X.Y.Z`. The PR contains:
 
 - `CHANGELOG.md`
@@ -91,22 +91,32 @@ mismatched `Cargo.lock`.
 
 ## Release branch
 
-At the freeze, create `release/X.Y.x` from `main`, with `X.Y` taken from the title of the open
-release PR (`chore: release X.Y.Z`):
+There is no release PR on `main`, so read the version from the commits since the last release:
 
 ```bash
-git fetch origin && git push origin origin/main:refs/heads/release/X.Y.x
+git fetch origin
+base=$(git show origin/main:release-please-config.json | jq -r '."last-release-sha"')
+git log --format=%s "$base"..origin/main | grep -E '^(feat(\([^)]*\))?!?|[a-z]+(\([^)]*\))?!):'
 ```
 
-release-please then opens a second release PR that targets the branch. That one is released. The
-release PR on `main` stays open and **must not be merged**.
+A line means a minor release: at the freeze, create `release/X.Y.x` from `main`, with `Y` one above
+the last release (until `1.0.0` a breaking change bumps the minor too):
+
+```bash
+git push origin origin/main:refs/heads/release/X.Y.x
+```
+
+No line means a patch: cherry-pick the fixes to the branch of the current line.
+
+release-please then opens the release PR that targets the branch, and computes its version from the
+manifest and the commits.
 
 - A fix lands on `main` first, through a normal PR. Then it is cherry-picked on a branch from
   `release/X.Y.x` and merged with a PR into `release/X.Y.x` (`git cherry-pick -x <commit on main>`,
   keeping the commit title, so the changelog has it). No other commit goes to a release branch.
 - A patch of an older line uses the branch of that line, see [Patch an older line](#patch-an-older-line).
-- The branch is cut from a `main` that has a feature since the last release only for a minor release:
-  the RC workflow refuses a version that does not belong to `X.Y`.
+- A new branch is cut from `main` only for a minor release: the RC workflow refuses a version that
+  does not belong to `X.Y`.
 
 ### After the promotion
 
@@ -119,10 +129,10 @@ The release commit is on the branch only, so bring it to `main` in a PR titled
    `.release-please-manifest.json`, `Cargo.toml`, `Cargo.lock`, the READMEs and
    `docker-compose.yaml`.
 2. In the same PR set `"last-release-sha"` at the top level of `release-please-config.json` to
-   `git merge-base origin/main origin/release/X.Y.x`. Without it release-please on `main` cannot
-   find `vX.Y.Z` in its history and lists up to 500 old commits in the next changelog. Fixes that
-   were cherry-picked appear again in that changelog; remove them from the release PR if needed.
-3. Close the old release PR of `main` if release-please does not rewrite it.
+   `git merge-base origin/main origin/release/X.Y.x`. A release branch cut later from `main` does
+   not have `vX.Y.Z` in its history; without this, release-please lists up to 500 old commits in its
+   changelog. Fixes that were cherry-picked appear again in that changelog; remove them from the
+   release PR if needed.
 
 ### Patch an older line
 
@@ -375,5 +385,5 @@ actionlint
 cargo build --workspace --locked
 cargo test --workspace --locked
 gh auth token | xargs -I{} release-please release-pr --dry-run --token={} \
-  --repo-url=rodrigomcoelho/airflow-rust --target-branch=main   # or release/X.Y.x
+  --repo-url=rodrigomcoelho/airflow-rust --target-branch=release/X.Y.x
 ```

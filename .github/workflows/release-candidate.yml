@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: Branch of the release PR (release/X.Y.x, or main)
+        description: Branch of the release PR (release/X.Y.x)
         # No default: after a freeze, an RC of main would outrank the RC of the release branch.
         required: true
         type: string

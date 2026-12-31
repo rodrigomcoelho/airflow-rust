@@ -2,8 +2,8 @@ name: Release please
 
 on:
   push:
-    # release/X.Y.x is cut at the freeze of a release (RELEASING.md).
-    branches: [main, 'release/[0-9]+.[0-9]+.x']
+    # Only release branches get a release PR: a release is never cut from main (RELEASING.md).
+    branches: ['release/[0-9]+.[0-9]+.x']
 
 permissions:
   contents: read

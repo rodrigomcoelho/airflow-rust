@@ -2508,3 +2508,13 @@ cada vez num pai novo, para que só o culpado receba o erro. Substitui o "pooler
 Consequences: uma cópia dos módulos, compartilhada por copy-on-write. A reciclagem
 (`RUST_DAGPROC_POOL_RECYCLE`) vale por pedido em voo: o pai é trocado após o limite vezes
 `parsing_processes`.
+
+## ADR-135: No release PR on main
+
+Context: release-please also kept a release PR on `main`. It was never merged (ADR-133) and read as
+the pending release.
+Decision: release-please runs only on `release/X.Y.x`. The maintainer picks the branch name of a
+minor release from the commits since `last-release-sha` (command in `RELEASING.md`); release-please
+on the branch computes the version itself. The port step and `last-release-sha` stay, because the
+next release branch is cut from `main`.
+Alternative rejected: keeping the PR and labelling it, which still leaves a mergeable PR open.
