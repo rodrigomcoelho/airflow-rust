@@ -1,5 +1,12 @@
 # Upgrading and rolling back
 
+## 0.3.3 to 0.3.4
+
+Behaviour that changes with 0.3.4:
+
+- The Celery worker needs Redis 6.0 or newer as broker: it now waits for a message with a fractional
+  timeout, which older servers reject. The compose file ships Redis 7.2.
+
 ## 0.3.2 to 0.3.3
 
 The database schema and the compose file settings do not change. Follow the steps of
