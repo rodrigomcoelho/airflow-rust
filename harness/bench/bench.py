@@ -1398,21 +1398,14 @@ def build_image() -> None:
         build_log = build_root / "build.log"
         started = time.monotonic()
         print(f"Building {BENCH_IMAGE} from this checkout ...", flush=True)
-        run_logged(
-            [
-                "docker",
-                "build",
-                "--no-cache-filter",
-                "ui",
-                "-t",
-                BENCH_IMAGE,
-                "-f",
-                str(dockerfile),
-                str(REPO),
-            ],
-            build_log,
-            timeout=3600,
-        )
+        # The `build` stage goes first and alone: BuildKit would compile it together with the
+        # `ui` stage, which runs an 8 GiB VM out of memory.
+        for extra in (["--target", "build"], ["--no-cache-filter", "ui", "-t", BENCH_IMAGE]):
+            run_logged(
+                ["docker", "build", *extra, "-f", str(dockerfile), str(REPO)],
+                build_log,
+                timeout=3600,
+            )
         print(f"Built {BENCH_IMAGE} in {time.monotonic() - started:.1f}s", flush=True)
     finally:
         shutil.rmtree(build_root, ignore_errors=True)
