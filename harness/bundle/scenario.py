@@ -12,7 +12,7 @@ BASE = "http://localhost:8080"
 TASKS = "airflow-scheduler" if LOCAL else "airflow-worker"
 ENV = dict(os.environ)
 if RUST:
-    ENV.setdefault("AIRFLOW_IMAGE_NAME", "rust-airflow:bundle-test")
+    ENV.setdefault("AIRFLOW_IMAGE_NAME", ENV.get("BT_IMAGE") or "rust-airflow:bundle-test")
 FAILED = []
 
 
@@ -367,7 +367,7 @@ def rollback():
 
 
 def main():
-    if RUST and "AIRFLOW_IMAGE_NAME" not in os.environ:
+    if RUST and "AIRFLOW_IMAGE_NAME" not in os.environ and not os.environ.get("BT_IMAGE"):
         subprocess.run(["docker", "build", "-q", "-t", ENV["AIRFLOW_IMAGE_NAME"], "."], check=True,
                        stdout=subprocess.DEVNULL)
     # Port 8080: the shared reference stack stops for the run and comes back after it.
