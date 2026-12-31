@@ -1720,6 +1720,8 @@ def _callback_payload(entry: dict, env) -> dict:
     """
     BundleDagBag, execute_callbacks, classes, log = env
     try:
+        from airflow.dag_processing.bundles.base import BundleVersionLock
+
         file, bundle_path = entry["file"], entry["bundle_path"]
         if entry.get("bundle_version") is not None:
             # A pinned run's callbacks run the code of its version (`prepare_callback_bundle`).
@@ -1735,18 +1737,22 @@ def _callback_payload(entry: dict, env) -> dict:
                     bundle.initialize()
                     bundle_path = str(bundle.path)
                     file = f"{bundle_path}/{entry['filepath']}"
-        bag = BundleDagBag(
-            dag_folder=file,
-            bundle_path=bundle_path,
-            bundle_name=entry["bundle_name"],
-            load_op_links=False,
-        )
-        requests = [
-            classes[item["req_class"]].from_json(item["req_data"])
-            for item in entry["requests"]
-        ]
-        execute_callbacks(bag, requests, log)
-        return {"file": entry["file"], "count": len(requests)}
+        # Locked only after the checkout, as 3.4.1 does: a failed one must leave no tracking file.
+        with BundleVersionLock(
+            bundle_name=entry["bundle_name"], bundle_version=entry.get("bundle_version")
+        ):
+            bag = BundleDagBag(
+                dag_folder=file,
+                bundle_path=bundle_path,
+                bundle_name=entry["bundle_name"],
+                load_op_links=False,
+            )
+            requests = [
+                classes[item["req_class"]].from_json(item["req_data"])
+                for item in entry["requests"]
+            ]
+            execute_callbacks(bag, requests, log)
+            return {"file": entry["file"], "count": len(requests)}
     except BaseException:
         return {"file": entry.get("file"), "error": traceback.format_exc()}
 
@@ -2058,11 +2064,18 @@ def main() -> int:
     parser.add_argument("--bundles", action="store_true")
     parser.add_argument("--discover")
     parser.add_argument("--pool", action="store_true")
+    parser.add_argument("--cleanup-bundles", action="store_true")
     parser.add_argument("--serializer", choices=("python", "rust"))
     args = parser.parse_args()
 
     if args.pool:
         return run_pool()
+    if args.cleanup_bundles:
+        from airflow.dag_processing.bundles.base import BundleUsageTrackingManager
+
+        with _manager_context():
+            BundleUsageTrackingManager().remove_stale_bundle_versions()
+        return 0
     if args.discover:
         json.dump(discover(args.discover), sys.stdout)
         sys.stdout.write("\n")
