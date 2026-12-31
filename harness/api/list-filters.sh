@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Issue #14: native list filters. Seeds one failed and one upstream_failed task instance and a
 # failed Dag run on the canary, a task-group fixture for `task_group_id`, and XCom rows for the
-# `exclude_internal_keys` filter. A filter the native list does not implement must still be
-# delegated to the reference, never dropped.
+# `exclude_internal_keys` filter. A filter is never dropped.
 set -euo pipefail
 exec < /dev/null
 cd "$(dirname "$0")/../.."
@@ -460,16 +459,79 @@ PY
   raw "$TI?state=bogus&limit=-1"
   raw "$TI?order_by=nope&state=failed"
 } >> /tmp/list-filters-out.txt
-if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&
-   grep -E 'task_group_id|exclude_internal_keys|map_index' "$FALLBACK_LOG" >/dev/null; then
-  echo "task_group_id/exclude_internal_keys/map_index fell back to the original:" >&2
-  grep -E 'task_group_id|exclude_internal_keys|map_index' "$FALLBACK_LOG" >&2
+psql_q "update asset_event set partition_key='2026-11-19' where id=990802" >/dev/null
+# The order matters here, unlike in `show`.
+listed() {
+  local path="$1"
+  printf '### %s\n' "$path"
+  local code
+  code=$(curl -sS -o /tmp/list-filters-body.json -w '%{http_code}' \
+    -H "Authorization: Bearer $REST" "$BASE$path")
+  printf 'status=%s ' "$code"
+  python3 - <<'PY'
+import json
+body = json.load(open("/tmp/list-filters-body.json"))
+if "xcom_entries" in body:
+    rows = [row["key"] for row in body["xcom_entries"]]
+elif "dag_versions" in body:
+    rows = ["%s:%s:%s" % (row["dag_id"], row["version_number"], row["bundle_name"]) for row in body["dag_versions"]]
+else:
+    rows = ["%s:%s" % (row["source_task_id"], row["partition_key"]) for row in body.get("asset_events", [])]
+print("total=%s rows=%s" % (body.get("total_entries"), ",".join(rows)))
+PY
+}
+# An archived attempt that kept its XCom: 3.4.1 lists only the current attempt's rows.
+psql_q "insert into task_instance
+        select (jsonb_populate_record(ti, jsonb_build_object(
+                  'id', '00000000-0000-7000-8000-000000000408', 'working_set', null, 'try_number', 99))).*
+          from task_instance ti
+         where ti.dag_id='example_task_group' and ti.run_id='group_1'
+           and ti.task_id='section_2.task_1' and ti.working_set;
+        insert into xcom_v2 (id, task_instance_id, key, value, \"timestamp\", dag_result)
+        values (gen_random_uuid(), '00000000-0000-7000-8000-000000000408', 'archived_only', '1'::jsonb,
+                '2026-11-19T00:00:03Z', false)" >/dev/null
+{
+  # XCom filters and ordering, dagVersions filters and the asset event partition-key regexp.
+  for query in order_by=key order_by=-key 'order_by=timestamp&order_by=-key' 'order_by=-run_after&order_by=key' \
+      'order_by=map_index&order_by=-key' 'xcom_key=visible_key' 'xcom_key_pattern=VISIBLE%7Cflow' \
+      'xcom_key_prefix_pattern=visible_' 'dag_display_name_pattern=task_group' 'dag_display_name_prefix_pattern=example' \
+      'run_id_pattern=group' 'run_id_prefix_pattern=Group' 'task_id_pattern=task_1' 'task_id_prefix_pattern=section_2' \
+      'map_index_filter=-1' 'map_index_filter=0' 'logical_date_gte=2026-11-19T00:00:00Z' 'logical_date_gt=2026-11-19T00:00:00Z' \
+      'run_after_lte=2026-11-19T00:00:00Z' 'run_after_lt=2026-11-19T00:00:00Z' \
+      'region_id=00000000-0000-0000-0000-000000000000' 'region_id=00000000-0000-0000-0000-000000000000&region_index=-1' \
+      'unknown_key=ignored'; do
+    listed "$XCOM?$query"
+  done
+  listed "$XCOM"
+  listed "/api/v2/dags/~/dagRuns/~/taskInstances/~/xcomEntries?xcom_key=archived_only"
+  raw "$XCOM?region_index=0"
+  raw "$XCOM?order_by=id"
+  raw "$XCOM?region_index=0&order_by=id"
+  raw "$XCOM?limit=-1&map_index_filter=x&logical_date_gte=bad&region_id=nope&region_index=-2"
+  for query in version_number=1 version_number=999 bundle_name=dags-folder bundle_name=nope 'bundle_name=' \
+      bundle_version=nope 'unknown_key=ignored'; do
+    listed "/api/v2/dags/canary/dagVersions?$query"
+  done
+  raw '/api/v2/dags/canary/dagVersions?limit=-1&version_number=x'
+  for query in 'partition_key_regexp_pattern=%5E2026' 'partition_key_regexp_pattern=11-%28%3F%3A18%7C19%29%24' \
+      'partition_key_regexp_pattern=%5Enope' 'source_dag_id=canary&unknown_key=ignored'; do
+    listed "/api/v2/assets/events?$query"
+  done
+} >> /tmp/list-filters-out.txt
+if grep -q 'rows=.*archived_only' /tmp/list-filters-out.txt; then
+  echo "an archived attempt's XCom was listed" >&2
+  exit 1
+fi
+FELL_BACK='task_group_id|exclude_internal_keys|map_index|xcomEntries|dagVersions|assets/events'
+if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] && grep -E "$FELL_BACK" "$FALLBACK_LOG" >/dev/null; then
+  echo "a native list fell back to the original:" >&2
+  grep -E "$FELL_BACK" "$FALLBACK_LOG" >&2
   exit 1
 fi
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&
-   grep -E '^GET /api/v2/dags/[^ ]+/dagRuns' "$FALLBACK_LOG" | grep -Ev 'xcomEntries' >/dev/null; then
+   grep -E '^GET /api/v2/dags/[^ ]+/dagRuns' "$FALLBACK_LOG" >/dev/null; then
   echo "the DagRun/task-instance list family fell back to the original:" >&2
-  grep -E '^GET /api/v2/dags/[^ ]+/dagRuns' "$FALLBACK_LOG" | grep -Ev 'xcomEntries' >&2
+  grep -E '^GET /api/v2/dags/[^ ]+/dagRuns' "$FALLBACK_LOG" >&2
   exit 1
 fi
 if [ "$MODE" = "--rust" ] && [ -f "$FALLBACK_LOG" ] &&
