@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.4](https://github.com/rodrigomcoelho/airflow-rust/compare/v0.3.3...v0.3.4) (2026-12-31)
+
+
+### Performance Improvements
+
+* **worker:** vary the blocking pop wait so idle workers share a queue ([#500](https://github.com/rodrigomcoelho/airflow-rust/issues/500)) ([#507](https://github.com/rodrigomcoelho/airflow-rust/issues/507)) ([4fc081a](https://github.com/rodrigomcoelho/airflow-rust/commit/4fc081a839a9c10163aa3344b883e61933cc4b1c))
+
 ## [0.3.3](https://github.com/rodrigomcoelho/airflow-rust/compare/v0.3.2...v0.3.3) (2026-12-31)
 
 
