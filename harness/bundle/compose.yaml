@@ -1,0 +1,37 @@
+# Overlay for harness/bundle/run.sh: a GitDagBundle served by a throwaway git server with a
+# password, and named volumes so nothing is written into the checkout.
+x-airflow: &airflow
+  environment:
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__EXECUTOR: ${BT_EXECUTOR:-CeleryExecutor}
+    AIRFLOW__CELERY__WORKER_CONCURRENCY: '12'
+    AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST: >-
+      [{"name":"git","classpath":"airflow.providers.git.bundles.git.GitDagBundle","kwargs":{"git_conn_id":"git_bt","tracking_ref":"main","refresh_interval":10}}]
+    AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: '5'
+    AIRFLOW_CONN_GIT_BT: ${BT_CONN:-}
+    AIRFLOW__DAG_PROCESSOR__STALE_BUNDLE_CLEANUP_INTERVAL: ${BT_CLEANUP_INTERVAL:-1800}
+    AIRFLOW__DAG_PROCESSOR__STALE_BUNDLE_CLEANUP_AGE_THRESHOLD: ${BT_CLEANUP_AGE:-21600}
+    AIRFLOW__DAG_PROCESSOR__STALE_BUNDLE_CLEANUP_MIN_VERSIONS: ${BT_CLEANUP_MIN:-10}
+  volumes:
+    - bt-dags:/opt/airflow/dags
+    - bt-logs:/opt/airflow/logs
+    - bt-config:/opt/airflow/config
+    - bt-plugins:/opt/airflow/plugins
+
+services:
+  airflow-apiserver: *airflow
+  airflow-scheduler: *airflow
+  airflow-dag-processor: *airflow
+  airflow-worker: *airflow
+  airflow-triggerer: *airflow
+  airflow-init: *airflow
+  gitserver:
+    image: apache/airflow:3.4.1
+    entrypoint: ["python3", "/tmp/gitserver.py"]
+
+volumes:
+  bt-dags:
+  bt-logs:
+  bt-config:
+  bt-plugins:
