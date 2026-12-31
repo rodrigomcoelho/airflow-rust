@@ -466,7 +466,7 @@ fn pop_tracked(
 }
 
 /// One pop from the round-robin queue order, tracked in the unacked hash before it runs. When every
-/// queue is empty it waits up to 1 s for a message.
+/// queue is empty it waits at most 1 s for a message ([`wait_seconds`]).
 ///
 /// Unlike kombu's `BRPOP` followed by `QoS.append`, no reply lost to a dead connection can lose a
 /// message: it is still queued, on the hold list, or already unacked and restored after the
@@ -484,12 +484,19 @@ pub fn pop(connection: &mut Connection, order: &[String]) -> redis::RedisResult<
     let arrived: Option<String> = redis::cmd("BRPOPLPUSH")
         .arg(keys::prefixed(queue))
         .arg(keys::prefixed(&hold_list(queue)))
-        .arg(1)
+        .arg(wait_seconds(uuid::Uuid::new_v4().as_bytes()[0]))
         .query(connection)?;
     match arrived {
         Some(_) => pop_tracked(connection, order),
         None => Ok(None),
     }
+}
+
+/// The blocking wait, 0.7 to 1.0 s. Redis serves blocked clients in arrival order, and a Celery
+/// worker re-joins that line every 1 s: the same period here would keep one phase for a long time,
+/// so that one of two idle workers takes most messages.
+fn wait_seconds(random: u8) -> f64 {
+    0.7 + 0.3 * f64::from(random) / 255.0
 }
 
 #[cfg(test)]
@@ -498,6 +505,13 @@ mod tests {
 
     fn delivery(raw: &str) -> Delivery {
         Delivery::from_message("default", raw.to_string())
+    }
+
+    #[test]
+    fn the_blocking_wait_varies_and_never_passes_one_second() {
+        assert_eq!(wait_seconds(0), 0.7);
+        assert_eq!(wait_seconds(u8::MAX), 1.0);
+        assert!(wait_seconds(1) > wait_seconds(0));
     }
 
     #[test]
