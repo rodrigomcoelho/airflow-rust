@@ -44,7 +44,7 @@ cleanup() {
           drop function if exists backfill_race_probe();
           drop trigger if exists backfill_slow_insert on backfill;
           drop function if exists backfill_slow_insert()" >/dev/null 2>&1 || true
-  $COMPOSE start airflow-scheduler >/dev/null 2>&1 || true
+  $COMPOSE start airflow-scheduler airflow-dag-processor >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -54,9 +54,12 @@ cp harness/api/fixtures/backfill_asset_custom_probe.py dags/backfill_asset_custo
 cp harness/api/fixtures/backfill_defaults_probe.py dags/backfill_defaults_probe.py
 cp harness/api/fixtures/backfill_executor_probe.py dags/backfill_executor_probe.py
 sh scripts/db-reset.sh >/dev/null
-$COMPOSE stop airflow-scheduler >/dev/null
+# `reserialize` must be the only writer of the probe Dags. Racing the Dag processor on a first write
+# can leave a probe at version 2, which shifts the compared version numbers and lets the "reached
+# version 2" wait below pass before the second file is parsed.
+$COMPOSE stop airflow-scheduler airflow-dag-processor >/dev/null
 for _ in $(seq 1 60); do
-  $COMPOSE exec -T airflow-dag-processor airflow dags reserialize >/dev/null 2>&1 || true
+  $COMPOSE exec -T airflow-apiserver airflow dags reserialize >/dev/null 2>&1 || true
   [ "$(psql_q "select count(*) from dag where dag_id in
         ('backfill_partition_probe','backfill_reprocess_probe','backfill_asset_custom_probe','backfill_asset_and_custom_probe',
          'backfill_defaults_probe','backfill_executor_probe')")" = "6" ] && break
@@ -74,8 +77,7 @@ REST="$(cat .dev-token)"
 
 create_existing_run() {
   local dag="$1" run="$2" date="$3" state="$4" base="${5:-$BASE}"
-  # The Dag processor can lose a first-version insert to `reserialize`; the Dag then answers 404
-  # until its next parse, so retry, and never go on without the Run.
+  # A Dag that is still stale answers 404: retry, and never go on without the Run.
   local code
   for _ in $(seq 1 30); do
     code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $REST" \
@@ -95,7 +97,7 @@ psql_q "update dag_run set bundle_version='probe-v1'
          where dag_id='backfill_reprocess_probe' and run_id='repro_probe_run'" >/dev/null
 cp harness/api/fixtures/backfill_reprocess_probe_v2.py dags/backfill_reprocess_probe.py
 for _ in $(seq 1 40); do
-  $COMPOSE exec -T airflow-dag-processor airflow dags reserialize >/dev/null 2>&1 || true
+  $COMPOSE exec -T airflow-apiserver airflow dags reserialize >/dev/null 2>&1 || true
   [ "$(psql_q "select coalesce(max(version_number), 0) from dag_version where dag_id = 'backfill_reprocess_probe'")" -ge "2" ] && break
   sleep 5
 done
@@ -111,7 +113,7 @@ psql_q "update dag_run set bundle_version='probe-v2'
 for _ in $(seq 1 20); do
   $COMPOSE exec -T -e AIRFLOW__CORE__DEFAULT_TASK_RETRIES=4 \
     -e AIRFLOW__OPERATORS__DEFAULT_QUEUE=probe_default_queue \
-    airflow-dag-processor airflow dags reserialize -B dags-folder >/dev/null 2>&1 || true
+    airflow-apiserver airflow dags reserialize -B dags-folder >/dev/null 2>&1 || true
   defaults=$(psql_q "select coalesce(s.data->'client_defaults'->'tasks'->>'retries', '') || '|' ||
                             coalesce(s.data->'client_defaults'->'tasks'->>'queue', '')
                      from dag_version v join serialized_dag s on s.dag_version_id = v.id
