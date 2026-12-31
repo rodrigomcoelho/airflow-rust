@@ -1,5 +1,25 @@
 # Upgrading and rolling back
 
+## 0.3.2 to 0.3.3
+
+The database schema and the compose file settings do not change. Follow the steps of
+[0.3.0 to 0.3.1](#030-to-031) with the `v0.3.3` compose file. To roll back, pause your Dags, drain
+them and restore your 0.3.2 compose file.
+
+Behaviour that changes with 0.3.3:
+
+- With a versioned bundle, such as git, a run executes the code it was created with, as in 3.4.1. A
+  commit pushed while the run is going no longer changes its tasks. Rolling back to 0.3.2 with such
+  runs in flight was not tested.
+- A git connection stored in the database is read, so the bundle is fetched.
+- Old bundle checkouts are removed (`[dag_processor] stale_bundle_cleanup_interval`). As in 3.4.1,
+  the Celery worker cannot read a connection stored in the database for this cleanup, so old
+  checkouts pile up there unless the connection comes from the environment or a secrets backend.
+- The dag-processor parses under one shared parent process and pre-imports the Airflow modules of a
+  file (`[dag_processor] parsing_pre_import_modules`). With many provider imports and few Dags it can
+  use somewhat more memory.
+- With `LocalExecutor`, a task that dies at startup is retried at once, not after about 5 minutes.
+
 ## 0.3.1 to 0.3.2
 
 The database schema and the compose file settings do not change. Follow the steps of
